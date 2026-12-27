@@ -61,6 +61,43 @@ static BOOL SidebarPixels(NSBitmapImageRep *bitmap,NSView *root,SCMainWindowCont
 static BOOL HasSidebarText(NSBitmapImageRep *bitmap,NSView *root,SCMainWindowController *c){
     return SidebarPixels(bitmap,root,c,NO,NO)||SidebarPixels(bitmap,root,c,YES,NO);
 }
+// Some window-server captures return a nonnil image containing only
+// transparent pixels (not a black UI). Test actual opacity separately, rather
+// than incorrectly reporting missing sidebar/heading glyphs in an empty image.
+static BOOL OpaqueCapture(NSBitmapImageRep *bitmap,BOOL verbose){
+    if(!bitmap||bitmap.pixelsWide<100||bitmap.pixelsHigh<100)return NO;
+    NSUInteger opaque=0;
+    const NSUInteger nx=32,ny=24;
+    for(NSUInteger j=0;j<ny;j++)for(NSUInteger i=0;i<nx;i++){
+        NSInteger x=(NSInteger)((i+0.5)*bitmap.pixelsWide/nx);
+        NSInteger y=(NSInteger)((j+0.5)*bitmap.pixelsHigh/ny);
+        NSColor *color=[bitmap colorAtX:x y:y];
+        if(color&&color.alphaComponent>=0.90)opaque++;
+    }
+    if(verbose)fprintf(stderr,"Capture opacity: %lu/%lu samples\n",(unsigned long)opaque,(unsigned long)(nx*ny));
+    return opaque>=nx*ny*99/100;
+}
+static BOOL HeadingPixels(NSBitmapImageRep *bitmap,NSView *root,SCMainWindowController *c){
+    if(!bitmap)return NO;
+    NSRect r=[c.heading convertRect:c.heading.bounds toView:root];
+    CGFloat sx=bitmap.pixelsWide/root.bounds.size.width,sy=bitmap.pixelsHigh/root.bounds.size.height;
+    for(NSUInteger flipped=0;flipped<2;flipped++){
+        CGFloat low=flipped?root.bounds.size.height-NSMaxY(r):NSMinY(r);
+        CGFloat high=flipped?root.bounds.size.height-NSMinY(r):NSMaxY(r);
+        NSInteger y0=(NSInteger)ceil(low*sy),y1=(NSInteger)floor(high*sy);
+        NSInteger x0=(NSInteger)ceil(NSMinX(r)*sx),x1=(NSInteger)floor(MIN(NSMinX(r)+350,NSMaxX(r))*sx);
+        NSUInteger dark=0,light=0;
+        for(NSInteger y=y0;y<y1;y++)for(NSInteger x=x0;x<x1;x++){
+            if(x<0||y<0||x>=bitmap.pixelsWide||y>=bitmap.pixelsHigh)continue;
+            NSColor *col=[[bitmap colorAtX:x y:y] colorUsingColorSpace:NSColorSpace.genericRGBColorSpace];
+            if(!col||col.alphaComponent<0.8)continue;
+            CGFloat mean=(col.redComponent+col.greenComponent+col.blueComponent)/3;
+            if(mean<0.45)dark++;if(mean>0.75)light++;
+        }
+        if(dark>30&&light>100)return YES;
+    }
+    fprintf(stderr,"Heading text pixels missing for %s\n",c.heading.stringValue.UTF8String);return NO;
+}
 static BOOL HasCapacityBar(NSBitmapImageRep *bitmap,NSView *root,SCMainWindowController *c){
     if(![c.page isEqual:SCPageLarge])return YES;
     if(!bitmap)return NO;
@@ -86,7 +123,34 @@ static BOOL HasCapacityBar(NSBitmapImageRep *bitmap,NSView *root,SCMainWindowCon
     }
     fprintf(stderr,"Capacity chart pixels failed; rect=%s\n",NSStringFromRect(r).UTF8String);return NO;
 }
-static NSBitmapImageRep *CaptureOwnWindow(NSWindow *window,NSString *name) {
+static BOOL ObservedGraphPixels(NSBitmapImageRep *bitmap,NSView *root,SCMainWindowController *c){
+    if(c.observedUsage.hidden)return YES;
+    if(!bitmap)return NO;
+    NSView *graph=[c.observedUsage valueForKey:@"graph"];
+    NSRect rect=[graph convertRect:graph.bounds toView:root];
+    CGFloat sx=bitmap.pixelsWide/root.bounds.size.width,sy=bitmap.pixelsHigh/root.bounds.size.height;
+    for(NSUInteger flipped=0;flipped<2;flipped++){
+        NSMutableSet *colors=[NSMutableSet set];NSUInteger colored=0;
+        for(NSUInteger i=0;i<15;i++)for(NSUInteger j=0;j<5;j++){
+            CGFloat px=NSMinX(rect)+(i+0.5)*rect.size.width/15;
+            CGFloat py=NSMinY(rect)+(j+0.5)*rect.size.height/5;if(flipped)py=root.bounds.size.height-py;
+            NSInteger x=(NSInteger)floor(px*sx),y=(NSInteger)floor(py*sy);
+            if(x<0||y<0||x>=bitmap.pixelsWide||y>=bitmap.pixelsHigh)continue;
+            NSColor *color=[[bitmap colorAtX:x y:y] colorUsingColorSpace:NSColorSpace.genericRGBColorSpace];
+            if(!color||color.alphaComponent<0.8)continue;
+            CGFloat red=color.redComponent,green=color.greenComponent,blue=color.blueComponent;
+            if(MAX(MAX(red,green),blue)-MIN(MIN(red,green),blue)<0.20)continue;
+            [colors addObject:@[@((NSUInteger)floor(red*4)),@((NSUInteger)floor(green*4)),@((NSUInteger)floor(blue*4))]];colored++;
+        }
+        if(colored>=10&&colors.count>=2)return YES;
+    }
+    fprintf(stderr,"Observed logical graph pixels missing: %s\n",NSStringFromRect(rect).UTF8String);return NO;
+}
+static BOOL VisualCapturePasses(NSBitmapImageRep *bitmap,NSView *root,SCMainWindowController *c){
+    return OpaqueCapture(bitmap,YES)&&HasSidebarText(bitmap,root,c)&&HeadingPixels(bitmap,root,c)&&
+        HasCapacityBar(bitmap,root,c)&&ObservedGraphPixels(bitmap,root,c);
+}
+static NSBitmapImageRep *CaptureOwnWindowOnce(NSWindow *window,NSString *name) {
     // Capture only this app's own window, never the full display or another
     // application. On a headless runner the window server may deny capture.
     if(window.windowNumber<=0)return nil;
@@ -108,6 +172,21 @@ static NSBitmapImageRep *CaptureOwnWindow(NSWindow *window,NSString *name) {
     CGImageRelease(image);
     WriteBitmap(cropped,@"build/ui-diagnostics",[name stringByAppendingString:@"-native-content.png"]);
     return cropped;
+}
+static NSBitmapImageRep *CaptureOwnWindow(NSWindow *window,NSString *name){
+    NSBitmapImageRep *last=nil;
+    for(NSUInteger attempt=0;attempt<3;attempt++){
+        last=CaptureOwnWindowOnce(window,name);
+        if(OpaqueCapture(last,YES))return last;
+        fprintf(stderr,"Own-window capture unavailable/transparent (attempt %lu): %s\n",
+            (unsigned long)(attempt+1),name.UTF8String);
+        // Actual window-server capture can lag behind a locale rebuild.
+        // Request normal display again and wait for a presentation cycle;
+        // never synthesize missing pixels.
+        [window makeKeyAndOrderFront:nil];[window displayIfNeeded];
+        [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.35]];
+    }
+    return last;
 }
 static void LogPane(NSView *pane,const char *label){
     CALayer *layer=pane.layer,*presentation=layer.presentationLayer;
@@ -147,6 +226,7 @@ static BOOL Capture(SCMainWindowController *c,NSUInteger index,NSArray *rows,NSS
     if(rows.count) [c.table selectRowIndexes:[NSIndexSet indexSetWithIndex:0] byExtendingSelection:NO];
     NSView *view=c.window.contentView;
     [c.sidebar setNeedsDisplay:YES];for(NSView *button in c.navigationButtons)[button setNeedsDisplay:YES];
+    c.rightPane.needsDisplay=YES;c.heading.needsDisplay=YES;c.summary.needsDisplay=YES;
     [view setNeedsLayout:YES]; [view layoutSubtreeIfNeeded]; [c.window displayIfNeeded];
     [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.3]];
     NSRect rect=view.bounds;
@@ -191,13 +271,17 @@ static BOOL Capture(SCMainWindowController *c,NSUInteger index,NSArray *rows,NSS
     NSBitmapImageRep *bitmap=CacheView(view);
     // Always save the actual capture before any pixel gate, even on failure.
     if(!WriteBitmap(bitmap,@"build/ui-screenshots",name))return NO;
-    BOOL rootOK=HasSidebarText(bitmap,view,c)&&HasCapacityBar(bitmap,view,c);
+    BOOL rootOK=VisualCapturePasses(bitmap,view,c);
     NSBitmapImageRep *native=CaptureOwnWindow(c.window,name);
-    BOOL nativeOK=native&&HasSidebarText(native,view,c)&&HasCapacityBar(native,view,c);
+    BOOL nativeOpaque=OpaqueCapture(native,NO);
+    BOOL nativeOK=nativeOpaque&&VisualCapturePasses(native,view,c);
     fprintf(stderr,"Actual root probe=%d, own-window probe=%d\n",rootOK,nativeOK);
     if(nativeOK)return WriteBitmap(native,@"build/ui-screenshots",name);
-    if(rootOK&&!native)return YES;
-    fprintf(stderr,"Root cache sidebar probe failed: %s\n",name.UTF8String);
+    if(rootOK&&!nativeOpaque){
+        fprintf(stderr,"Own-window pixels unavailable; opaque AppKit content capture passed all visual checks: %s\n",name.UTF8String);
+        return YES;
+    }
+    fprintf(stderr,"Full screenshot visual probe failed: %s\n",name.UTF8String);
     (void)SidebarPixels(bitmap,view,c,NO,YES);(void)SidebarPixels(bitmap,view,c,YES,YES);
     WriteBitmap(bitmap,@"build/ui-diagnostics",[name stringByAppendingString:@"-root-cache.png"]);
     NSBitmapImageRep *side=CacheView(c.sidebar);
@@ -205,7 +289,7 @@ static BOOL Capture(SCMainWindowController *c,NSUInteger index,NSArray *rows,NSS
     fprintf(stderr,"Separate actual sidebar cache probe:\n");
     if(side){(void)SidebarPixels(side,c.sidebar,c,NO,YES);(void)SidebarPixels(side,c.sidebar,c,YES,YES);}
     if(native){fprintf(stderr,"Own-window capture sidebar probe:\n");(void)SidebarPixels(native,view,c,NO,YES);(void)SidebarPixels(native,view,c,YES,YES);}
-    fprintf(stderr,"Sidebar text pixels missing in %s; inspect native diagnostic PNGs.\n",name.UTF8String);
+    fprintf(stderr,"Visual capture criteria not met in %s; inspect native diagnostic PNGs.\n",name.UTF8String);
     return NO;
 }
 int main(void){
@@ -236,6 +320,8 @@ int main(void){
     BOOL all=YES;
     for(NSString *lang in @[SCLanguageEnglish,SCLanguageChinese]) {
       if(![c changeLanguagePreference:lang]) return 1;
+      [c.window makeKeyAndOrderFront:nil];[app activateIgnoringOtherApps:YES];
+      [c.window displayIfNeeded];[[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.6]];
       c.broadRoot=[NSURL fileURLWithPath:@"/" isDirectory:YES]; // sample state, never scan
       NSArray *clean=@[
         DemoRow(@"cache.idx",SCCategoryCache,41287680,@"~/Library/Caches/Example/cache.idx",DemoText(@"Sample cache metadata. No file move authorized.",@"示例缓存元数据。不授予文件移动权限。"),1),

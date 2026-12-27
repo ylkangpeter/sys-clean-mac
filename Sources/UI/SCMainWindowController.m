@@ -35,6 +35,21 @@ static NSButton *Button(NSString *title,id target,SEL action){
     NSButton *b=[NSButton buttonWithTitle:title target:target action:action];
     b.bezelStyle=NSBezelStyleRounded; return b;
 }
+// The content pane owns its background. This also makes cached AppKit
+// display opaque when the window server cannot supply a native capture.
+// Frame isolation and the layer mask keep the backdrop out of navigation.
+@interface SCContentBackdrop : NSView
+@end
+@implementation SCContentBackdrop
+- (BOOL)isOpaque {return YES;}
+- (void)drawRect:(NSRect)dirtyRect{
+    [NSColor.windowBackgroundColor setFill];NSRectFill(dirtyRect);
+}
+- (void)viewDidChangeEffectiveAppearance{
+    [super viewDidChangeEffectiveAppearance];self.needsDisplay=YES;
+}
+@end
+
 // Use explicit native navigation buttons rather than a zero-sized table
 // document view. This keeps the sidebar visible even before any scan rows exist.
 @interface SCNavigationBackground : NSView
@@ -211,7 +226,7 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
     // expand or paint outside its 208pt offset and obscure navigation.
     NSRect bounds=root.bounds;
     const CGFloat navWidth=208;
-    NSView *right=[[NSView alloc] initWithFrame:NSMakeRect(navWidth,0,MAX(0,bounds.size.width-navWidth),bounds.size.height)];
+    NSView *right=[[SCContentBackdrop alloc] initWithFrame:NSMakeRect(navWidth,0,MAX(0,bounds.size.width-navWidth),bounds.size.height)];
     right.autoresizingMask=NSViewWidthSizable|NSViewHeightSizable;
     right.wantsLayer=YES;right.layer.masksToBounds=YES;
     [root addSubview:right];self.rightPane=right;
@@ -1161,6 +1176,11 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
     if(![Pages() containsObject:self.page])self.page=SCPageOverview;
     [self refreshNavigation];
     [self loadPage];
+    // Locale rebuild replaces the content tree; request redraw and layout
+    // for both isolated panes before the next native display.
+    self.rightPane.needsDisplay=YES;self.sidebar.needsDisplay=YES;
+    [self.window.contentView setNeedsLayout:YES];[self.window.contentView layoutSubtreeIfNeeded];
+    [self.window displayIfNeeded];
     if(![self.page isEqual:SCPageHistory])self.details.string=SCL(@"language.results_reset");
     return YES;
 }
