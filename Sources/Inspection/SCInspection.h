@@ -28,5 +28,8 @@ FOUNDATION_EXPORT NSDictionary * _Nullable SCInspectionUserAppFingerprint(NSDict
 // Removes an exact current user Login Item only after caller confirmation and
 // separate fresh management-negative check. No launchd changes.
 FOUNDATION_EXPORT BOOL SCInspectionRemoveConfirmedLoginItem(NSDictionary *row,NSArray<NSString *> *protections);
+// Internal confirmed-plan executor: pinned source and private Trash binding,
+// no fallback. Returns localized outcome key. Caller verifies management/use.
+FOUNDATION_EXPORT NSString *SCInspectionMoveConfirmedAppToTrash(NSDictionary *row,NSArray<NSString *> *protections,NSDictionary *fingerprint,SCCancellationToken *token);
 NS_ASSUME_NONNULL_END
 #endif
