@@ -1,3 +1,4 @@
+#import "SCLocalization.h"
 #import "SCStorage.h"
 #import "SCScanEngine.h"
 #include <unistd.h>
@@ -80,31 +81,31 @@ static BOOL OpenHistory(BOOL write,Store *out,NSString **error){
     else if(errno==ENOENT&&!write){Close(f);return NO;}
     if(!FileOK(f)||!ChainOK(f,home)||flock(f.file,(write?LOCK_EX:LOCK_SH)|LOCK_NB)<0||!FileOK(f)||!ChainOK(f,home))goto fail;
     *out=f;return YES;
-fail: if(error)*error=@"历史文件路径、权限、身份或锁无法验证，已停止历史操作。";Close(f);return NO;
+fail: if(error)*error=SCL(@"storage.history.file.path.permissions.identity.or.lock");Close(f);return NO;
 }
 BOOL SCAppendHistory(NSDictionary *entry,NSString **error){
     NSData *data=[NSJSONSerialization dataWithJSONObject:entry options:0 error:NULL];
-    if(!data||data.length>4096){if(error)*error=@"历史摘要格式不正确。";return NO;}
+    if(!data||data.length>4096){if(error)*error=SCL(@"storage.invalid.history.summary.format");return NO;}
     NSMutableData *line=[data mutableCopy];[line appendBytes:"\n" length:1];
     Store f; if(!OpenHistory(YES,&f,error))return NO;
     struct stat s;BOOL ok=FileOK(f)&&ChainOK(f,SCCurrentHome())&&fstat(f.file,&s)==0&&s.st_size>=0&&s.st_size<2*1024*1024 &&
         write(f.file,line.bytes,line.length)==(ssize_t)line.length && fsync(f.file)==0 && FileOK(f)&&ChainOK(f,SCCurrentHome());
-    Close(f);if(!ok&&error)*error=@"未能确认历史摘要已保存（可能达到大小上限）。";return ok;
+    Close(f);if(!ok&&error)*error=SCL(@"storage.could.not.confirm.the.history.summary.was");return ok;
 }
 NSArray<NSDictionary *> *SCReadHistory(NSString **error){
     Store f;if(!OpenHistory(NO,&f,error))return @[];
-    struct stat s;if(fstat(f.file,&s)!=0||s.st_size<0||s.st_size>2*1024*1024){Close(f);if(error)*error=@"历史文件超限或不可读取。";return @[];}
+    struct stat s;if(fstat(f.file,&s)!=0||s.st_size<0||s.st_size>2*1024*1024){Close(f);if(error)*error=SCL(@"storage.the.history.file.is.too.large.or");return @[];}
     NSMutableData *data=[NSMutableData dataWithLength:(NSUInteger)s.st_size]; NSUInteger count=0;
     while(count<data.length){ssize_t n=read(f.file,(unsigned char*)data.mutableBytes+count,data.length-count);
         if(n<0&&errno==EINTR)continue;if(n<=0)break;count+=(NSUInteger)n;}
     BOOL valid=count==data.length&&FileOK(f)&&ChainOK(f,SCCurrentHome());Close(f);
-    if(!valid){if(error)*error=@"历史文件读取不完整。";return @[];}
+    if(!valid){if(error)*error=SCL(@"storage.the.history.file.could.not.be.read");return @[];}
     NSString *content=[[NSString alloc]initWithData:data encoding:NSUTF8StringEncoding];
-    if(!content){if(error)*error=@"历史记录编码错误。";return @[];}
+    if(!content){if(error)*error=SCL(@"storage.invalid.history.record.encoding");return @[];}
     NSMutableArray *out=[NSMutableArray array];for(NSString *line in [content componentsSeparatedByString:@"\n"]){
         if(!line.length)continue;
         id r=[NSJSONSerialization JSONObjectWithData:[line dataUsingEncoding:NSUTF8StringEncoding] options:0 error:NULL];
         if([r isKindOfClass:NSDictionary.class])[out addObject:r];
-        else if(error)*error=@"部分历史记录损坏，已跳过。";
+        else if(error)*error=SCL(@"storage.some.history.records.were.damaged.and.skipped");
     }return [[out reverseObjectEnumerator] allObjects];
 }

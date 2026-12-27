@@ -1,3 +1,4 @@
+#import "SCLocalization.h"
 #import "SCReadOnlyWalker.h"
 #include <sys/stat.h>
 #include <sys/mount.h>
@@ -258,11 +259,11 @@ static void tests(void) {
 
     CHECK([reasons[@"App/CacheBackup"] integerValue]==SCReasonUnknownRule);
     CHECK([reasons[@"App/Cache/raw-hex:E4B8AD2E62696E"] integerValue]==SCReasonInvalidPath);
-    CHECK([details[@"App/Cache/raw-hex:E4B8AD2E62696E"] containsString:@"非 ASCII"]);
+    CHECK([details[@"App/Cache/raw-hex:E4B8AD2E62696E"] containsString:SCL(@"walker.name.contains.non.ascii.bytes")]);
     CHECK([reasons[@"App/Cache/raw-hex:6261643A6E616D65"] integerValue]==SCReasonInvalidPath);
-    CHECK([details[@"App/Cache/raw-hex:6261643A6E616D65"] containsString:@"非法字符"]);
+    CHECK([details[@"App/Cache/raw-hex:6261643A6E616D65"] containsString:SCL(@"walker.name.contains.invalid.characters.or.an.unsupported")]);
     CHECK([reasons[@"App/Cache/raw-hex:636F6E74726F6C012E62696E"] integerValue]==SCReasonInvalidPath);
-    CHECK([details[@"App/Cache/raw-hex:636F6E74726F6C012E62696E"] containsString:@"控制字符"]);
+    CHECK([details[@"App/Cache/raw-hex:636F6E74726F6C012E62696E"] containsString:SCL(@"walker.name.contains.control.characters")]);
     e=nil;
     CHECK(![w walkWithToken:[SCCancellationToken new] onSkip:quiet error:&e]);
     checkError(e,SCErrorInvalidState,SCReasonUnknown,0);

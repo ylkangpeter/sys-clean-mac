@@ -58,7 +58,7 @@ static void TestPure(void){
     PutBE32(fat+36,127);CHECK(SCIArchitecture([NSData dataWithBytes:fat length:sizeof(fat)],128)==0);
     CHECK(SCIMultiply(2,3,&(uint64_t){0}));CHECK(!SCIMultiply(UINT64_MAX,2,&(uint64_t){0}));
     SCCancellationToken *cancel=[SCCancellationToken new];[cancel cancel];
-    CHECK(SCInspect(@"应用管理",cancel,@[],tell).count==0);
+    CHECK(SCInspect(SCPageApplications,cancel,@[],tell).count==0);
 }
 static BOOL WriteFixture(int fd,const char *name,NSData *data){
     int f=openat(fd,name,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0600);

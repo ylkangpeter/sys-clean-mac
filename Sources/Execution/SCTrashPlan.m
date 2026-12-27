@@ -1,3 +1,4 @@
+#import "SCLocalization.h"
 #import "SCTrashPlan.h"
 #import "SCScanEngine.h"
 
@@ -139,13 +140,13 @@ static SCFileIdentity *CopyIdentity(SCFileIdentity *i, uid_t uid) {
 // grant entry into a directory, select a different root, or authorize a move.
 static NSDictionary *FreezeRow(id row, NSString *home, uid_t uid,
     NSArray<NSDictionary *> *rules, NSArray<NSString *> *protections, NSString **reason) {
-    *reason=@"无效或未知的扫描记录；请重新扫描。";
+    *reason=SCL(@"execution.invalid.or.unknown.scan.record.scan.again");
     if (![row isKindOfClass:NSDictionary.class] || !AbsolutePath(home) ||
         !SafeText(row[@"id"],128) || !SafeText(row[@"rule"],128) ||
         !SCTrashValidComponent(row[@"name"]) || !AbsolutePath(row[@"path"])) return nil;
     if (![row[@"preview"] isKindOfClass:NSNumber.class] ||
         ![row[@"preview"] isEqualToNumber:@YES]) {
-        *reason=@"此记录不是可预览的候选。"; return nil;
+        *reason=SCL(@"execution.this.record.is.not.eligible.for.preview"); return nil;
     }
     NSDictionary *rule=nil;
     for (NSDictionary *r in rules)
@@ -156,16 +157,16 @@ static NSDictionary *FreezeRow(id row, NSString *home, uid_t uid,
     if (!rule || !SCTrashValidComponent(rule[@"dir"]) || ![rule[@"bundle"] isKindOfClass:NSString.class]) return nil;
     BOOL cache=[rule[@"root"] isEqual:@"Caches"];
     if (!cache && ![rule[@"root"] isEqual:@"Logs"]) return nil;
-    NSString *category=cache?@"缓存":@"日志";
+    NSString *category=cache?SCCategoryCache:SCCategoryLog;
     if (![row[@"category"] isEqual:category]) return nil;
     NSString *dir=[[[home stringByAppendingPathComponent:@"Library"]
         stringByAppendingPathComponent:rule[@"root"]] stringByAppendingPathComponent:rule[@"dir"]];
     NSString *path=[dir stringByAppendingPathComponent:row[@"name"]];
     if (![path isEqual:row[@"path"]]) {
-        *reason=@"路径与固定规则重建结果不一致。"; return nil;
+        *reason=SCL(@"execution.the.path.does.not.match.the.one"); return nil;
     }
     if (IsProtected(dir,rule,protections)) {
-        *reason=@"命中用户保护或其相交规则。"; return nil;
+        *reason=SCL(@"execution.a.user.protection.or.an.intersecting.rule"); return nil;
     }
     SCFileIdentity *i=CopyIdentity(row[@"identity"],uid);
     if (!i || ![row[@"bytes"] isKindOfClass:NSNumber.class] ||
@@ -175,12 +176,12 @@ static NSDictionary *FreezeRow(id row, NSString *home, uid_t uid,
     if (!date || ![rule[@"age"] isKindOfClass:NSNumber.class] ||
         [rule[@"age"] doubleValue]<=0 || !(age>=[rule[@"age"] doubleValue]*86400) ||
         (!cache&&!ArchivedLog(row[@"name"]))) {
-        *reason=@"时间条件或历史日志规则未满足。"; return nil;
+        *reason=SCL(@"execution.the.age.or.historical.log.rule.is"); return nil;
     }
     NSMutableDictionary *out=[@{@"id":[row[@"id"] copy],@"name":[row[@"name"] copy],
         @"rule":[rule[@"id"] copy],@"path":[path copy],@"category":category,
-        @"status":@"可预览（只读）",@"risk":@"未知",@"preview":@YES,
-        @"detail":@"符合候选元数据规则；这不是移动授权。",
+        @"status":SCL(@"execution.previewable.read.only"),@"risk":SCL(@"execution.unknown"),@"preview":@YES,
+        @"detail":SCL(@"execution.the.candidate.meets.the.metadata.rule.this"),
         @"bytes":@(i.logicalBytes),@"modified":date,@"identity":i} mutableCopy];
     if (i.allocatedBytes) out[@"allocated"]=i.allocatedBytes;
     return [out copy];
@@ -190,9 +191,9 @@ static NSDictionary *FreezeRow(id row, NSString *home, uid_t uid,
 // Public outcomes only use display data from a verified frozen row.
 static NSDictionary *Outcome(NSDictionary *row, NSString *itemID, NSString *code,
     NSString *status, NSString *detail, uint64_t simulatedBytes) {
-    return @{@"id":row[@"id"]?:itemID?:@"",@"name":row[@"name"]?:@"未知项目",
-        @"path":row[@"path"]?:@"",@"category":row[@"category"]?:@"清理预览",
-        @"status":status,@"detail":detail,@"risk":@"未知",@"outcome":code,
+    return @{@"id":row[@"id"]?:itemID?:@"",@"name":row[@"name"]?:SCL(@"execution.unknown.item"),
+        @"path":row[@"path"]?:@"",@"category":row[@"category"]?:SCCategoryPreview,
+        @"status":status,@"detail":detail,@"risk":SCL(@"execution.unknown"),@"outcome":code,
         @"bytes":row[@"bytes"]?:@0,@"movedBytes":@0,@"simulatedBytes":@(simulatedBytes)};
 }
 
@@ -226,13 +227,13 @@ static NSDictionary *PreviewInternal(NSArray<NSDictionary *> *scanRows, NSSet<NS
         }
         for (NSString *itemID in [[chosen allObjects] sortedArrayUsingSelector:@selector(compare:)]) @autoreleasepool {
             if ([repeated containsObject:itemID] || !byID[itemID]) {
-                [skipped addObject:Outcome(nil,itemID,@"invalidSelection",@"已跳过",
-                    @"选择记录丢失或标识重复；必须重新扫描。",0)]; continue;
+                [skipped addObject:Outcome(nil,itemID,@"invalidSelection",SCL(@"execution.skipped"),
+                    SCL(@"execution.selection.is.missing.or.its.id.is"),0)]; continue;
             }
             NSString *message=nil;
             NSDictionary *frozen=FreezeRow(byID[itemID],home,uid,rules,safeProtections,&message);
             if (!frozen) {
-                [skipped addObject:Outcome(nil,itemID,@"invalidCandidate",@"已跳过",message,0)];
+                [skipped addObject:Outcome(nil,itemID,@"invalidCandidate",SCL(@"execution.skipped"),message,0)];
                 continue;
             }
             SCFileIdentity *i=frozen[@"identity"];
@@ -240,28 +241,28 @@ static NSDictionary *PreviewInternal(NSArray<NSDictionary *> *scanRows, NSSet<NS
                 (unsigned long long)i.deviceID,(unsigned long long)i.inode];
             NSString *pathKey=[frozen[@"path"] lowercaseString];
             if ([byPath containsObject:pathKey] || [byIdentity containsObject:inodeKey]) {
-                [skipped addObject:Outcome(nil,itemID,@"duplicate",@"已跳过",
-                    @"多个选择指向同一路径或同一文件。",0)]; continue;
+                [skipped addObject:Outcome(nil,itemID,@"duplicate",SCL(@"execution.skipped"),
+                    SCL(@"execution.multiple.selections.refer.to.the.same.path"),0)]; continue;
             }
             [byPath addObject:pathKey]; [byIdentity addObject:inodeKey];
             if (partial) {
-                [skipped addObject:Outcome(nil,itemID,@"partial",@"已跳过",
-                    @"扫描不完整；不得执行清理。",0)]; continue;
+                [skipped addObject:Outcome(nil,itemID,@"partial",SCL(@"execution.skipped"),
+                    SCL(@"execution.the.scan.is.incomplete.cleanup.is.not"),0)]; continue;
             }
             if (!reviewer(frozen,safeProtections)) {
-                [skipped addObject:Outcome(nil,itemID,@"stale",@"已跳过",
-                    @"路径、身份或保护规则不能再次确认。",0)]; continue;
+                [skipped addObject:Outcome(nil,itemID,@"stale",SCL(@"execution.skipped"),
+                    SCL(@"execution.path.identity.or.protection.rule.could.not"),0)]; continue;
             }
             bytes=Add(bytes,i.logicalBytes);
             [targets addObject:frozen];
         }
     } else {
-        [skipped addObject:Outcome(nil,nil,@"invalidInput",@"已拒绝",
-            @"选项、扫描范围、账号或保护配置无效，无法创建清理计划。",0)];
+        [skipped addObject:Outcome(nil,nil,@"invalidInput",SCL(@"execution.rejected"),
+            SCL(@"execution.the.options.scan.scope.account.or.protection"),0)];
     }
     BOOL ready=valid&&!partial&&chosen.count>0&&skipped.count==0&&targets.count==chosen.count;
-    NSString *detail=ready?@"所选条目已复核；仍不具备真实移动权限。":
-        @"未形成完整、有效的清理计划；请查看跳过原因。";
+    NSString *detail=ready?SCL(@"execution.the.selected.items.were.reviewed.actual.movement"):
+        SCL(@"execution.a.complete.valid.cleanup.plan.could.not");
     NSDictionary *plan=@{@"planID":NSUUID.UUID.UUIDString,@"created":[NSDate date],
         @"selectedCount":@([selected isKindOfClass:NSSet.class]?selected.count:0),
         @"targets":[targets copy],@"skipped":[skipped copy],@"ready":@(ready),
@@ -301,54 +302,54 @@ static NSArray<NSDictionary *> *PerformInternal(NSDictionary *plan, NSArray<NSSt
     SCCancellationToken *token, NSString *home, uid_t uid, NSArray<NSDictionary *> *rules,
     SCReviewRow reviewer, BOOL synthetic, SCMove move) {
     uint64_t epoch=0;
-    if (!Consume(plan,synthetic,&epoch)) return @[Outcome(nil,nil,@"invalidPlan",@"已拒绝",
-        @"预览不是当前原始计划，已失效或已经提交。请重新预览。",0)];
+    if (!Consume(plan,synthetic,&epoch)) return @[Outcome(nil,nil,@"invalidPlan",SCL(@"execution.rejected"),
+        SCL(@"execution.the.preview.is.not.the.original.current"),0)];
     NSArray *p=CopyProtections(currentProtections);
     NSMutableArray *out=[NSMutableArray arrayWithArray:plan[@"skipped"]];
     NSArray *targets=plan[@"targets"];
     NSString *blocked=nil;
     NSString *blockedCode=@"invalidPlan";
     if (!p||![p isEqual:plan[@"protections"]]) {
-        blocked=@"保护配置已经改变或无法确认；必须重新扫描、预览。";
+        blocked=SCL(@"execution.protection.settings.changed.or.cannot.be.verified");
         blockedCode=@"protectionsChanged";
     } else if (![plan[@"ready"] boolValue] || [plan[@"partial"] boolValue]) {
-        blocked=@"原计划不完整，未提交任何移动。";
+        blocked=SCL(@"execution.the.original.plan.is.incomplete.nothing.was");
     } else if (![token isMemberOfClass:SCCancellationToken.class] || !reviewer) {
-        blocked=@"缺少可信的取消令牌或复核边界。";
+        blocked=SCL(@"execution.a.trusted.cancellation.token.or.review.boundary");
     }
     for (NSDictionary *row in targets) @autoreleasepool {
         if (blocked) {
-            [out addObject:Outcome(row,nil,blockedCode,@"已拒绝",blocked,0)];continue;
+            [out addObject:Outcome(row,nil,blockedCode,SCL(@"execution.rejected"),blocked,0)];continue;
         }
         if (token.cancelled || !SameGeneration(epoch)) {
-            [out addObject:Outcome(row,nil,@"cancelled",@"已取消",@"用户取消或计划已经失效。",0)];continue;
+            [out addObject:Outcome(row,nil,@"cancelled",SCL(@"execution.canceled"),SCL(@"execution.the.user.canceled.or.the.plan.expired"),0)];continue;
         }
         NSString *message=nil;
         NSDictionary *frozen=FreezeRow(row,home,uid,rules,p,&message);
         if (!frozen || !reviewer(frozen,p)) {
-            [out addObject:Outcome(row,nil,@"stale",@"已跳过",
-                frozen?@"执行前的路径、身份或规则复核失败。":message,0)];continue;
+            [out addObject:Outcome(row,nil,@"stale",SCL(@"execution.skipped"),
+                frozen?SCL(@"execution.pre.operation.path.identity.or.rule.verification"):message,0)];continue;
         }
         if (token.cancelled || !SameGeneration(epoch)) {
-            [out addObject:Outcome(row,nil,@"cancelled",@"已取消",@"复核后检测到取消或计划失效。",0)];continue;
+            [out addObject:Outcome(row,nil,@"cancelled",SCL(@"execution.canceled"),SCL(@"execution.cancellation.or.plan.invalidation.was.detected.after"),0)];continue;
         }
 #ifdef SC_TRASH_TESTING
         if (synthetic && move) {
             SCTrashSyntheticResult result=move(frozen);
-            NSString *code=@"simulatedFailure", *status=@"模拟失败", *detail=@"合成适配器拒绝；没有重试或永久删除。";
+            NSString *code=@"simulatedFailure", *status=SCL(@"execution.simulation.failed"), *detail=SCL(@"execution.the.synthetic.adapter.rejected.the.operation.no");
             uint64_t modeled=0;
             if (result==SCTrashSyntheticSucceeded) {
-                code=@"simulatedSuccess";status=@"模拟成功";detail=@"仅模拟，没有实际文件移动。";
+                code=@"simulatedSuccess";status=SCL(@"execution.simulation.succeeded");detail=SCL(@"execution.simulation.only.no.file.was.moved");
                 modeled=[row[@"bytes"] unsignedLongLongValue];
             } else if (result==SCTrashSyntheticUncertain) {
-                code=@"simulatedUncertain";status=@"模拟结果不确定";
-                detail=@"未确认结果；没有重试或永久删除。";
+                code=@"simulatedUncertain";status=SCL(@"execution.simulation.result.uncertain");
+                detail=SCL(@"execution.the.result.could.not.be.confirmed.no");
             }
             [out addObject:Outcome(row,nil,code,status,detail,modeled)];
             // After an uncertain or failed move stop future simulated moves.
             // The failure itself is never counted as reclaimed space.
             if (result!=SCTrashSyntheticSucceeded) {
-                blocked=@"之前的操作失败或结果不确定；停止剩余操作。";
+                blocked=SCL(@"execution.the.prior.operation.failed.or.had.an");
                 blockedCode=@"stopped";
             }
             continue;
@@ -359,11 +360,11 @@ static NSArray<NSDictionary *> *PerformInternal(NSDictionary *plan, NSArray<NSSt
         // True activity evidence (including helper processes) and the native
         // pathname API's verification-to-use race remain unresolved. Do not
         // convert a scan or preview into permission, even with user confirmation.
-        [out addObject:Outcome(row,nil,@"blocked",@"未移动",
-            @"应用/后台活动及原生废纸篓路径竞态尚无独立安全证据；真实移动被拒绝。可在 Finder 中自行核对并处理。",0)];
+        [out addObject:Outcome(row,nil,@"blocked",SCL(@"execution.not.moved"),
+            SCL(@"execution.independent.evidence.for.app.background.inactivity.and"),0)];
     }
-    if (!out.count) [out addObject:Outcome(nil,nil,@"noSelection",@"未移动",
-        @"没有完整、已选择、可复核的目标。",0)];
+    if (!out.count) [out addObject:Outcome(nil,nil,@"noSelection",SCL(@"execution.not.moved"),
+        SCL(@"execution.there.are.no.complete.selected.reviewable.targets"),0)];
     return [out copy];
 }
 

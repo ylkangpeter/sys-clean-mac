@@ -25,6 +25,8 @@ jobs:
           uname -m
           xcodebuild -version
           xcrun --sdk macosx --show-sdk-version
+      - name: Check language catalogs
+        run: python3 Scripts/check-localizations.py
       - name: Build native app
         run: bash build.sh
       - name: Run isolated synthetic tests
@@ -48,5 +50,18 @@ jobs:
         with:
           name: SysCleanMac-intel
           path: build/SysCleanMac-intel.zip
+          if-no-files-found: error
+          retention-days: 14
+      - name: Render bilingual native AppKit sample screens
+        run: |
+          set -euo pipefail
+          mkdir -p build/ui-screenshots
+          xcrun --sdk macosx clang -arch x86_64 -mmacosx-version-min=10.15 -fobjc-arc -fblocks -DSC_I18N_TESTING -I Sources/Localization -I Sources/Core -I Sources/Safety -I Sources/FileSystem -I Sources/Analysis -I Sources/Inspection -I Sources/Storage -I Sources/UI -I Sources/Execution Tests/SCUIScreenshot.m Sources/Localization/SCLocalization.m Sources/Core/SCCore.m Sources/Safety/SCPathPolicy.m Sources/FileSystem/SCReadOnlyWalker.m Sources/Analysis/SCScanEngine.m Sources/Analysis/SCMetadataAnalyzer.m Sources/Inspection/SCInspection.m Sources/Inspection/SCManagementInspector.m Sources/Storage/SCStorage.m Sources/Execution/SCTrashPlan.m -framework Foundation -framework AppKit -framework CoreServices -framework CoreFoundation -o build/SCUIScreenshot
+          build/SCUIScreenshot
+          test "$(find build/ui-screenshots -name '*.png' | wc -l | tr -d ' ')" = 6
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: SysCleanMac-bilingual-ui-samples
+          path: build/ui-screenshots/*.png
           if-no-files-found: error
           retention-days: 14

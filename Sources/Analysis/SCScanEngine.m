@@ -1,7 +1,10 @@
+#import "SCLocalization.h"
 #import "SCScanEngine.h"
 #import "SCReadOnlyWalker.h"
 #import "SCStorage.h"
+#ifdef SC_SCAN_TESTING
 #import <CommonCrypto/CommonDigest.h>
+#endif
 #import <AppKit/AppKit.h>
 #include <sys/stat.h>
 #include <sys/mount.h>
@@ -149,7 +152,7 @@ static BOOL OpenRoots(NSString *home,NSString *root,Roots *out,SCIssueSink issue
     if(![[NSURL fileURLWithPath:home] getResourceValue:&internal forKey:NSURLVolumeIsInternalKey error:NULL] || !internal.boolValue || !RootsBound(r,home,root)) goto fail;
     *out=r; return YES;
 fail:
-    if(issue) issue([NSString stringWithFormat:@"[不完整] %@：无法验证当前账户、内置卷或目录绑定（errno %d）；跳过。",root?:@"根目录",errno]);
+    if(issue) issue(SCIncompleteIssue([NSString stringWithFormat:SCL(@"analysis.could.not.verify.the.current.account.internal"),root?:SCL(@"analysis.root.directory"),errno]));
     CloseRoots(r); return NO;
 }
 
@@ -188,6 +191,9 @@ static BOOL FileStable(OpenFile f, NSDictionary *row,NSDictionary *rule,NSString
        fstat(f.fd,&s)==0 && EqualSnapshot(s,row[@"identity"]);
 }
 static BOOL OpenObserved(NSDictionary *row,NSArray *protections,BOOL content,OpenFile *out) {
+#ifndef SC_SCAN_TESTING
+    if(content)return NO; // Production never opens candidate filesystem content.
+#endif
     if (!ProtectionSnapshotMatches(protections)) return NO;
     NSDictionary *r=RuleForRow(row); NSString *home=SCCurrentHome();
     NSString *name=row[@"name"]; SCFileIdentity *identity=row[@"identity"];
@@ -230,23 +236,23 @@ static NSSet<NSString *> *ObservedRunningBundleIDs(void) {
 }
 static NSArray<NSDictionary *> *Collect(SCCancellationToken *token,NSArray *protections,SCIssueSink issue) {
     NSMutableArray *rows=[NSMutableArray array]; NSString *home=SCCurrentHome();
-    if(!home){issue(@"[不完整] 当前账户不是受支持的普通本地 /Users 账户。");return @[];}
+    if(!home){issue(SCIncompleteIssue(SCL(@"analysis.the.current.account.is.not.a.supported")));return @[];}
     NSSet *running=ObservedRunningBundleIDs();
     for(NSString *root in @[@"Caches",@"Logs"]) {
         if(token.isCancelled)break;
-        if(!ProtectionSnapshotMatches(protections)){issue(@"[不完整] 保护名单已变化或无法读取，扫描结果丢弃。");return @[];}
+        if(!ProtectionSnapshotMatches(protections)){issue(SCIncompleteIssue(SCL(@"analysis.the.protection.list.changed.or.could.not")));return @[];}
         Roots f;
         if(!OpenRoots(home,root,&f,issue))continue;
         NSMutableArray *allowed=[NSMutableArray array]; NSMutableDictionary *rules=[NSMutableDictionary dictionary];
         for(NSDictionary *rule in SCReviewedRules()){
             if(![rule[@"root"] isEqual:root])continue;
-            if(ProtectedRule(rule,protections)){issue([NSString stringWithFormat:@"%@/%@：受保护范围，未读取。",root,rule[@"dir"]]);continue;}
+            if(ProtectedRule(rule,protections)){issue([NSString stringWithFormat:SCL(@"analysis.protected.scope.not.read"),root,rule[@"dir"]]);continue;}
             struct stat s;
             if(fstatat(f.root,[rule[@"dir"] fileSystemRepresentation],&s,AT_SYMLINK_NOFOLLOW)!=0){
-                if(errno!=ENOENT)issue([NSString stringWithFormat:@"[不完整] %@/%@：无法查询（errno %d）。",root,rule[@"dir"],errno]);
+                if(errno!=ENOENT)issue(SCIncompleteIssue([NSString stringWithFormat:SCL(@"analysis.query.failed.errno.d"),root,rule[@"dir"],errno]));
                 continue;
             }
-            if(!S_ISDIR(s.st_mode)){issue([NSString stringWithFormat:@"%@/%@：不是普通目录，未读取。",root,rule[@"dir"]]);continue;}
+            if(!S_ISDIR(s.st_mode)){issue([NSString stringWithFormat:SCL(@"analysis.not.a.regular.directory.not.read"),root,rule[@"dir"]]);continue;}
             [allowed addObject:@[rule[@"dir"]]]; rules[rule[@"dir"]]=rule;
         }
         if(!allowed.count){CloseRoots(f);continue;}
@@ -262,11 +268,11 @@ static NSArray<NSDictionary *> *Collect(SCCancellationToken *token,NSArray *prot
             BOOL uncertain=i.reasonCode==SCReasonPermissionDenied||i.reasonCode==SCReasonIOError||
                 i.reasonCode==SCReasonMetadataUnavailable||i.reasonCode==SCReasonParentChanged||
                 i.reasonCode==SCReasonIdentityChanged||i.reasonCode==SCReasonResourceLimit;
-            issue([NSString stringWithFormat:@"%@%@/%@：%@",uncertain?@"[不完整] ":@"",root,name,i.message]);
+            NSString *message=[NSString stringWithFormat:SCL(@"analysis.skip_detail"),root,name,i.message];issue(uncertain?SCIncompleteIssue(message):message);
         } error:&error]:nil;
         BOOL stable=RootsBound(f,home,root); CloseRoots(f);
         if(token.isCancelled)break;
-        if(!observed||!stable){issue([NSString stringWithFormat:@"[不完整] %@：%@，本根结果丢弃。",root,error.localizedDescription?:@"目录绑定变化"]);continue;}
+        if(!observed||!stable){issue(SCIncompleteIssue([NSString stringWithFormat:SCL(@"analysis.observations.for.this.root.discarded"),root,error.localizedDescription?:SCL(@"analysis.directory.binding.changed")]));continue;}
         NSString *rootPath=[[[home stringByAppendingPathComponent:@"Library"] stringByAppendingPathComponent:root] copy];
         for(NSArray *part in observed) @autoreleasepool {
             if(token.isCancelled)break;
@@ -280,11 +286,11 @@ static NSArray<NSDictionary *> *Collect(SCCancellationToken *token,NSArray *prot
             BOOL old=age>=[r[@"age"] doubleValue]*86400 && (cache || LogArchive(part.lastObject));
             NSString *bundle=r[@"bundle"];
             BOOL appRunning=bundle.length&&[running containsObject:bundle.lowercaseString];
-            NSString *status=appRunning?@"应用运行中（只读）":(old?@"可预览（只读）":@"跳过清理预览");
-            NSString *detail=appRunning?@"系统报告关联应用正在运行；跳过预览。":(old?@"符合固定范围及时间条件；尚不能确认应用及后台均停止，不具备清理授权。":@"时间未达到规则阈值、时间异常或不是历史日志；仅显示元数据。");
+            NSString *status=appRunning?SCL(@"analysis.application.running.read.only"):(old?SCL(@"analysis.previewable.read.only"):SCL(@"analysis.skipped.cleanup.preview"));
+            NSString *detail=appRunning?SCL(@"analysis.the.system.reports.that.the.associated.application"):(old?SCL(@"analysis.the.fixed.scope.and.age.conditions.match"):SCL(@"analysis.the.age.threshold.was.not.reached.the"));
             NSMutableDictionary *row=[@{@"id":NSUUID.UUID.UUIDString,@"rule":r[@"id"],@"name":part.lastObject,
-                @"path":path,@"category":cache?@"缓存":@"日志",@"status":status,@"detail":detail,
-                @"risk":@"未知",@"preview":@(old&&!appRunning),@"bytes":@(i.logicalBytes),@"identity":i} mutableCopy];
+                @"path":path,@"category":cache?SCCategoryCache:SCCategoryLog,@"status":status,@"detail":detail,
+                @"risk":SCL(@"analysis.unknown"),@"preview":@(old&&!appRunning),@"bytes":@(i.logicalBytes),@"identity":i} mutableCopy];
             if(i.allocatedBytes)row[@"allocated"]=i.allocatedBytes;
             if(date)row[@"modified"]=date;
             [rows addObject:[row copy]];
@@ -292,19 +298,20 @@ static NSArray<NSDictionary *> *Collect(SCCancellationToken *token,NSArray *prot
     }
     return [rows copy];
 }
+#ifdef SC_SCAN_TESTING
 static uint64_t AddSaturating(uint64_t a,uint64_t b) {return UINT64_MAX-a<b?UINT64_MAX:a+b;}
 static NSArray *SpaceRows(NSArray *files) {
     NSMutableDictionary *by=[NSMutableDictionary dictionary];
     for(NSDictionary *r in files){
         NSString *p=[r[@"path"] stringByDeletingLastPathComponent]; NSMutableDictionary *d=by[p];
-        if(!d){d=[@{@"name":p.lastPathComponent,@"path":p,@"category":@"已登记目录",
-            @"status":@"只读",@"risk":@"—",@"bytes":@0,@"allocated":@0,@"count":@0} mutableCopy]; by[p]=d;}
+        if(!d){d=[@{@"name":p.lastPathComponent,@"path":p,@"category":SCCategoryDirectory,
+            @"status":SCL(@"analysis.read.only"),@"risk":@"—",@"bytes":@0,@"allocated":@0,@"count":@0} mutableCopy]; by[p]=d;}
         d[@"bytes"]=@(AddSaturating([d[@"bytes"] unsignedLongLongValue],[r[@"bytes"] unsignedLongLongValue]));
         d[@"allocated"]=@(AddSaturating([d[@"allocated"] unsignedLongLongValue],[r[@"allocated"] unsignedLongLongValue]));
         d[@"count"]=@([d[@"count"] unsignedIntegerValue]+1);
     }
     NSMutableArray *out=[NSMutableArray array];
-    for(NSMutableDictionary *r in by.allValues){r[@"detail"]=[NSString stringWithFormat:@"%@ 个已观察的直接普通文件；估算不代表全目录或可释放空间。",r[@"count"]];[out addObject:[r copy]];}
+    for(NSMutableDictionary *r in by.allValues){r[@"detail"]=[NSString stringWithFormat:SCL(@"analysis.observed.direct.regular.files.the.estimate.does"),r[@"count"]];[out addObject:[r copy]];}
     return out;
 }
 static NSData *Digest(NSDictionary *row,NSArray *protection,SCCancellationToken *token) {
@@ -351,7 +358,7 @@ static BOOL EqualFiles(NSDictionary *a,NSDictionary *b,NSArray *protection,SCCan
 static NSArray *Duplicates(NSArray *rows,NSArray *protection,NSUInteger minMB,SCCancellationToken *token,SCIssueSink issue){
     NSMutableDictionary *groups=[NSMutableDictionary dictionary]; NSMutableArray *out=[NSMutableArray array];
     for(NSDictionary *r in rows){
-        if(![r[@"category"] isEqual:@"缓存"] || [r[@"bytes"] unsignedLongLongValue]<(uint64_t)minMB*1024*1024)continue;
+        if(![r[@"category"] isEqual:SCCategoryCache] || [r[@"bytes"] unsignedLongLongValue]<(uint64_t)minMB*1024*1024)continue;
         NSMutableArray *group=groups[r[@"bytes"]]; if(!group)groups[r[@"bytes"]]=group=[NSMutableArray array];[group addObject:r];
     }
     NSUInteger groupNumber=0;
@@ -361,7 +368,7 @@ static NSArray *Duplicates(NSArray *rows,NSArray *protection,NSUInteger minMB,SC
         for(NSDictionary *row in group) @autoreleasepool{
             if(token.isCancelled)break;
             NSData *d=Digest(row,protection,token);
-            if(!d){issue(@"[不完整] 重复文件分析：有文件状态改变、不可读取或任务取消，未归组。");continue;}
+            if(!d){issue(SCIncompleteIssue(SCL(@"analysis.duplicate.analysis.a.file.changed.was.unreadable")));continue;}
             NSMutableArray *g=hashes[d];if(!g)hashes[d]=g=[NSMutableArray array];[g addObject:row];
         }
         for(NSArray *maybe in hashes.allValues){
@@ -378,28 +385,34 @@ static NSArray *Duplicates(NSArray *rows,NSArray *protection,NSUInteger minMB,SC
                 if(stable.count<2)continue;
                 ++groupNumber;
                 for(NSDictionary *r in stable){NSMutableDictionary *copy=[r mutableCopy];
-                    copy[@"category"]=[NSString stringWithFormat:@"重复组 %lu",(unsigned long)groupNumber];
-                    copy[@"status"]=@"内容观察一致，只读";copy[@"preview"]=@NO;
-                    copy[@"detail"]=@"大小、完整 SHA-256 及逐字节比较一致；分时观察并非原子快照，重复不代表多余。";
+                    copy[@"category"]=SCCategoryDuplicate;copy[@"groupNumber"]=@(groupNumber);
+                    copy[@"status"]=SCL(@"analysis.matching.content.observed.read.only");copy[@"preview"]=@NO;
+                    copy[@"detail"]=SCL(@"analysis.size.full.sha.256.and.byte.by");
                     [out addObject:[copy copy]];}
             }
         }
     }
     return out;
 }
+#endif // SC_SCAN_TESTING
 NSArray<NSDictionary *> *SCAnalyze(NSString *page,SCCancellationToken *token,NSArray<NSString *> *protections,NSUInteger largeMB,NSUInteger dupMB,SCIssueSink issue){
     NSCParameterAssert(issue);
-    if(!ProtectionSnapshotMatches(protections)){issue(@"[不完整] 保护名单未通过当前注册检查。");return @[];}
-    if(largeMB<1||largeMB>102400||dupMB<1||dupMB>102400){issue(@"[不完整] 分析阈值超限。");return @[];}
+    if(!ProtectionSnapshotMatches(protections)){issue(SCIncompleteIssue(SCL(@"analysis.the.protection.list.failed.the.current.registration")));return @[];}
+    if(largeMB<1||largeMB>102400||dupMB<1||dupMB>102400){issue(SCIncompleteIssue(SCL(@"analysis.analysis.threshold.is.out.of.range")));return @[];}
+#ifndef SC_SCAN_TESTING
+    if(![page isEqual:SCPageCleanup])return @[];
+#endif
     NSArray *rows=Collect(token,protections,issue);
     if(token.isCancelled)return @[];
     NSArray *result=rows;
-    if([page isEqual:@"空间分析"])result=SpaceRows(rows);
-    else if([page isEqual:@"大文件"]){
+#ifdef SC_SCAN_TESTING
+    if([page isEqual:SCPageSpace])result=SpaceRows(rows);
+    else if([page isEqual:SCPageLarge]){
         NSMutableArray *big=[NSMutableArray array];
         for(NSDictionary *r in rows) if([r[@"bytes"] unsignedLongLongValue]>=(uint64_t)largeMB*1024*1024)[big addObject:r];result=big;
-    }else if([page isEqual:@"重复文件"])result=Duplicates(rows,protections,dupMB,token,issue);
-    if(!ProtectionSnapshotMatches(protections)){issue(@"[不完整] 保护名单已变化或无法读取，扫描结果丢弃。");return @[];}
-    if([page isEqual:@"重复文件"])return result;
+    }else if([page isEqual:SCPageDuplicates])result=Duplicates(rows,protections,dupMB,token,issue);
+    if(!ProtectionSnapshotMatches(protections)){issue(SCIncompleteIssue(SCL(@"analysis.the.protection.list.changed.or.could.not")));return @[];}
+    if([page isEqual:SCPageDuplicates])return result;
+#endif
     return [result sortedArrayUsingComparator:^NSComparisonResult(NSDictionary *a,NSDictionary *b){return [b[@"bytes"] compare:a[@"bytes"]];}];
 }

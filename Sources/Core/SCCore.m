@@ -1,3 +1,4 @@
+#import "SCLocalization.h"
 #import "SCCore.h"
 #include <objc/runtime.h>
 
@@ -215,104 +216,104 @@ NSString *SCReasonDescription(SCReasonCode reason)
 {
     switch (reason) {
         case SCReasonNone:
-            return @"无异常";
+            return SCL(@"core.no.issue");
 
         case SCReasonOutsideAllowedRoot:
-            return @"超出允许目录";
+            return SCL(@"core.outside.the.allowed.directory");
 
         case SCReasonUnknownRule:
-            return @"未匹配已审查规则";
+            return SCL(@"core.no.reviewed.rule.matched");
 
         case SCReasonProtectedPath:
-            return @"位于保护名单";
+            return SCL(@"core.protected.by.the.protection.list");
 
         case SCReasonPermissionDenied:
-            return @"无访问权限";
+            return SCL(@"core.access.denied");
 
         case SCReasonOwnerMismatch:
-            return @"文件不属于当前用户";
+            return SCL(@"core.the.file.is.not.owned.by.the");
 
         case SCReasonSymbolicLink:
-            return @"符号链接";
+            return SCL(@"core.symbolic.link");
 
         case SCReasonHardLink:
-            return @"存在多个硬链接";
+            return SCL(@"core.multiple.hard.links");
 
         case SCReasonCrossVolume:
-            return @"跨文件系统";
+            return SCL(@"core.cross.filesystem.item");
 
         case SCReasonUnsupportedFileType:
-            return @"不支持的文件类型";
+            return SCL(@"core.unsupported.file.type");
 
         case SCReasonApplicationRunning:
-            return @"关联应用正在运行";
+            return SCL(@"core.associated.application.is.running");
 
         case SCReasonApplicationStateUnknown:
-            return @"无法确认关联应用状态";
+            return SCL(@"core.associated.application.state.could.not.be.verified");
 
         case SCReasonRecentlyModified:
-            return @"文件最近仍在修改";
+            return SCL(@"core.file.was.modified.recently");
 
         case SCReasonIdentityChanged:
-            return @"文件身份或状态已变化";
+            return SCL(@"core.file.identity.or.state.changed");
 
         case SCReasonParentChanged:
-            return @"上级目录已变化";
+            return SCL(@"core.parent.directory.changed");
 
         case SCReasonFileMissing:
-            return @"文件已不存在";
+            return SCL(@"core.file.no.longer.exists");
 
         case SCReasonLockedFile:
-            return @"文件被锁定";
+            return SCL(@"core.file.is.locked");
 
         case SCReasonPartialScan:
-            return @"扫描不完整";
+            return SCL(@"core.incomplete.scan");
 
         case SCReasonTrashFailed:
-            return @"移入废纸篓失败";
+            return SCL(@"core.could.not.move.to.trash");
 
         case SCReasonCancelled:
-            return @"用户已取消";
+            return SCL(@"core.canceled.by.user");
 
         case SCReasonInvalidPath:
-            return @"路径无效";
+            return SCL(@"core.invalid.path");
 
         case SCReasonMetadataUnavailable:
-            return @"无法获取完整文件信息";
+            return SCL(@"core.full.file.information.unavailable");
 
         case SCReasonPolicyChanged:
-            return @"安全策略已变化";
+            return SCL(@"core.safety.policy.changed");
 
         case SCReasonRuleDisabled:
-            return @"对应规则未启用";
+            return SCL(@"core.corresponding.rule.is.disabled");
 
         case SCReasonReadOnlyCategory:
-            return @"该类别仅支持只读分析";
+            return SCL(@"core.this.category.supports.read.only.analysis.only");
 
         case SCReasonInvalidTimestamp:
-            return @"文件时间异常";
+            return SCL(@"core.invalid.file.timestamp");
 
         case SCReasonResourceLimit:
-            return @"已达到资源限制";
+            return SCL(@"core.resource.limit.reached");
 
         case SCReasonIOError:
-            return @"文件读写错误";
+            return SCL(@"core.file.i.o.error");
 
         case SCReasonHistoryUnavailable:
-            return @"操作历史不可用";
+            return SCL(@"core.operation.history.unavailable");
 
         case SCReasonUnsafeParent:
-            return @"上级目录不满足安全条件";
+            return SCL(@"core.parent.directory.does.not.satisfy.safety.conditions");
 
         case SCReasonProtectionUnavailable:
-            return @"保护名单不可用";
+            return SCL(@"core.protection.list.unavailable");
 
         case SCReasonInvalidPlan:
-            return @"执行计划无效";
+            return SCL(@"core.invalid.execution.plan");
 
         case SCReasonUnknown:
         default:
-            return @"无法确认安全性";
+            return SCL(@"core.safety.could.not.be.verified");
     }
 }
 

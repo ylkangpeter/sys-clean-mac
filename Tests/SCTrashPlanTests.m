@@ -1,3 +1,4 @@
+#import "SCLocalization.h"
 #import <Foundation/Foundation.h>
 #import "SCTrashPlan.h"
 #include <stdio.h>
@@ -21,8 +22,8 @@ static NSMutableDictionary *Row(NSString *ident,NSString *name,NSUInteger inode,
     return [@{@"id":ident,@"name":name,
         @"rule":cache?@"cache.fixture":@"logs.fixture",
         @"path":[NSString stringWithFormat:@"/__SysCleanSynthetic__/user/Library/%@/Example/%@",dir,name],
-        @"category":cache?@"缓存":@"日志",@"status":@"可预览（只读）",
-        @"risk":@"未知",@"detail":@"合成测试",@"preview":@YES,@"bytes":@123,
+        @"category":cache?SCCategoryCache:SCCategoryLog,@"status":SCL(@"execution.previewable.read.only"),
+        @"risk":SCL(@"common.unknown"),@"detail":@"合成测试",@"preview":@YES,@"bytes":@123,
         @"modified":SCDateFromFileTimestamp(time),@"identity":identity} mutableCopy];
 }
 

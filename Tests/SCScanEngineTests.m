@@ -48,7 +48,7 @@ static void Run(void){
     NEED(File(diag,"old.crash",21,YES));NEED(File(diag,"active.log",21,YES));
     NEED(File(unknown,"not-visited.bin",11,YES));NEED(symlinkat("../UnknownBranch",known,"alias")==0);
     NSMutableArray *issues=[NSMutableArray array];SCIssueSink issue=^(NSString *s){[issues addObject:s];};
-    SCCancellationToken *token=[SCCancellationToken new];NSArray *rows=SCAnalyze(@"系统清理",token,@[],100,1,issue);
+    SCCancellationToken *token=[SCCancellationToken new];NSArray *rows=SCAnalyze(SCPageCleanup,token,@[],100,1,issue);
     CHECK(rows.count==6);CHECK(!Find(rows,@"not-visited.bin"));CHECK(!Find(rows,@"alias"));
     CHECK([Find(rows,@"sameA.bin")[@"preview"] boolValue]);CHECK(![Find(rows,@"young.bin")[@"preview"] boolValue]);
     CHECK([Find(rows,@"old.crash")[@"preview"] boolValue]);CHECK(![Find(rows,@"active.log")[@"preview"] boolValue]);
@@ -57,27 +57,36 @@ static void Run(void){
     CHECK(!SCScanRowCanReveal(forgery,@[]));
     CHECK(SCPathIsProtected([SCTestHome stringByAppendingPathComponent:@"Library/Caches/com.apple.helpd/sameA.bin"],@[[SCTestHome stringByAppendingPathComponent:@"Library/Caches"]]));
     SCTestProtections=@[@"rule:cache.helpd"];
-    CHECK(SCAnalyze(@"系统清理",token,@[],100,1,issue).count==0);
+    CHECK(SCAnalyze(SCPageCleanup,token,@[],100,1,issue).count==0);
     CHECK(!SCScanRowCanReveal(Find(rows,@"sameA.bin"),@[]));
-    NSArray *protected=SCAnalyze(@"系统清理",token,SCTestProtections,100,1,issue);
+    NSArray *protected=SCAnalyze(SCPageCleanup,token,SCTestProtections,100,1,issue);
     CHECK(protected.count==2&&!Find(protected,@"sameA.bin"));
     SCTestProtections=@[@"bundle:com.apple.helpd"];
-    protected=SCAnalyze(@"系统清理",token,SCTestProtections,100,1,issue);
+    protected=SCAnalyze(SCPageCleanup,token,SCTestProtections,100,1,issue);
     CHECK(protected.count==2);
     NSString *one=Find(rows,@"sameA.bin")[@"path"];
     SCTestProtections=@[one];
-    protected=SCAnalyze(@"系统清理",token,SCTestProtections,100,1,issue);CHECK(protected.count==2);
+    protected=SCAnalyze(SCPageCleanup,token,SCTestProtections,100,1,issue);CHECK(protected.count==2);
     SCTestProtections=nil;
-    CHECK(SCAnalyze(@"系统清理",token,@[],100,1,issue).count==0);
+    CHECK(SCAnalyze(SCPageCleanup,token,@[],100,1,issue).count==0);
     SCTestProtections=@[];
     CHECK(SCValidProtection(@"bundle:com.example.app"));CHECK(SCValidProtection(@"rule:cache.helpd"));
     CHECK(!SCValidProtection(@"rule:../../outside"));CHECK(!SCValidProtection(@"../outside"));
-    NSArray *dups=SCAnalyze(@"重复文件",token,@[],100,1,issue);
+    NSArray *dups=SCAnalyze(SCPageDuplicates,token,@[],100,1,issue);
     CHECK(dups.count==2&&Find(dups,@"sameA.bin")&&Find(dups,@"sameB.bin")&&!Find(dups,@"different.bin"));
-    CHECK(SCAnalyze(@"大文件",token,@[],2,1,issue).count==0);
-    CHECK(SCAnalyze(@"大文件",token,@[],1,1,issue).count==6);
-    CHECK(SCAnalyze(@"大文件",token,@[],NSUIntegerMax,1,issue).count==0);
-    NSArray *space=SCAnalyze(@"空间分析",token,@[],100,1,issue);CHECK(space.count==2);
+    CHECK(SCAnalyze(SCPageLarge,token,@[],2,1,issue).count==0);
+    CHECK(SCAnalyze(SCPageLarge,token,@[],1,1,issue).count==6);
+    CHECK(SCAnalyze(SCPageLarge,token,@[],NSUIntegerMax,1,issue).count==0);
+    CHECK(SCSetLanguagePreference(SCLanguageChinese));
+    NSArray *zhRows=SCAnalyze(SCPageCleanup,token,@[],100,1,issue);
+    CHECK(zhRows.count==rows.count);
+    NSDictionary *zh=Find(zhRows,@"sameA.bin"),*en=Find(rows,@"sameA.bin");
+    CHECK([zh[@"category"] isEqual:SCCategoryCache]&&[en[@"category"] isEqual:SCCategoryCache]);
+    CHECK(![zh[@"status"] isEqual:en[@"status"]]);
+    CHECK([zh[@"preview"] isEqual:en[@"preview"]]);
+    CHECK(SCSetLanguagePreference(SCLanguageEnglish));
+
+    NSArray *space=SCAnalyze(SCPageSpace,token,@[],100,1,issue);CHECK(space.count==2);
     CHECK(!EqualFiles(Find(rows,@"sameA.bin"),Find(rows,@"different.bin"),@[],token));
     CHECK(EqualFiles(Find(rows,@"sameA.bin"),Find(rows,@"sameB.bin"),@[],token));
     // Modify only the file created by this test, through its pinned private directory.
@@ -87,7 +96,7 @@ static void Run(void){
     CHECK(!SCScanRowCanReveal(Find(rows,@"sameB.bin"),@[]));
     CHECK(!Digest(Find(rows,@"sameB.bin"),@[],token));
     CHECK(!EqualFiles(Find(rows,@"sameA.bin"),Find(rows,@"sameB.bin"),@[],token));
-    [token cancel];CHECK(SCAnalyze(@"系统清理",token,@[],100,1,issue).count==0);
+    [token cancel];CHECK(SCAnalyze(SCPageCleanup,token,@[],100,1,issue).count==0);
     fprintf(stderr,"Private synthetic fixture retained: %s\n",leaf);
 }
 int main(void){

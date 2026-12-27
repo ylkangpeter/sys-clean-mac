@@ -1,3 +1,4 @@
+#import "SCLocalization.h"
 #import <Foundation/Foundation.h>
 #import "SCPathPolicy.h"
 
@@ -1156,9 +1157,7 @@ static void SCTestNoFilesystemClaims(SCPathPolicy *policy)
         );
 
         SC_PATH_CHECK(
-            [evaluation.detail
-                rangeOfString:@"仍需独立文件系统核验"]
-                .location != NSNotFound
+            [evaluation.detail isEqualToString:SCL(@"policy.lexical.prefilter.passed.independent.filesystem.verification.is")]
         );
     }
 

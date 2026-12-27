@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>历史记录</key>
+	<string>page.history</string>
+	<key>启动项</key>
+	<string>page.startup</string>
+	<key>大文件</key>
+	<string>page.large</string>
+	<key>已取消</key>
+	<string>status.cancelled</string>
+	<key>已拒绝</key>
+	<string>status.rejected</string>
+	<key>已跳过</key>
+	<string>status.skipped</string>
+	<key>应用管理</key>
+	<string>page.applications</string>
+	<key>扫描</key>
+	<string>common.scan</string>
+	<key>未知</key>
+	<string>common.unknown</string>
+	<key>未移动</key>
+	<string>status.not_moved</string>
+	<key>概览</key>
+	<string>page.overview</string>
+	<key>模拟失败</key>
+	<string>status.sim_failed</string>
+	<key>模拟成功</key>
+	<string>status.sim_succeeded</string>
+	<key>模拟结果不确定</key>
+	<string>status.sim_uncertain</string>
+	<key>清理条件复核</key>
+	<string>page.review</string>
+	<key>空间分析</key>
+	<string>page.space</string>
+	<key>系统检查</key>
+	<string>page.system</string>
+	<key>系统清理</key>
+	<string>page.cleanup</string>
+	<key>设置</key>
+	<string>page.settings</string>
+	<key>重复文件</key>
+	<string>page.duplicates</string>
+</dict>
+</plist>

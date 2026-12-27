@@ -1,3 +1,4 @@
+#import "SCLocalization.h"
 #import "SCInspection.h"
 #import <AppKit/AppKit.h>
 #import <CoreServices/CoreServices.h>
@@ -29,8 +30,8 @@ static const NSUInteger SCIMaxDepth=24;
 typedef void (^SCIIssue)(NSString *);
 static void SCIReport(SCIIssue issue, NSString *message) { if(issue) issue(message); }
 static NSString *SCIError(NSString *path, NSString *action, int e) {
-    NSString *reason=[NSString stringWithUTF8String:strerror(e)] ?: @"未知系统错误";
-    return [NSString stringWithFormat:@"%@：%@（%@，errno=%d）", path,action,reason,e];
+    NSString *reason=SCPOSIXErrorDescription(e);
+    return [NSString stringWithFormat:SCL(@"inspection.error_format"), path,action,reason,e];
 }
 static BOOL SCIComponent(NSString *part) {
     if (![part isKindOfClass:[NSString class]] || !part.length || part.length>NAME_MAX ||
@@ -65,39 +66,39 @@ static BOOL SCITokenProtected(NSString *type,NSString *value,NSArray<NSString *>
     return NO;
 }
 static NSString *SCIHome(SCIIssue issue) {
-    uid_t u=geteuid(); if(u==0 || getuid()!=u) { SCIReport(issue,@"拒绝以 root 或提升的身份执行用户检查。"); return nil; }
+    uid_t u=geteuid(); if(u==0 || getuid()!=u) { SCIReport(issue,SCL(@"inspection.user.inspection.is.refused.when.running.as")); return nil; }
     long n=sysconf(_SC_GETPW_R_SIZE_MAX); size_t cap=n>0?(size_t)n:16384;
     if(cap>1024*1024) cap=1024*1024;
-    char *buf=malloc(cap); if(!buf) { SCIReport(issue,@"无法分配用户目录查询缓冲区。"); return nil; }
+    char *buf=malloc(cap); if(!buf) { SCIReport(issue,SCL(@"inspection.could.not.allocate.a.buffer.to.look")); return nil; }
     struct passwd pw, *out=NULL;
     int result=getpwuid_r(u,&pw,buf,cap,&out);
     NSString *home=(result==0&&out&&out->pw_dir)?[[NSString alloc] initWithUTF8String:out->pw_dir]:nil;
     free(buf);
     NSArray *parts=home.pathComponents;
     if(parts.count!=3 || ![parts[0] isEqualToString:@"/"] || ![parts[1] isEqualToString:@"Users"] || !SCIComponent(parts[2]) || ![home isEqualToString:[NSString pathWithComponents:parts]]) {
-        SCIReport(issue,@"无法确认固定本地用户目录（仅允许 /Users/当前用户）；不检查其他位置。"); return nil;
+        SCIReport(issue,SCL(@"inspection.could.not.verify.the.fixed.local.home")); return nil;
     }
     return home;
 }
 static NSArray<NSString *> *SCIPolicy(NSArray<NSString *> *protections, NSString *home, SCIIssue issue) {
-    if(![protections isKindOfClass:[NSArray class]]) { SCIReport(issue,@"保护名单不可用，已停止检查。");return nil; }
+    if(![protections isKindOfClass:[NSArray class]]) { SCIReport(issue,SCL(@"inspection.the.protection.list.is.unavailable.inspection.stopped"));return nil; }
     NSMutableArray<NSString *> *resolved=[NSMutableArray array];
     for(id v in protections) {
-        if(![v isKindOfClass:[NSString class]]) { SCIReport(issue,@"保护名单包含无法解释的条目，已停止检查。");return nil; }
+        if(![v isKindOfClass:[NSString class]]) { SCIReport(issue,SCL(@"inspection.the.protection.list.contains.an.unrecognized.entry"));return nil; }
         NSString *p=v;
         NSString *lower=p.lowercaseString;
         if([lower hasPrefix:@"bundle:"]||[lower hasPrefix:@"rule:"]){
             NSString *part=[p substringFromIndex:[p rangeOfString:@":"].location+1];
-            if(!SCIComponent(part)||[part rangeOfCharacterFromSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].location!=NSNotFound){SCIReport(issue,@"保护名单包含无效的应用/规则 ID，已停止检查。");return nil;}
+            if(!SCIComponent(part)||[part rangeOfCharacterFromSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].location!=NSNotFound){SCIReport(issue,SCL(@"inspection.the.protection.list.contains.an.invalid.app"));return nil;}
             [resolved addObject:p];continue;
         }
         if([p hasPrefix:@"~/"]) p=[home stringByAppendingString:[p substringFromIndex:1]];
         if([p isEqualToString:@"~"]) p=home;
-        if(![p hasPrefix:@"/"]) { SCIReport(issue,@"保护名单必须是绝对路径，已停止检查。");return nil; }
+        if(![p hasPrefix:@"/"]) { SCIReport(issue,SCL(@"inspection.protection.list.paths.must.be.absolute.inspection"));return nil; }
         // Preserve semantics; reject traversal syntax rather than standardize
         // an untrusted path. Redundant slashes/trailing slash are harmless.
         NSArray *raw=[p componentsSeparatedByString:@"/"];
-        for(NSString *part in raw) if(part.length&&!SCIComponent(part)) { SCIReport(issue,@"保护名单包含非法路径组件，已停止检查。");return nil; }
+        for(NSString *part in raw) if(part.length&&!SCIComponent(part)) { SCIReport(issue,SCL(@"inspection.the.protection.list.contains.invalid.path.components"));return nil; }
         [resolved addObject:[p stringByStandardizingPath]];
     }
     // Built-in protections in every inspection, regardless of user config.
@@ -159,7 +160,7 @@ static BOOL SCIPhysicalInternal(int fd,NSString *displayPath,SCIIssue issue) {
         fcntl(fd,F_GETPATH,resolved)!=0||!resolved[0]||
         lstat(resolved,&beforePath)!=0||!SCISameIdentity(&original,&beforePath)||
         statfs(resolved,&beforeMount)!=0||!SCISameMount(&originalMount,&beforeMount)){
-        SCIReport(issue,[NSString stringWithFormat:@"无法核验目录身份及内置卷来源：%@",displayPath]);return NO;
+        SCIReport(issue,[NSString stringWithFormat:SCL(@"inspection.could.not.verify.directory.identity.and.internal"),displayPath]);return NO;
     }
     NSString *resolvedPath=[[NSFileManager defaultManager] stringWithFileSystemRepresentation:resolved length:strlen(resolved)];
     id internal=nil;
@@ -170,34 +171,34 @@ static BOOL SCIPhysicalInternal(int fd,NSString *displayPath,SCIIssue issue) {
         !SCISameIdentity(&original,&afterFD)||!SCISameIdentity(&original,&afterPath)||
         !SCIAllowedVolume(fd,&afterFDMount)||statfs(resolved,&afterMount)!=0||
         !SCISameMount(&originalMount,&afterFDMount)||!SCISameMount(&originalMount,&afterMount)){
-        SCIReport(issue,[NSString stringWithFormat:@"目录并非已确认的内置卷，或卷/身份已变化：%@",displayPath]);return NO;
+        SCIReport(issue,[NSString stringWithFormat:SCL(@"inspection.the.directory.is.not.on.a.verified"),displayPath]);return NO;
     }
     return YES;
 }
 static int SCIOpenDirectoryChild(int parent,NSString *part,NSString *path,NSArray<NSString *> *protections,BOOL sameDevice,SCIIssue issue,BOOL missingOK) {
-    if(!SCIComponent(part)||SCIProtected(path,protections)) { SCIReport(issue,[NSString stringWithFormat:@"已跳过保护或不明确目录：%@",path]);return -1; }
+    if(!SCIComponent(part)||SCIProtected(path,protections)) { SCIReport(issue,[NSString stringWithFormat:SCL(@"inspection.skipped.a.protected.or.uncertain.directory"),path]);return -1; }
     struct stat p,b,a,again; struct statfs parentMount,childMount; const char *name=part.fileSystemRepresentation;
-    if(fstat(parent,&p)!=0) {SCIReport(issue,SCIError(path,@"父目录身份读取失败",errno));return -1;}
-    if(fstatat(parent,name,&b,AT_SYMLINK_NOFOLLOW)!=0){int e=errno;if(!(missingOK&&e==ENOENT))SCIReport(issue,SCIError(path,@"目录检查失败",e));return -1;}
-    if(!SCIDirectoryPermissions(path,&b,geteuid())|| (sameDevice&&b.st_dev!=p.st_dev)) {SCIReport(issue,[NSString stringWithFormat:@"已跳过符号链接、不安全权限、非目录或跨卷目录：%@",path]);return -1;}
+    if(fstat(parent,&p)!=0) {SCIReport(issue,SCIError(path,SCL(@"inspection.could.not.read.parent.directory.identity"),errno));return -1;}
+    if(fstatat(parent,name,&b,AT_SYMLINK_NOFOLLOW)!=0){int e=errno;if(!(missingOK&&e==ENOENT))SCIReport(issue,SCIError(path,SCL(@"inspection.directory.inspection.failed"),e));return -1;}
+    if(!SCIDirectoryPermissions(path,&b,geteuid())|| (sameDevice&&b.st_dev!=p.st_dev)) {SCIReport(issue,[NSString stringWithFormat:SCL(@"inspection.skipped.a.symlink.unsafe.permissions.non.directory"),path]);return -1;}
     int fd=openat(parent,name,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
-    if(fd<0){SCIReport(issue,SCIError(path,@"打开目录失败",errno));return -1;}
+    if(fd<0){SCIReport(issue,SCIError(path,SCL(@"inspection.could.not.open.directory"),errno));return -1;}
     if(fstat(fd,&a)!=0||fstatat(parent,name,&again,AT_SYMLINK_NOFOLLOW)!=0||!SCISameIdentity(&b,&a)||!SCISameIdentity(&again,&a)||!SCIDirectoryPermissions(path,&a,geteuid())||
         !SCIDirectoryPermissions(path,&again,geteuid())||!SCIAllowedVolume(fd,&childMount)||
         (sameDevice&&(!SCIAllowedVolume(parent,&parentMount)||!SCISameMount(&parentMount,&childMount)))) {
-        close(fd);SCIReport(issue,[NSString stringWithFormat:@"目录身份/卷来源不可确认：%@",path]);return -1;
+        close(fd);SCIReport(issue,[NSString stringWithFormat:SCL(@"inspection.could.not.verify.directory.identity.or.volume"),path]);return -1;
     }
     return fd;
 }
 static int SCIOpenRoot(NSString *path,NSArray<NSString *> *protections,SCIIssue issue,BOOL missingOK) {
-    if(!path||SCIProtected(path,protections)) {SCIReport(issue,@"检查根目录受保护或不可用。");return -1;}
+    if(!path||SCIProtected(path,protections)) {SCIReport(issue,SCL(@"inspection.the.inspection.root.is.protected.or.unavailable"));return -1;}
     NSArray<NSString *> *parts=path.pathComponents;
     if(parts.count<2 || ![parts[0] isEqualToString:@"/"]) return -1;
     int fd=open("/",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
-    if(fd<0){SCIReport(issue,SCIError(@"/",@"打开文件系统根失败",errno));return -1;}
+    if(fd<0){SCIReport(issue,SCIError(@"/",SCL(@"inspection.could.not.open.filesystem.root"),errno));return -1;}
     struct stat rootStat;
     if(fstat(fd,&rootStat)!=0||!SCIDirectoryPermissions(@"/",&rootStat,geteuid())||!SCIPhysicalInternal(fd,@"/",issue)){
-        close(fd);SCIReport(issue,@"根目录所有者、权限或内置卷来源无法确认。");return -1;
+        close(fd);SCIReport(issue,SCL(@"inspection.could.not.verify.root.ownership.permissions.or"));return -1;
     }
     NSString *current=@"/";
     for(NSUInteger i=1;i<parts.count;i++) {
@@ -217,18 +218,18 @@ static BOOL SCIBinding(int parent,NSString *name,int fd) {
     return fstat(fd,&a)==0 && fstatat(parent,name.fileSystemRepresentation,&b,AT_SYMLINK_NOFOLLOW)==0 && SCISameIdentity(&a,&b);
 }
 static int SCIOpenRegular(int parent, NSString *name, NSString *path, NSArray<NSString *> *protections, struct stat *saved, SCIIssue issue) {
-    if(!SCIComponent(name)||SCIProtected(path,protections)){SCIReport(issue,[NSString stringWithFormat:@"已跳过保护或不明确文件：%@",path]);return -1;}
+    if(!SCIComponent(name)||SCIProtected(path,protections)){SCIReport(issue,[NSString stringWithFormat:SCL(@"inspection.skipped.a.protected.or.uncertain.file"),path]);return -1;}
     struct stat p,b,a,again;struct statfs parentMount,childMount;const char *raw=name.fileSystemRepresentation;
-    if(fstat(parent,&p)!=0||fstatat(parent,raw,&b,AT_SYMLINK_NOFOLLOW)!=0) {SCIReport(issue,SCIError(path,@"读取文件元数据失败",errno));return -1;}
-    if(!S_ISREG(b.st_mode)||b.st_nlink!=1||b.st_dev!=p.st_dev||b.st_size<0){SCIReport(issue,[NSString stringWithFormat:@"已跳过非独立普通文件或跨卷项：%@",path]);return -1;}
+    if(fstat(parent,&p)!=0||fstatat(parent,raw,&b,AT_SYMLINK_NOFOLLOW)!=0) {SCIReport(issue,SCIError(path,SCL(@"inspection.could.not.read.file.metadata"),errno));return -1;}
+    if(!S_ISREG(b.st_mode)||b.st_nlink!=1||b.st_dev!=p.st_dev||b.st_size<0){SCIReport(issue,[NSString stringWithFormat:SCL(@"inspection.skipped.a.file.that.is.not.an"),path]);return -1;}
     // Nonblocking avoids waiting on a FIFO if the same UID swaps the name.
     // Revalidation is not atomic with open; ordinary local users cannot create
     // device nodes. This inspection makes no mutation or execution calls.
     int fd=openat(parent,raw,O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC);
-    if(fd<0){SCIReport(issue,SCIError(path,@"读取文件失败",errno));return -1;}
+    if(fd<0){SCIReport(issue,SCIError(path,SCL(@"inspection.could.not.read.file"),errno));return -1;}
     if(fstat(fd,&a)!=0||fstatat(parent,raw,&again,AT_SYMLINK_NOFOLLOW)!=0||!SCISameSnapshot(&a,&b)||!SCISameSnapshot(&a,&again)||!SCIAllowedVolume(fd,&childMount)||
         !SCIAllowedVolume(parent,&parentMount)||!SCISameMount(&parentMount,&childMount)){
-        close(fd);SCIReport(issue,[NSString stringWithFormat:@"文件身份/卷发生变化：%@",path]);return -1;
+        close(fd);SCIReport(issue,[NSString stringWithFormat:SCL(@"inspection.file.identity.or.volume.changed"),path]);return -1;
     }
     if(saved)*saved=a;return fd;
 }
@@ -236,14 +237,14 @@ static NSData *SCIRead(int parent,NSString *name,NSString *path,NSArray<NSString
     if(token.isCancelled)return nil;
     struct stat saved,after,again;
     int fd=SCIOpenRegular(parent,name,path,protections,&saved,issue);if(fd<0)return nil;
-    if(!prefix&&(uint64_t)saved.st_size>limit){close(fd);SCIReport(issue,[NSString stringWithFormat:@"文件超出元数据读取上限：%@",path]);return nil;}
+    if(!prefix&&(uint64_t)saved.st_size>limit){close(fd);SCIReport(issue,[NSString stringWithFormat:SCL(@"inspection.file.exceeds.the.metadata.reading.limit"),path]);return nil;}
     size_t wanted=(size_t)MIN((uint64_t)saved.st_size,(uint64_t)limit);
     NSMutableData *data=[NSMutableData dataWithLength:wanted];
     size_t done=0;BOOL success=YES;
     while(done<wanted&&!token.isCancelled){ssize_t n=read(fd,(char *)data.mutableBytes+done,wanted-done);if(n<0&&errno==EINTR)continue;if(n<=0){success=NO;break;}done+=(size_t)n;}
     if(token.isCancelled||done!=wanted||fstat(fd,&after)!=0||fstatat(parent,name.fileSystemRepresentation,&again,AT_SYMLINK_NOFOLLOW)!=0||!SCISameSnapshot(&saved,&after)||!SCISameSnapshot(&saved,&again))success=NO;
     if(close(fd)!=0)success=NO;
-    if(!success){if(!token.isCancelled)SCIReport(issue,[NSString stringWithFormat:@"读取期间文件发生变化或 I/O 失败：%@",path]);return nil;}
+    if(!success){if(!token.isCancelled)SCIReport(issue,[NSString stringWithFormat:SCL(@"inspection.file.changed.while.reading.or.an.i"),path]);return nil;}
     if(metadata)*metadata=saved;return [data copy];
 }
 static NSDictionary *SCIPlist(int parent,NSString *name,NSString *path,NSArray<NSString *> *protections,SCCancellationToken *token,SCIIssue issue,struct stat *metadata) {
@@ -251,17 +252,18 @@ static NSDictionary *SCIPlist(int parent,NSString *name,NSString *path,NSArray<N
     if(!data)return nil;
     NSError *error=nil;
     id obj=[NSPropertyListSerialization propertyListWithData:data options:NSPropertyListImmutable format:NULL error:&error];
-    if(![obj isKindOfClass:[NSDictionary class]]){SCIReport(issue,[NSString stringWithFormat:@"元数据不是可解析的字典 plist：%@",path]);return nil;}
+    if(![obj isKindOfClass:[NSDictionary class]]){SCIReport(issue,[NSString stringWithFormat:SCL(@"inspection.the.metadata.is.not.a.parseable.plist"),path]);return nil;}
     return obj;
 }
-static NSString *SCIText(id obj) {
-    if(![obj isKindOfClass:[NSString class]] || ![obj length])return @"未知";
+static NSString *SCIRawText(id obj) {
+    if(![obj isKindOfClass:[NSString class]] || ![obj length])return nil;
     NSString *s=obj;
     if(s.length>512)s=[[s substringToIndex:512]stringByAppendingString:@"…"];
     return [[s componentsSeparatedByCharactersInSet:NSCharacterSet.controlCharacterSet] componentsJoinedByString:@" "];
 }
+static NSString *SCIText(id obj) { return SCIRawText(obj)?:SCL(@"common.unknown"); }
 static NSMutableDictionary *SCIRow(NSString *name,NSString *path,NSString *category,NSString *detail,NSString *status,NSString *risk) {
-    return [@{@"name":name?:@"未知",@"path":path?:@"",@"category":category,@"detail":detail,@"status":status,@"risk":risk} mutableCopy];
+    return [@{@"name":name?:SCL(@"inspection.unknown"),@"path":path?:@"",@"category":category,@"detail":detail,@"status":status,@"risk":risk} mutableCopy];
 }
 static NSDate *SCIModified(const struct stat *s) {return [NSDate dateWithTimeIntervalSince1970:s->st_mtimespec.tv_sec+(double)s->st_mtimespec.tv_nsec/1e9];}
 static uint32_t SCIU32(const unsigned char *p,BOOL big) {
@@ -295,36 +297,36 @@ static unsigned SCIArchitecture(NSData *data,uint64_t fileSize) {
     }return arch;
 }
 static NSString *SCIArchText(unsigned bits){
-    NSMutableArray *a=[NSMutableArray array];if(bits&SCIIntel64)[a addObject:@"Intel 64 位"];if(bits&SCIARM64)[a addObject:@"ARM 64 位"];if(bits&SCIIntel32)[a addObject:@"Intel 32 位"];if(bits&SCIOther)[a addObject:@"其他"];
-    if(!a.count)return @"未知";
-    return bits==(SCIIntel64|SCIARM64)?@"Universal（Intel 64 位、ARM 64 位）":[a componentsJoinedByString:@" / "];
+    NSMutableArray *a=[NSMutableArray array];if(bits&SCIIntel64)[a addObject:SCL(@"inspection.64.bit.intel")];if(bits&SCIARM64)[a addObject:SCL(@"inspection.64.bit.arm")];if(bits&SCIIntel32)[a addObject:SCL(@"inspection.32.bit.intel")];if(bits&SCIOther)[a addObject:SCL(@"inspection.other")];
+    if(!a.count)return SCL(@"inspection.unknown");
+    return bits==(SCIIntel64|SCIARM64)?SCL(@"inspection.universal.64.bit.intel.and.arm"):[a componentsJoinedByString:@" / "];
 }
 static NSString *SCICompatibility(unsigned bits,NSString *minimum) {
-    if(bits&&!(bits&SCIIntel64))return @"未声明 Intel 64 位架构，Catalina Intel 不兼容";
-    if(!bits)return @"兼容性未知";
+    if(bits&&!(bits&SCIIntel64))return SCL(@"inspection.no.declared.64.bit.intel.architecture.incompatible");
+    if(!bits)return SCL(@"inspection.compatibility.unknown");
     NSArray<NSString *> *v=[minimum componentsSeparatedByString:@"."];
-    if(v.count==0||v.count>3)return @"存在 Intel 64 位架构；最低系统版本未知";
+    if(v.count==0||v.count>3)return SCL(@"inspection.64.bit.intel.architecture.found.minimum.system");
     NSInteger nums[3]={0}; NSCharacterSet *bad=[[NSCharacterSet characterSetWithCharactersInString:@"0123456789"] invertedSet];
     for(NSUInteger i=0;i<v.count;i++){
-        if(!v[i].length||v[i].length>5||[v[i] rangeOfCharacterFromSet:bad].location!=NSNotFound)return @"存在 Intel 64 位架构；最低系统版本未知";
+        if(!v[i].length||v[i].length>5||[v[i] rangeOfCharacterFromSet:bad].location!=NSNotFound)return SCL(@"inspection.64.bit.intel.architecture.found.minimum.system");
         nums[i]=v[i].integerValue;
     }
     NSOperatingSystemVersion ver=NSProcessInfo.processInfo.operatingSystemVersion;
     BOOL higher=nums[0]>ver.majorVersion||(nums[0]==ver.majorVersion&&(nums[1]>ver.minorVersion||(nums[1]==ver.minorVersion&&nums[2]>ver.patchVersion)));
-    return higher?@"最低系统版本高于当前系统":@"架构及声明的最低系统版本符合当前 Intel Catalina 目标；未执行验证";
+    return higher?SCL(@"inspection.the.minimum.system.version.is.higher.than"):SCL(@"inspection.architecture.and.declared.minimum.system.version.match");
 }
 static BOOL SCIRootStable(int fd, NSString *path,NSArray<NSString *> *protect,SCIIssue issue) {
     int fresh=SCIOpenRoot(path,protect,issue,NO);if(fresh<0)return NO;
     struct stat a,b; BOOL same=fstat(fd,&a)==0&&fstat(fresh,&b)==0&&SCISameIdentity(&a,&b);
     if(close(fresh)!=0)same=NO;
-    if(!same)SCIReport(issue,[NSString stringWithFormat:@"检查根目录绑定已变化：%@",path]);
+    if(!same)SCIReport(issue,[NSString stringWithFormat:SCL(@"inspection.the.inspection.root.binding.changed"),path]);
     return same;
 }
 static DIR *SCIStream(int fd,NSString *path,SCIIssue issue) {
     int streamFD=openat(fd,".",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
-    if(streamFD<0){SCIReport(issue,SCIError(path,@"打开目录流失败",errno));return NULL;}
+    if(streamFD<0){SCIReport(issue,SCIError(path,SCL(@"inspection.could.not.open.directory.stream"),errno));return NULL;}
     DIR *d=fdopendir(streamFD);
-    if(!d){int e=errno;close(streamFD);SCIReport(issue,SCIError(path,@"创建目录流失败",e));}
+    if(!d){int e=errno;close(streamFD);SCIReport(issue,SCIError(path,SCL(@"inspection.could.not.create.directory.stream"),e));}
     return d;
 }
 static void SCIRecordIdentity(NSMutableDictionary *row,const struct stat *s) {
@@ -372,14 +374,14 @@ static void SCISizeTree(int fd, NSString *path,NSArray<NSString *> *protection,N
 }
 static unsigned SCIAppArch(int contents,NSString *contentsPath,NSDictionary *info,NSArray<NSString *> *protect,SCCancellationToken *token,SCIIssue issue) {
     NSString *executable=[info[@"CFBundleExecutable"] isKindOfClass:[NSString class]]?info[@"CFBundleExecutable"]:nil;
-    if(!SCIComponent(executable)){SCIReport(issue,[NSString stringWithFormat:@"启动文件名称不可确认：%@",contentsPath]);return 0;}
+    if(!SCIComponent(executable)){SCIReport(issue,[NSString stringWithFormat:SCL(@"inspection.the.startup.file.name.could.not.be"),contentsPath]);return 0;}
     NSString *mp=[contentsPath stringByAppendingPathComponent:@"MacOS"];
     int macOS=SCIOpenDirectoryChild(contents,@"MacOS",mp,protect,YES,issue,NO);if(macOS<0)return 0;
     struct stat st={0};NSString *ep=[mp stringByAppendingPathComponent:executable];
     NSData *data=SCIRead(macOS,executable,ep,protect,4096,YES,token,issue,&st);
     BOOL bound=SCIBinding(contents,@"MacOS",macOS);
     if(close(macOS)!=0)bound=NO;
-    if(!bound){SCIReport(issue,[NSString stringWithFormat:@"可执行文件目录身份变化：%@",mp]);return 0;}
+    if(!bound){SCIReport(issue,[NSString stringWithFormat:SCL(@"inspection.executable.directory.identity.changed"),mp]);return 0;}
     return data?SCIArchitecture(data,(uint64_t)st.st_size):0;
 }
 static NSArray<NSMutableDictionary *> *SCIApps(NSString *root,NSArray<NSString *> *protect,SCCancellationToken *token,SCIIssue issue,NSUInteger *totalEntries,BOOL *complete) {
@@ -407,7 +409,7 @@ static NSArray<NSMutableDictionary *> *SCIApps(NSString *root,NSArray<NSString *
             if(!strcmp(entry->d_name,".")||!strcmp(entry->d_name,".."))continue;
             count++;
             NSString *name=SCIName(entry);
-            if(!name){SCIReport(issue,[NSString stringWithFormat:@"无法解释目录项名称，已跳过：%@",root]);*complete=NO;continue;}
+            if(!name){SCIReport(issue,[NSString stringWithFormat:SCL(@"inspection.could.not.interpret.directory.entry.name.skipped"),root]);*complete=NO;continue;}
             if(![name.pathExtension.lowercaseString isEqual:@"app"])continue;
             NSString *path=[root stringByAppendingPathComponent:name];
             if(!SCIRootStable(rootFD,root,protect,issue)){*complete=NO;[rows removeAllObjects];break;}
@@ -423,7 +425,7 @@ static NSArray<NSMutableDictionary *> *SCIApps(NSString *root,NSArray<NSString *
                 info=SCIPlist(contents,@"Info.plist",infoPath,protect,token,issue,NULL);
                 NSString *bid=[info[@"CFBundleIdentifier"] isKindOfClass:[NSString class]]?info[@"CFBundleIdentifier"]:nil;
                 if(SCITokenProtected(@"bundle",bid,protect)){
-                    close(contents);close(bundle);*complete=NO;SCIReport(issue,@"已跳过受保护的应用。");continue;
+                    close(contents);close(bundle);*complete=NO;SCIReport(issue,SCL(@"inspection.skipped.a.protected.application"));continue;
                 }
                 if(info)arch=SCIAppArch(contents,contentsPath,info,protect,token,issue);
                 bound=SCIBinding(bundle,@"Contents",contents);
@@ -431,26 +433,26 @@ static NSArray<NSMutableDictionary *> *SCIApps(NSString *root,NSArray<NSString *
             }
             if(!info)*complete=NO;
             if(token.isCancelled){close(bundle);break;}
-            if(!bound||!SCIBinding(rootFD,name,bundle)||!SCIRootStable(rootFD,root,protect,issue)){close(bundle);*complete=NO;SCIReport(issue,@"应用目录身份变化，已跳过观察。");continue;}
+            if(!bound||!SCIBinding(rootFD,name,bundle)||!SCIRootStable(rootFD,root,protect,issue)){close(bundle);*complete=NO;SCIReport(issue,SCL(@"inspection.application.directory.identity.changed.observation.skipped"));continue;}
             SCISize size={.global=totalEntries};
             SCISizeTree(bundle,path,protect,0,&size,token);
-            if(!SCIBinding(rootFD,name,bundle)||!SCIRootStable(rootFD,root,protect,issue)){close(bundle);*complete=NO;SCIReport(issue,@"应用目录身份变化，已跳过观察。");continue;}
-            if(close(bundle)!=0){SCIReport(issue,@"关闭应用目录失败。");*complete=NO;continue;}
+            if(!SCIBinding(rootFD,name,bundle)||!SCIRootStable(rootFD,root,protect,issue)){close(bundle);*complete=NO;SCIReport(issue,SCL(@"inspection.application.directory.identity.changed.observation.skipped"));continue;}
+            if(close(bundle)!=0){SCIReport(issue,SCL(@"inspection.could.not.close.application.directory"));*complete=NO;continue;}
             if(token.isCancelled)break;
-            NSString *bid=SCIText(info[@"CFBundleIdentifier"]), *version=SCIText(info[@"CFBundleShortVersionString"]?:info[@"CFBundleVersion"]);
+            NSString *bid=SCIRawText(info[@"CFBundleIdentifier"])?:@"", *version=SCIText(info[@"CFBundleShortVersionString"]?:info[@"CFBundleVersion"]);
             NSDictionary *archMinimum=[info[@"LSMinimumSystemVersionByArchitecture"] isKindOfClass:[NSDictionary class]]?info[@"LSMinimumSystemVersionByArchitecture"]:nil;
             NSString *minVersion=SCIText(archMinimum[@"x86_64"]?:info[@"LSMinimumSystemVersion"]);
             NSString *display=SCIText(info[@"CFBundleDisplayName"]?:info[@"CFBundleName"]?:name.stringByDeletingPathExtension);
             BOOL observedRunning=NO;
-            for(NSDictionary *a in runningMetadata) if([a[@"path"] isEqualToString:path]||(![bid isEqual:@"未知"]&&[a[@"bundle"] isEqualToString:bid])){observedRunning=YES;break;}
-            NSString *runningText=observedRunning?@"系统应用列表中发现运行实例":@"未观察到运行实例；后台状态未知";
-            NSString *detail=[NSString stringWithFormat:@"Bundle ID: %@；版本: %@；架构: %@；最低系统: %@；%@；%@；%@",bid,version,SCIArchText(arch),minVersion,SCICompatibility(arch,minVersion),runningText,size.partial?@"逻辑大小仅统计已确认普通文件（不完整）":@"逻辑大小统计（非可释放空间）"];
-            NSMutableDictionary *row=SCIRow(display,path,@"应用",detail,@"只读",@"未知");
+            for(NSDictionary *a in runningMetadata) if([a[@"path"] isEqualToString:path]||(bid.length&&[a[@"bundle"] isEqualToString:bid])){observedRunning=YES;break;}
+            NSString *runningText=observedRunning?SCL(@"inspection.running.instance.found.in.the.system.application"):SCL(@"inspection.no.running.instance.observed.background.state.unknown");
+            NSString *detail=[NSString stringWithFormat:SCL(@"inspection.bundle.id.version.architecture.minimum.os"),SCIText(bid),version,SCIArchText(arch),minVersion,SCICompatibility(arch,minVersion),runningText,size.partial?SCL(@"inspection.logical.size.includes.only.verified.regular.files"):SCL(@"inspection.logical.size.estimate.not.reclaimable.space")];
+            NSMutableDictionary *row=SCIRow(display,path,SCCategoryApplication,detail,SCL(@"inspection.read.only"),SCL(@"inspection.unknown"));
             row[@"bundleID"]=bid;row[@"bytes"]=@(size.total);SCIRecordIdentity(row,&bundleStat);[rows addObject:row];
         }
     }
-    if(err){*complete=NO;SCIReport(issue,SCIError(root,@"枚举失败",err));}
-    if(count>=SCIMaxEntries){*complete=NO;SCIReport(issue,@"应用枚举达到条目上限。");}
+    if(err){*complete=NO;SCIReport(issue,SCIError(root,SCL(@"inspection.enumeration.failed"),err));}
+    if(count>=SCIMaxEntries){*complete=NO;SCIReport(issue,SCL(@"inspection.application.enumeration.reached.its.entry.limit"));}
     if(closedir(stream)!=0)*complete=NO;
     if(!SCIRootStable(rootFD,root,protect,issue)){*complete=NO;[rows removeAllObjects];}
     if(close(rootFD)!=0)*complete=NO;
@@ -484,8 +486,8 @@ static NSArray<NSDictionary *> *SCIResidualCandidates(NSString *home,NSArray<NSS
         if(child>=0){
             struct stat st;
             if(fstat(child,&st)==0&&SCIBinding(fd,name,child)&&SCIRootStable(fd,root,protect,issue)){
-                NSString *detail=[NSString stringWithFormat:@"已知规则 %@；固定应用目录中未发现 %@。%@；可能仍安装于其他位置，不能据此认定已卸载。只读，不检查应用数据。",rule,bid,appsComplete?@"可见目录有限":@"应用清单不完整"];
-                NSMutableDictionary *row=SCIRow(name,path,@"疑似残留",detail,@"疑似残留（只读）",@"未知");
+                NSString *detail=[NSString stringWithFormat:SCL(@"inspection.known.rule.was.not.found.in.the"),rule,bid,appsComplete?SCL(@"inspection.visible.directories.are.limited"):SCL(@"inspection.application.inventory.is.incomplete")];
+                NSMutableDictionary *row=SCIRow(name,path,SCCategoryResidual,detail,SCL(@"inspection.possible.leftover.read.only"),SCL(@"inspection.unknown"));
                 row[@"bundleID"]=bid;row[@"ruleID"]=rule;SCIRecordIdentity(row,&st);[rows addObject:row];
             }
             close(child);
@@ -499,20 +501,20 @@ static NSArray<NSDictionary *> *SCIApplications(NSString *home,NSArray<NSString 
     if(!token.isCancelled)[tracked addObjectsFromArray:SCIApps([home stringByAppendingPathComponent:@"Applications"],protect,token,issue,&total,&complete)];
     NSMutableDictionary<NSString *,NSNumber *> *counts=[NSMutableDictionary dictionary];NSMutableSet *ids=[NSMutableSet set];
     for(NSDictionary *row in tracked){
-        NSString *idstr=[row[@"bundleID"] lowercaseString];if([idstr isEqual:@"未知"]||!idstr.length)continue;
+        NSString *idstr=[row[@"bundleID"] lowercaseString];if(!idstr.length)continue;
         counts[idstr]=@([counts[idstr] unsignedIntegerValue]+1);[ids addObject:idstr];
     }
     for(NSMutableDictionary *row in tracked){
         if([counts[[row[@"bundleID"] lowercaseString]] unsignedIntegerValue]>1){
-            row[@"detail"]=[row[@"detail"] stringByAppendingString:@"；同一 Bundle ID 在可见目录中有多个安装位置（只读）"];
-            row[@"status"]=@"可能重复安装（只读）";
+            row[@"detail"]=[row[@"detail"] stringByAppendingString:SCL(@"inspection.the.same.bundle.id.has.multiple.installations")];
+            row[@"status"]=SCL(@"inspection.possible.duplicate.installation.read.only");
         }
     }
     NSMutableArray<NSDictionary *> *rows=[NSMutableArray array];
-    [rows addObject:SCIRow(@"应用检查范围",@"",@"范围",@"仅 /Applications 与当前用户 Applications 的直接 .app 包；系统/外置盘/其他位置未扫描，图标与其他元数据不运行应用获取。",@"只读",@"未知")];
+    [rows addObject:SCIRow(SCL(@"inspection.application.inspection.scope"),@"",SCCategoryScope,SCL(@"inspection.only.direct.app.bundles.in.applications.and"),SCL(@"inspection.read.only"),SCL(@"inspection.unknown"))];
     for(NSDictionary *row in tracked)[rows addObject:[row copy]];
     if(!token.isCancelled)[rows addObjectsFromArray:SCIResidualCandidates(home,protect,ids,complete,token,issue)];
-    if(total>=SCIMaxTotalAppEntries)SCIReport(issue,@"应用大小累计枚举达到安全上限，后续大小不完整。");
+    if(total>=SCIMaxTotalAppEntries)SCIReport(issue,SCL(@"inspection.the.application.size.enumeration.reached.its.safety"));
     return [rows copy];
 }
 static BOOL SCIValidAbsolutePath(NSString *path) {
@@ -522,30 +524,30 @@ static BOOL SCIValidAbsolutePath(NSString *path) {
     return raw.count>1;
 }
 static NSString *SCITargetStatus(NSString *target,NSString *home,NSArray<NSString *> *protect) {
-    if(!SCIValidAbsolutePath(target)||SCIProtected(target,protect))return @"未知（相对、保护或不明确路径）";
+    if(!SCIValidAbsolutePath(target)||SCIProtected(target,protect))return SCL(@"inspection.unknown.relative.protected.or.uncertain.path");
     NSString *root=nil;
     for(NSString *candidate in @[@"/Applications",[home stringByAppendingPathComponent:@"Applications"]]){
         if(SCIUnder(target,candidate)&&![target isEqualToString:candidate]){root=candidate;break;}
     }
-    if(!root)return @"未知（不检查允许应用目录以外的目标）";
+    if(!root)return SCL(@"inspection.unknown.targets.outside.approved.app.directories.are");
     NSArray<NSString *> *parts=target.pathComponents;NSUInteger n=root.pathComponents.count;
-    if(parts.count<=n||![parts[n].pathExtension.lowercaseString isEqual:@"app"])return @"未知（目标非已批准应用包内路径）";
+    if(parts.count<=n||![parts[n].pathExtension.lowercaseString isEqual:@"app"])return SCL(@"inspection.unknown.target.is.outside.an.approved.app");
     // Restrict even the existence check to an app bundle executable in Contents/MacOS.
-    if(parts.count!=n+4||![parts[n+1] isEqual:@"Contents"]||![parts[n+2] isEqual:@"MacOS"])return @"未知（非应用主可执行目录）";
+    if(parts.count!=n+4||![parts[n+1] isEqual:@"Contents"]||![parts[n+2] isEqual:@"MacOS"])return SCL(@"inspection.unknown.not.the.app.s.main.executable");
     NSString *parent=target.stringByDeletingLastPathComponent;
-    int fd=SCIOpenRoot(parent,protect,nil,NO);if(fd<0)return @"未知（父目录不能验证或不存在）";
+    int fd=SCIOpenRoot(parent,protect,nil,NO);if(fd<0)return SCL(@"inspection.unknown.parent.directory.cannot.be.verified.or");
     struct stat before,after;BOOL exists=fstatat(fd,target.lastPathComponent.fileSystemRepresentation,&before,AT_SYMLINK_NOFOLLOW)==0;
-    int savedErr=errno;NSString *status=@"未知";
-    if(!SCIRootStable(fd,parent,protect,nil))status=@"未知（目录身份变化）";
-    else if(!exists&&savedErr==ENOENT)status=@"未找到";
-    else if(exists&&S_ISREG(before.st_mode)&&before.st_nlink==1&&fstat(fd,&after)==0&&before.st_dev==after.st_dev)status=@"已观察到普通文件（未执行）";
+    int savedErr=errno;NSString *status=SCL(@"inspection.unknown");
+    if(!SCIRootStable(fd,parent,protect,nil))status=SCL(@"inspection.unknown.directory.identity.changed");
+    else if(!exists&&savedErr==ENOENT)status=SCL(@"inspection.not.found");
+    else if(exists&&S_ISREG(before.st_mode)&&before.st_nlink==1&&fstat(fd,&after)==0&&before.st_dev==after.st_dev)status=SCL(@"inspection.regular.file.observed.not.executed");
     close(fd);return status;
 }
 static NSString *SCIOption(id value) {
-    if(!value)return @"未设置";
-    if([value isKindOfClass:[NSNumber class]])return [value boolValue]?@"是":@"否";
-    if([value isKindOfClass:[NSDictionary class]])return @"按条件（仅显示配置）";
-    return @"未知";
+    if(!value)return SCL(@"inspection.not.set");
+    if([value isKindOfClass:[NSNumber class]])return [value boolValue]?SCL(@"inspection.yes"):SCL(@"inspection.no");
+    if([value isKindOfClass:[NSDictionary class]])return SCL(@"inspection.conditional.configuration.only");
+    return SCL(@"inspection.unknown");
 }
 static BOOL SCIReadLaunchAgents(NSMutableArray<NSDictionary *> *rows,NSString *home,NSArray<NSString *> *protect,SCCancellationToken *token,SCIIssue issue) {
     NSString *root=[home stringByAppendingPathComponent:@"Library/LaunchAgents"];
@@ -558,35 +560,35 @@ static BOOL SCIReadLaunchAgents(NSMutableArray<NSDictionary *> *rows,NSString *h
             errno=0;struct dirent *entry=readdir(d);if(!entry){err=errno;break;}
             if(!strcmp(entry->d_name,".")||!strcmp(entry->d_name,".."))continue;
             count++;
-            NSString *name=SCIName(entry);if(!name){SCIReport(issue,@"启动配置名称不可解释，已跳过。");complete=NO;continue;}
+            NSString *name=SCIName(entry);if(!name){SCIReport(issue,SCL(@"inspection.startup.configuration.name.could.not.be.interpreted"));complete=NO;continue;}
             if(![name.pathExtension.lowercaseString isEqual:@"plist"])continue;
             NSString *path=[root stringByAppendingPathComponent:name];
-            if(SCIProtected(path,protect)) {SCIReport(issue,@"已跳过受保护的启动配置。");complete=NO;continue;}
+            if(SCIProtected(path,protect)) {SCIReport(issue,SCL(@"inspection.skipped.protected.startup.configuration"));complete=NO;continue;}
             if(!SCIRootStable(fd,root,protect,issue)){complete=NO;[local removeAllObjects];break;}
             struct stat st={0};
             NSDictionary *info=SCIPlist(fd,name,path,protect,token,issue,&st);
             if(!info){complete=NO;continue;}
             NSString *label=[info[@"Label"] isKindOfClass:[NSString class]]?info[@"Label"]:nil;
-            if(SCITokenProtected(@"bundle",label,protect)||SCITokenProtected(@"bundle",name.stringByDeletingPathExtension,protect)){SCIReport(issue,@"已跳过受保护应用的启动配置。");complete=NO;continue;}
+            if(SCITokenProtected(@"bundle",label,protect)||SCITokenProtected(@"bundle",name.stringByDeletingPathExtension,protect)){SCIReport(issue,SCL(@"inspection.skipped.startup.configuration.for.a.protected.application"));complete=NO;continue;}
             NSArray *args=[info[@"ProgramArguments"] isKindOfClass:[NSArray class]]?info[@"ProgramArguments"]:nil;
             NSString *program=[info[@"Program"] isKindOfClass:[NSString class]]?info[@"Program"]:nil;
             if(!program&&args.count&&[args[0] isKindOfClass:[NSString class]])program=args[0];
             NSString *target=SCITargetStatus(program,home,protect);
             id interval=info[@"StartInterval"];
-            NSString *intervalText=[interval isKindOfClass:[NSNumber class]]?[NSString stringWithFormat:@"%@ 秒",interval]:(interval?@"未知":@"未设置");
+            NSString *intervalText=[interval isKindOfClass:[NSNumber class]]?[NSString stringWithFormat:SCL(@"inspection.seconds"),interval]:(interval?SCL(@"inspection.unknown"):SCL(@"inspection.not.set"));
             // Launch argument arrays can contain credentials. Return count only;
             // don't expose arbitrary strings or resolve commands from PATH.
             BOOL approvedProgram=SCIValidAbsolutePath(program)&&!SCIProtected(program,protect)&&
                 (SCIUnder(program,@"/Applications")||SCIUnder(program,[home stringByAppendingPathComponent:@"Applications"]));
-            NSString *programText=approvedProgram?SCIText(program):@"未知／范围外不展示";
-            NSString *detail=[NSString stringWithFormat:@"Label: %@；Program: %@；ProgramArguments: %lu 项（参数值不展示）；RunAtLoad: %@；KeepAlive: %@；StartInterval: %@；目标：%@；加载/运行状态未核验。",SCIText(label),programText,(unsigned long)args.count,SCIOption(info[@"RunAtLoad"]),SCIOption(info[@"KeepAlive"]),intervalText,target];
+            NSString *programText=approvedProgram?SCIText(program):SCL(@"inspection.unknown.outside.scope.not.displayed");
+            NSString *detail=[NSString stringWithFormat:SCL(@"inspection.label.program.programarguments.lu.entries.values.not"),SCIText(label),programText,(unsigned long)args.count,SCIOption(info[@"RunAtLoad"]),SCIOption(info[@"KeepAlive"]),intervalText,target];
             if(!SCIRootStable(fd,root,protect,issue)){complete=NO;[local removeAllObjects];break;}
-            NSMutableDictionary *row=SCIRow(SCIText(label?:name),path,@"LaunchAgent",detail,@"配置（只读）",@"未知");
-            row[@"bundleID"]=SCIText(label);row[@"bytes"]=@((uint64_t)st.st_size);SCIRecordIdentity(row,&st);[local addObject:[row copy]];
+            NSMutableDictionary *row=SCIRow(SCIText(label?:name),path,SCCategoryLaunchAgent,detail,SCL(@"inspection.configuration.read.only"),SCL(@"inspection.unknown"));
+            row[@"bundleID"]=SCIRawText(label)?:@"";row[@"bytes"]=@((uint64_t)st.st_size);SCIRecordIdentity(row,&st);[local addObject:[row copy]];
         }
     }
-    if(err){complete=NO;SCIReport(issue,SCIError(root,@"枚举启动配置失败",err));}
-    if(count>=SCIMaxEntries){complete=NO;SCIReport(issue,@"启动配置达到条目上限。");}
+    if(err){complete=NO;SCIReport(issue,SCIError(root,SCL(@"inspection.startup.configuration.enumeration.failed"),err));}
+    if(count>=SCIMaxEntries){complete=NO;SCIReport(issue,SCL(@"inspection.startup.configurations.reached.the.entry.limit"));}
     if(closedir(d)!=0)complete=NO;
     if(!SCIRootStable(fd,root,protect,issue)){complete=NO;[local removeAllObjects];}
     if(close(fd)!=0)complete=NO;
@@ -631,67 +633,65 @@ static void SCILoginItems(NSMutableArray<NSDictionary *> *rows,NSString *home,NS
     // generic per-item rows. This is not identity proof or a complete list.
     if(token.isCancelled)return;
     LSSharedFileListRef list=LSSharedFileListCreate(kCFAllocatorDefault,kLSSharedFileListSessionLoginItems,NULL);
-    if(!list){SCIReport(issue,@"系统未提供旧版登录项列表；请在系统偏好设置中的用户与群组检查。");[rows addObject:SCIRow(@"登录项",@"",@"登录项",@"Catalina 兼容接口不可用。请在系统偏好设置 → 用户与群组 → 登录项检查。",@"未知",@"未知")];return;}
+    if(!list){SCIReport(issue,SCL(@"inspection.the.system.did.not.provide.the.legacy"));[rows addObject:SCIRow(SCL(@"inspection.login.item"),@"",SCCategoryLogin,SCL(@"inspection.catalina.s.compatibility.interface.is.unavailable.check"),SCL(@"inspection.unknown"),SCL(@"inspection.unknown"))];return;}
     CFArrayRef snap=LSSharedFileListCopySnapshot(list,NULL);
     CFRelease(list);
-    if(!snap){SCIReport(issue,@"系统登录项快照不可用。");[rows addObject:SCIRow(@"登录项",@"",@"登录项",@"无法获取列表；不能判断为空，请通过系统偏好设置检查。",@"未知",@"未知")];return;}
+    if(!snap){SCIReport(issue,SCL(@"inspection.the.system.login.items.snapshot.is.unavailable"));[rows addObject:SCIRow(SCL(@"inspection.login.item"),@"",SCCategoryLogin,SCL(@"inspection.could.not.obtain.the.list.do.not"),SCL(@"inspection.unknown"),SCL(@"inspection.unknown"))];return;}
     CFIndex count=CFArrayGetCount(snap);
     NSSet<NSString *> *approvedNames=SCILoginApprovedNames(home,protect,token);
-    NSString *detail=[NSString stringWithFormat:@"旧版系统接口观察到 %ld 项；仅展示名称与批准应用匹配的项目，未解析目标或核验启用状态。请在系统偏好设置 → 用户与群组 → 登录项查看完整列表。",(long)count];
-    [rows addObject:SCIRow(@"登录项概览",@"",@"登录项",detail,@"部分信息（只读）",@"未知")];
+    NSString *detail=[NSString stringWithFormat:SCL(@"inspection.legacy.system.interface.observed.ld.items.only"),(long)count];
+    [rows addObject:SCIRow(SCL(@"inspection.login.items.overview"),@"",SCCategoryLogin,detail,SCL(@"inspection.partial.information.read.only"),SCL(@"inspection.unknown"))];
     for(CFIndex i=0;i<count&&i<(CFIndex)SCIMaxEntries&&!token.isCancelled;i++){
         LSSharedFileListItemRef item=(LSSharedFileListItemRef)CFArrayGetValueAtIndex(snap,i);
         CFStringRef display=item?LSSharedFileListItemCopyDisplayName(item):NULL;
         NSString *name=display?CFBridgingRelease(display):nil;
         BOOL matched=SCIComponent(name)&&[approvedNames containsObject:SCINormalizedName(name)];
-        NSString *title=matched?SCIText(name):[NSString stringWithFormat:@"登录项 %ld（目标未核验）",(long)i+1];
-        [rows addObject:SCIRow(title,@"",@"登录项",matched?@"系统列表名称与可见应用名称匹配；真实目标、身份及运行状态均未知。":@"名称或目标范围无法可靠确认；为避免披露私有文件，未展示目标。",@"部分信息（只读）",@"未知")];
+        NSString *title=matched?SCIText(name):[NSString stringWithFormat:SCL(@"inspection.login.item.ld.target.not.verified"),(long)i+1];
+        [rows addObject:SCIRow(title,@"",SCCategoryLogin,matched?SCL(@"inspection.system.list.name.matches.a.visible.app"):SCL(@"inspection.the.name.or.target.scope.could.not"),SCL(@"inspection.partial.information.read.only"),SCL(@"inspection.unknown"))];
     }
     CFRelease(snap);
-    if(count>(CFIndex)SCIMaxEntries)SCIReport(issue,@"登录项达到条目上限。");
+    if(count>(CFIndex)SCIMaxEntries)SCIReport(issue,SCL(@"inspection.login.items.reached.the.entry.limit"));
 }
 #pragma clang diagnostic pop
 static NSArray<NSDictionary *> *SCIStartup(NSString *home,NSArray<NSString *> *protect,SCCancellationToken *token,SCIIssue issue) {
     NSMutableArray<NSDictionary *> *rows=[NSMutableArray array];
-    [rows addObject:SCIRow(@"启动项检查范围",@"",@"范围",@"仅当前用户 Library/LaunchAgents 与系统提供的旧版登录项快照。不扫描系统启动服务，不运行配置命令，不禁用服务。",@"只读",@"未知")];
+    [rows addObject:SCIRow(SCL(@"inspection.startup.inspection.scope"),@"",SCCategoryScope,SCL(@"inspection.only.the.current.user.s.library.launchagents"),SCL(@"inspection.read.only"),SCL(@"inspection.unknown"))];
     SCILoginItems(rows,home,protect,token,issue);
     BOOL complete=SCIReadLaunchAgents(rows,home,protect,token,issue);
-    if(!complete&&!token.isCancelled)[rows addObject:SCIRow(@"LaunchAgent 覆盖范围",@"",@"范围",@"当前用户目录可能不存在、受保护、无权限或观察不完整；不等同于没有启动项。",@"不完整／未知",@"未知")];
+    if(!complete&&!token.isCancelled)[rows addObject:SCIRow(SCL(@"inspection.launchagent.coverage"),@"",SCCategoryScope,SCL(@"inspection.the.current.user.s.directory.may.be"),SCL(@"inspection.incomplete.unknown"),SCL(@"inspection.unknown"))];
     return [rows copy];
 }
 static NSString *SCIBytes(uint64_t bytes) {
-    if(bytes>(uint64_t)LLONG_MAX)return @"> 8 EiB";
-    return [NSByteCountFormatter stringFromByteCount:(long long)bytes countStyle:NSByteCountFormatterCountStyleFile];
+    return SCFormatBytes(@(bytes));
 }
 static BOOL SCIMultiply(uint64_t a,uint64_t b,uint64_t *out){if(b&&a>UINT64_MAX/b)return NO;*out=a*b;return YES;}
 static NSArray<NSDictionary *> *SCISystem(NSString *home,NSArray<NSString *> *protect,SCCancellationToken *token,SCIIssue issue) {
     NSMutableArray<NSDictionary *> *rows=[NSMutableArray array];
     NSProcessInfo *p=NSProcessInfo.processInfo;
-    [rows addObject:SCIRow(@"系统版本",@"",@"系统检查",p.operatingSystemVersionString,@"已观察",@"低")];
-    [rows addObject:SCIRow(@"运行环境",@"",@"系统检查",[NSString stringWithFormat:@"逻辑 CPU：%lu，活动 CPU：%lu，物理内存：%@。",(unsigned long)p.processorCount,(unsigned long)p.activeProcessorCount,SCIBytes(p.physicalMemory)],@"已观察",@"低")];
+    [rows addObject:SCIRow(SCL(@"inspection.system.version"),@"",SCCategorySystem,[NSString stringWithFormat:SCL(@"version.system"),(long)p.operatingSystemVersion.majorVersion,(long)p.operatingSystemVersion.minorVersion,(long)p.operatingSystemVersion.patchVersion],SCL(@"inspection.observed"),SCL(@"inspection.low"))];
+    [rows addObject:SCIRow(SCL(@"inspection.runtime.environment"),@"",SCCategorySystem,[NSString stringWithFormat:SCL(@"inspection.logical.cpus.lu.active.cpus.lu.physical"),(unsigned long)p.processorCount,(unsigned long)p.activeProcessorCount,SCIBytes(p.physicalMemory)],SCL(@"inspection.observed"),SCL(@"inspection.low"))];
     int fd=SCIOpenRoot(home,protect,issue,NO);
     if(fd>=0){
         struct statfs fs;uint64_t total=0,available=0;
         if(SCIAllowedVolume(fd,&fs)&&SCIMultiply((uint64_t)fs.f_blocks,(uint64_t)fs.f_bsize,&total)&&SCIMultiply((uint64_t)fs.f_bavail,(uint64_t)fs.f_bsize,&available)&&SCIRootStable(fd,home,protect,issue)){
-            [rows addObject:SCIRow(@"当前用户数据卷",@"",@"磁盘状态",[NSString stringWithFormat:@"总容量 %@；当前可用 %@；卷容量与逻辑文件大小不同，APFS 共享和快照可能影响实际可释放空间。",SCIBytes(total),SCIBytes(available)],@"已观察",@"低")];
-        }else [rows addObject:SCIRow(@"当前用户数据卷",@"",@"磁盘状态",@"容量或卷身份不可确认。",@"未知",@"未知")];
+            [rows addObject:SCIRow(SCL(@"inspection.current.user.s.data.volume"),@"",SCCategoryDisk,[NSString stringWithFormat:SCL(@"inspection.total.capacity.currently.available.volume.capacity.differs"),SCIBytes(total),SCIBytes(available)],SCL(@"inspection.observed"),SCL(@"inspection.low"))];
+        }else [rows addObject:SCIRow(SCL(@"inspection.current.user.s.data.volume"),@"",SCCategoryDisk,SCL(@"inspection.capacity.or.volume.identity.could.not.be"),SCL(@"inspection.unknown"),SCL(@"inspection.unknown"))];
         close(fd);
-    }else [rows addObject:SCIRow(@"当前用户数据卷",@"",@"磁盘状态",@"用户目录无法确认，未读取该卷。",@"未知",@"未知")];
-    [rows addObject:SCIRow(@"文件权限",@"",@"系统检查",@"按当前非提权用户权限访问；受保护或拒绝的目录正常跳过。无法由有限观察确认全部 TCC 状态。",@"有限权限（只读）",@"未知")];
-    [rows addObject:SCIRow(@"SIP / TCC",@"",@"系统检查",@"保护状态未验证，不请求 sudo、完全磁盘访问或关闭系统保护。",@"未知",@"未知")];
-    [rows addObject:SCIRow(@"设备管理 / MDM",@"",@"系统检查",@"设备是否仍受组织管理未知。不按厂商/公司名称推断管理状态；个人设备离开组织后请先通过组织或系统正常解除管理，再使用厂商正式卸载流程。无法确认管理约束时不擅自修改。",@"未知（只读）",@"未知")];
+    }else [rows addObject:SCIRow(SCL(@"inspection.current.user.s.data.volume"),@"",SCCategoryDisk,SCL(@"inspection.could.not.verify.the.home.directory.the"),SCL(@"inspection.unknown"),SCL(@"inspection.unknown"))];
+    [rows addObject:SCIRow(SCL(@"inspection.file.permissions"),@"",SCCategorySystem,SCL(@"inspection.access.is.limited.to.the.current.unprivileged"),SCL(@"inspection.limited.permissions.read.only"),SCL(@"inspection.unknown"))];
+    [rows addObject:SCIRow(@"SIP / TCC",@"",SCCategorySystem,SCL(@"inspection.protection.state.is.not.verified.no.sudo"),SCL(@"inspection.unknown"),SCL(@"inspection.unknown"))];
     return token.isCancelled?@[]:[rows copy];
 }
 NSArray<NSDictionary *> *SCInspect(NSString *page,SCCancellationToken *token,NSArray<NSString *> *protections,void (^issue)(NSString *)) {
     if(![token isMemberOfClass:[SCCancellationToken class]]||token.isCancelled)return @[];
-    if(![page isEqual:@"应用管理"]&&![page isEqual:@"启动项"]&&![page isEqual:@"系统检查"]){SCIReport(issue,@"未知检查页面。");return @[];}
+    if(![page isEqual:SCPageApplications]&&![page isEqual:SCPageStartup]&&![page isEqual:SCPageSystem]){SCIReport(issue,SCL(@"inspection.unknown.inspection.page"));return @[];}
     NSString *home=SCIHome(issue);if(!home)return @[];
     NSArray<NSString *> *protect=SCIPolicy(protections,home,issue);if(!protect)return @[];
     NSArray<NSDictionary *> *rows;
-    if([page isEqual:@"应用管理"])rows=SCIApplications(home,protect,token,issue);
-    else if([page isEqual:@"启动项"])rows=SCIStartup(home,protect,token,issue);
+    if([page isEqual:SCPageApplications])rows=SCIApplications(home,protect,token,issue);
+    else if([page isEqual:SCPageStartup])rows=SCIStartup(home,protect,token,issue);
     else rows=SCISystem(home,protect,token,issue);
-    if(token.isCancelled){SCIReport(issue,@"检查已取消，观察结果未提交。");return @[];}
+    if(token.isCancelled){SCIReport(issue,SCL(@"inspection.inspection.was.canceled.observations.were.not.published"));return @[];}
     return rows;
 }
 BOOL SCInspectionRowCanReveal(NSDictionary *row,NSArray<NSString *> *protections) {
@@ -705,9 +705,9 @@ BOOL SCInspectionRowCanReveal(NSDictionary *row,NSArray<NSString *> *protections
     if(!SCIValidAbsolutePath(path)||SCIProtected(path,protect)||SCITokenProtected(@"bundle",row[@"bundleID"],protect)||SCITokenProtected(@"rule",row[@"ruleID"],protect))return NO;
     NSString *parent=path.stringByDeletingLastPathComponent,*name=path.lastPathComponent;
     BOOL directory=NO;
-    if([category isEqual:@"应用"]&&[name.pathExtension.lowercaseString isEqual:@"app"]&&([parent isEqual:@"/Applications"]||[parent isEqual:[home stringByAppendingPathComponent:@"Applications"]]))directory=YES;
-    else if([category isEqual:@"疑似残留"] && (([parent isEqual:[home stringByAppendingPathComponent:@"Library/Caches"]]&&[name isEqual:@"com.apple.dt.Xcode"])||([parent isEqual:[home stringByAppendingPathComponent:@"Library/Logs"]]&&[name isEqual:@"Xcode"])))directory=YES;
-    else if(!([category isEqual:@"LaunchAgent"]&&[parent isEqual:[home stringByAppendingPathComponent:@"Library/LaunchAgents"]]&&[name.pathExtension.lowercaseString isEqual:@"plist"]))return NO;
+    if([category isEqual:SCCategoryApplication]&&[name.pathExtension.lowercaseString isEqual:@"app"]&&([parent isEqual:@"/Applications"]||[parent isEqual:[home stringByAppendingPathComponent:@"Applications"]]))directory=YES;
+    else if([category isEqual:SCCategoryResidual] && (([parent isEqual:[home stringByAppendingPathComponent:@"Library/Caches"]]&&[name isEqual:@"com.apple.dt.Xcode"])||([parent isEqual:[home stringByAppendingPathComponent:@"Library/Logs"]]&&[name isEqual:@"Xcode"])))directory=YES;
+    else if(!([category isEqual:SCCategoryLaunchAgent]&&[parent isEqual:[home stringByAppendingPathComponent:@"Library/LaunchAgents"]]&&[name.pathExtension.lowercaseString isEqual:@"plist"]))return NO;
     int fd=SCIOpenRoot(parent,protect,nil,NO);if(fd<0)return NO;
     struct stat saved={0},parentStat;
     BOOL result=NO;
@@ -715,7 +715,7 @@ BOOL SCInspectionRowCanReveal(NSDictionary *row,NSArray<NSString *> *protections
     if(child>=0){
         result=fstat(child,&saved)==0&&fstat(fd,&parentStat)==0&&saved.st_dev==parentStat.st_dev&&SCIRowIdentity(row,&saved)&&SCIBinding(fd,name,child)&&SCIRootStable(fd,parent,protect,nil);
         SCCancellationToken *token=[SCCancellationToken new];
-        if(result&&[category isEqual:@"应用"]){
+        if(result&&[category isEqual:SCCategoryApplication]){
             NSString *cp=[path stringByAppendingPathComponent:@"Contents"];
             int contentFD=SCIOpenDirectoryChild(child,@"Contents",cp,protect,YES,nil,NO);
             result=NO;
@@ -725,13 +725,13 @@ BOOL SCInspectionRowCanReveal(NSDictionary *row,NSArray<NSString *> *protections
                 result=bid.length&&[bid isEqual:row[@"bundleID"]]&&!SCITokenProtected(@"bundle",bid,protect)&&SCIBinding(child,@"Contents",contentFD);
                 if(close(contentFD)!=0)result=NO;
             }
-        }else if(result&&[category isEqual:@"疑似残留"]){
+        }else if(result&&[category isEqual:SCCategoryResidual]){
             NSString *rule=[name isEqual:@"Xcode"]?@"logs.xcode":@"cache.xcode";
             result=!SCITokenProtected(@"bundle",@"com.apple.dt.Xcode",protect)&&!SCITokenProtected(@"rule",rule,protect);
-        }else if(result&&[category isEqual:@"LaunchAgent"]){
+        }else if(result&&[category isEqual:SCCategoryLaunchAgent]){
             NSDictionary *info=SCIPlist(fd,name,path,protect,token,nil,NULL);
             NSString *label=[info[@"Label"] isKindOfClass:[NSString class]]?info[@"Label"]:nil;
-            result=info!=nil&&[SCIText(label) isEqual:row[@"bundleID"]]&&!SCITokenProtected(@"bundle",label,protect)&&!SCITokenProtected(@"bundle",name.stringByDeletingPathExtension,protect);
+            result=info!=nil&&SCIRawText(label).length&&[SCIRawText(label) isEqual:row[@"bundleID"]]&&!SCITokenProtected(@"bundle",label,protect)&&!SCITokenProtected(@"bundle",name.stringByDeletingPathExtension,protect);
         }
         if(result)result=SCIBinding(fd,name,child)&&SCIRootStable(fd,parent,protect,nil);
         if(close(child)!=0)result=NO;

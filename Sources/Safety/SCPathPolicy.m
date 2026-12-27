@@ -1,3 +1,4 @@
+#import "SCLocalization.h"
 #import "SCPathPolicy.h"
 #include <objc/runtime.h>
 
@@ -402,7 +403,7 @@ static SCPathEvaluation *SCPathRequiresVerification(void)
         initWithDecision:SCPathDecisionRequiresVerification
               reasonCode:SCReasonNone
                   detail:
-            @"已通过词法预筛选，仍需独立文件系统核验"];
+            SCL(@"policy.lexical.prefilter.passed.independent.filesystem.verification.is")];
 }
 
 #pragma mark - SCPathRootConfiguration
@@ -424,7 +425,7 @@ static SCPathEvaluation *SCPathRequiresVerification(void)
             SCPathSetConfigurationError(
                 error,
                 SCReasonOutsideAllowedRoot,
-                @"根目录 ID 类型无效"
+                SCL(@"policy.invalid.root.id.type")
             );
 
             return nil;
@@ -436,7 +437,7 @@ static SCPathEvaluation *SCPathRequiresVerification(void)
             SCPathSetConfigurationError(
                 error,
                 SCReasonOutsideAllowedRoot,
-                @"根目录 ID 不属于 V1 允许集合"
+                SCL(@"policy.root.id.is.not.in.the.allowed")
             );
 
             return nil;
@@ -452,7 +453,7 @@ static SCPathEvaluation *SCPathRequiresVerification(void)
             SCPathSetConfigurationError(
                 error,
                 SCReasonInvalidPath,
-                @"允许路径配置为空或包含非法组件"
+                SCL(@"policy.the.allowed.path.configuration.is.empty.or")
             );
 
             return nil;
@@ -468,7 +469,7 @@ static SCPathEvaluation *SCPathRequiresVerification(void)
             SCPathSetConfigurationError(
                 error,
                 SCReasonProtectionUnavailable,
-                @"保护路径配置缺失或包含非法组件"
+                SCL(@"policy.protected.path.configuration.is.missing.or.contains")
             );
 
             return nil;
@@ -519,7 +520,7 @@ static SCPathEvaluation *SCPathRequiresVerification(void)
             SCPathSetConfigurationError(
                 error,
                 SCReasonUnknownRule,
-                @"V1 根目录配置数量无效"
+                SCL(@"policy.invalid.number.of.root.configurations")
             );
 
             return nil;
@@ -537,7 +538,7 @@ static SCPathEvaluation *SCPathRequiresVerification(void)
                 SCPathSetConfigurationError(
                     error,
                     SCReasonUnknownRule,
-                    @"根目录配置对象无效"
+                    SCL(@"policy.invalid.root.configuration.object")
                 );
 
                 return nil;
@@ -551,7 +552,7 @@ static SCPathEvaluation *SCPathRequiresVerification(void)
                 SCPathSetConfigurationError(
                     error,
                     SCReasonOutsideAllowedRoot,
-                    @"存在未支持的根目录 ID"
+                    SCL(@"policy.unsupported.root.id")
                 );
 
                 return nil;
@@ -561,7 +562,7 @@ static SCPathEvaluation *SCPathRequiresVerification(void)
                 SCPathSetConfigurationError(
                     error,
                     SCReasonUnknownRule,
-                    @"存在重复根目录配置"
+                    SCL(@"policy.duplicate.root.configuration")
                 );
 
                 return nil;
@@ -608,7 +609,7 @@ static SCPathEvaluation *SCPathRequiresVerification(void)
     if (![rootID isKindOfClass:[NSString class]]) {
         return SCPathDenied(
             SCReasonOutsideAllowedRoot,
-            @"未提供有效根目录 ID"
+            SCL(@"policy.no.valid.root.id.provided")
         );
     }
 
@@ -617,7 +618,7 @@ static SCPathEvaluation *SCPathRequiresVerification(void)
     if (!SCPathIsKnownRootID(rootSnapshot)) {
         return SCPathDenied(
             SCReasonOutsideAllowedRoot,
-            @"根目录 ID 不属于 V1 允许集合"
+            SCL(@"policy.root.id.is.not.in.the.allowed")
         );
     }
 
@@ -630,7 +631,7 @@ static SCPathEvaluation *SCPathRequiresVerification(void)
     if (configuration == nil) {
         return SCPathDenied(
             SCReasonUnknownRule,
-            @"该根目录未注册可信规则"
+            SCL(@"policy.no.trusted.rule.is.registered.for.this")
         );
     }
 
@@ -644,7 +645,7 @@ static SCPathEvaluation *SCPathRequiresVerification(void)
     if (candidate == nil) {
         return SCPathDenied(
             SCReasonInvalidPath,
-            @"相对路径为空、非法、超出限制或存在歧义"
+            SCL(@"policy.relative.path.is.empty.invalid.ambiguous.or")
         );
     }
 
@@ -660,7 +661,7 @@ static SCPathEvaluation *SCPathRequiresVerification(void)
 
             return SCPathDenied(
                 SCReasonProtectedPath,
-                @"候选路径与保护路径重叠"
+                SCL(@"policy.candidate.path.intersects.a.protection.path")
             );
         }
     }
@@ -688,7 +689,7 @@ static SCPathEvaluation *SCPathRequiresVerification(void)
 
             return SCPathDenied(
                 SCReasonOutsideAllowedRoot,
-                @"不能将已注册的允许目录本身作为候选"
+                SCL(@"policy.the.registered.allowed.directory.itself.cannot.be")
             );
         }
 
@@ -703,7 +704,7 @@ static SCPathEvaluation *SCPathRequiresVerification(void)
     if (!matchedAllowedPath) {
         return SCPathDenied(
             SCReasonOutsideAllowedRoot,
-            @"候选路径不在已注册规则允许的相对范围内"
+            SCL(@"policy.candidate.path.lies.outside.the.registered.rule")
         );
     }
 
