@@ -270,7 +270,11 @@ static void tests(void) {
 
     // A registered directory authorizes only its own direct files. The
     // same Sub directory must be skipped if its full route is not registered.
-    w=walker(@[@[@"App",@"Cache"]]);
+    // Use a protected sibling, not a protected descendant of Sub, so
+    // the policy reports the unregistered-rule reason instead of protection.
+    e=nil;
+    w=make(root,key,@[@[@"App",@"Cache"]],@[@[@"App",@"Cache",@"Private"]],
+        yes,userPaths(),yes,&e);
     REQUIRE(w);
     __block BOOL skippedSub=NO;
     e=nil;
@@ -282,6 +286,20 @@ static void tests(void) {
     CHECK(directOnly.count==1 && !e && skippedSub);
     CHECK((directOnly[@[@"App",@"Cache",@"ok.bin"]]!=nil));
     CHECK((directOnly[@[@"App",@"Cache",@"Sub",@"child.bin"]]==nil));
+
+    // The same unregistered Sub with a protected descendant must stay
+    // outside the result as well; protection takes diagnostic precedence.
+    w=walker(@[@[@"App",@"Cache"]]);
+    REQUIRE(w);
+    __block BOOL protectedSub=NO;
+    e=nil;
+    NSDictionary *protectedDirect=[w walkWithToken:[SCCancellationToken new]
+        onSkip:^(NSString *label,SCScanIssue *issue) {
+            if ([label isEqualToString:@"App/Cache/Sub"] && issue.reasonCode==SCReasonProtectedPath)
+                protectedSub=YES;
+        } error:&e];
+    CHECK(protectedDirect.count==1 && !e && protectedSub);
+    CHECK((protectedDirect[@[@"App",@"Cache",@"Sub",@"child.bin"]]==nil));
 
     // A route ancestor may be traversed but is not itself a registered
     // candidate directory. Only the deepest explicitly registered leaf counts.
