@@ -71,7 +71,12 @@ static NSString *ResourceDirectory(void) {
 static NSDictionary *LoadStrings(NSString *language) {
     NSString *dir=[ResourceDirectory() stringByAppendingPathComponent:[language stringByAppendingPathExtension:@"lproj"]];
     NSMutableDictionary *all=[NSMutableDictionary dictionary];
-    for(NSString *table in @[@"Localizable.strings",@"BroadAnalysis.strings",@"Management.strings"]){
+    // Every shipped table is audited for matching keys and placeholders by
+    // check-localizations.py. Discover local .strings tables in a stable order
+    // so modules can add their own catalogs without editing this loader.
+    NSArray<NSString *> *tables=[[[NSFileManager defaultManager] contentsOfDirectoryAtPath:dir error:NULL] sortedArrayUsingSelector:@selector(compare:)];
+    for(NSString *table in tables){
+        if(![[table pathExtension] isEqualToString:@"strings"])continue;
         NSDictionary *strings=[NSDictionary dictionaryWithContentsOfFile:[dir stringByAppendingPathComponent:table]];
         if([strings isKindOfClass:NSDictionary.class]){
             for(NSString *key in strings)if(!all[key])all[key]=strings[key];
@@ -101,16 +106,16 @@ NSString *SCLanguageLabel(NSString *preference) {
 }
 NSString *SCPageLabel(NSString *page) {
     if([@[SCPageOverview,SCPageCleanup,SCPageSpace,SCPageLarge,SCPageDuplicates,SCPageApplications,
-         SCPageStartup,SCPageSystem,SCPageHistory,SCPageSettings,SCPageReview] containsObject:page?:@""])return SCL(page);
+         SCPageStartup,SCPageSystem,SCPageHistory,SCPageSettings,SCPageReview,SCPageDeveloper,SCPageMigration,SCPageCustomRules] containsObject:page?:@""])return SCL(page);
     return SCL(@"common.unknown");
 }
 NSString *SCRowCategoryLabel(NSDictionary *row) {
     NSString *key=row[@"category"];
     if([key isEqual:SCCategoryDuplicate]&&[row[@"groupNumber"] isKindOfClass:NSNumber.class])
-        return [NSString stringWithFormat:SCL(@"category.duplicate_group"),(unsigned long)[row[@"groupNumber"] unsignedIntegerValue]];
+        return [NSString stringWithFormat:SCL([row[@"duplicateVerified"] boolValue]?@"category.verified_duplicate_group":@"category.duplicate_group"),(unsigned long)[row[@"groupNumber"] unsignedIntegerValue]];
     if([@[SCCategoryCache,SCCategoryLog,SCCategoryDirectory,SCCategoryDuplicate,SCCategoryApplication,
         SCCategoryResidual,SCCategoryScope,SCCategoryLaunchAgent,SCCategoryLogin,SCCategorySystem,
-        SCCategoryDisk,SCCategoryCapacity,SCCategoryProtection,SCCategoryHistory,SCCategoryPreview,@"category.metadata_file",@"category.metadata_scope"] containsObject:key?:@""])return SCL(key);
+        SCCategoryDisk,SCCategoryCapacity,SCCategoryProtection,SCCategoryHistory,SCCategoryPreview,SCCategoryCustomRule,SCCategoryDeveloper,SCCategoryMigration,SCCategorySnapshot,@"category.metadata_file",@"category.metadata_scope"] containsObject:key?:@""])return SCL(key);
     return @"—";
 }
 static NSLocale *DisplayLocale(void) {
@@ -197,7 +202,9 @@ NSString *SCHistoryResultLabel(NSDictionary *entry) {
           @"invalidContext":@"status.rejected",@"cancelled":@"status.cancelled",
           @"blocked":@"status.not_moved",@"noSelection":@"status.not_moved",
           @"simulatedFailure":@"status.sim_failed",@"simulatedSuccess":@"status.sim_succeeded",
-          @"simulatedUncertain":@"status.sim_uncertain",@"stopped":@"status.rejected"};
+          @"simulatedUncertain":@"status.sim_uncertain",@"stopped":@"status.rejected",
+          @"moved":@"parity.trash.moved",@"failed":@"parity.trash.failed",
+          @"uncertain":@"parity.trash.uncertain",@"noSurvivor":@"parity.duplicates.survivor.required"};
         NSString *k=map[code];if(k)return SCL(k);
     }
     id old=entry[@"result"];

@@ -18,7 +18,9 @@
 
 static const int dirFlags=O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK;
 
-// Rules are intentionally narrow and read-only. Unknown subdirectories are
+// Rules are intentionally narrow. Only explicitly reviewed user cache/log
+// rules may offer manual Trash; unknown/background services remain read-only.
+// Unknown subdirectories are
 // never enumerated. No externally configurable path can grant access.
 NSArray<NSDictionary *> *SCReviewedRules(void) {
     static NSArray *rules; static dispatch_once_t once;
@@ -202,7 +204,8 @@ static BOOL OpenObserved(NSDictionary *row,NSArray *protections,BOOL content,Ope
        ![identity isMemberOfClass:SCFileIdentity.class] || ProtectedRule(r,protections) ||
        (content && ![r[@"root"] isEqual:@"Caches"])) return NO;
     NSString *expected=[[[[home stringByAppendingPathComponent:@"Library"] stringByAppendingPathComponent:r[@"root"]] stringByAppendingPathComponent:r[@"dir"]] stringByAppendingPathComponent:name];
-    if(![expected isEqual:row[@"path"]]) return NO;
+    if(![expected isEqual:row[@"path"]]||SCPathIsProtected(expected,protections)||
+        SCProtectionMatchesExtension(expected,protections)) return NO;
     OpenFile f={EmptyRoots(),-1,-1}; struct stat s;
     if(!OpenRoots(home,r[@"root"],&f.roots,nil)) return NO;
     f.dir=openat(f.roots.root,[r[@"dir"] fileSystemRepresentation],dirFlags);
@@ -226,14 +229,68 @@ static NSSet<NSString *> *ObservedRunningBundleIDs(void) {
 #ifdef SC_SCAN_TESTING
     if(SCTestBase) return [NSSet set];
 #endif
-    __block NSMutableSet *ids=[NSMutableSet set];
+    __block NSMutableSet *ids=nil;
     void (^snapshot)(void)=^{
-        for(NSRunningApplication *app in NSWorkspace.sharedWorkspace.runningApplications)
-            if(app.bundleIdentifier.length&&!app.terminated) [ids addObject:app.bundleIdentifier.lowercaseString];
+        @try {
+            NSArray *applications=NSWorkspace.sharedWorkspace.runningApplications;
+            if(!applications)return;
+            ids=[NSMutableSet set];
+            for(NSRunningApplication *app in applications)
+                if(app.bundleIdentifier.length&&!app.terminated) [ids addObject:app.bundleIdentifier.lowercaseString];
+        } @catch(NSException *e) {(void)e;ids=nil;}
     };
     if(NSThread.isMainThread) snapshot(); else dispatch_sync(dispatch_get_main_queue(),snapshot);
     return [ids copy];
 }
+
+static NSMapTable<NSDictionary *,SCFileIdentity *> *IssuedCleanupRows(void) {
+    static NSMapTable *table;static dispatch_once_t once;
+    dispatch_once(&once,^{table=[NSMapTable mapTableWithKeyOptions:
+        NSPointerFunctionsWeakMemory|NSPointerFunctionsObjectPointerPersonality valueOptions:NSPointerFunctionsStrongMemory];});
+    return table;
+}
+static SCFileIdentity *CleanupIdentityCopy(SCFileIdentity *i) {
+    return [[SCFileIdentity alloc]initWithDeviceID:i.deviceID inode:i.inode
+        ownerUID:i.ownerUID mode:i.mode linkCount:i.linkCount logicalBytes:i.logicalBytes
+        allocatedBytes:i.allocatedBytes modificationTime:i.modificationTime changeTime:i.changeTime
+        birthTime:i.birthTime hasBirthTime:i.hasBirthTime fileFlags:i.fileFlags fileKind:i.fileKind];
+}
+static BOOL AppReportedRunning(NSString *bundle,NSSet<NSString *> *running) {
+    if(!bundle.length)return NO;
+    NSString *lower=bundle.lowercaseString;
+    NSString *prefix=[lower stringByAppendingString:@"."];
+    for(NSString *item in running)if([item isEqual:lower]||[item hasPrefix:prefix])return YES;
+    return NO;
+}
+static BOOL FixedTrashCandidate(NSDictionary *r,NSString *name,SCFileIdentity *identity,NSSet<NSString *> *running) {
+    if(!r||!identity||identity.ownerUID!=getuid()||identity.linkCount!=1||identity.fileFlags!=0||
+        identity.fileKind!=SCFileKindRegular||(identity.mode&07133))return NO;
+    NSDate *date=SCDateFromFileTimestamp(identity.modificationTime);
+    if(!date||!(-date.timeIntervalSinceNow>=[r[@"age"] doubleValue]*86400))return NO;
+    if([r[@"id"] isEqual:@"logs.diagnostic"]){
+        NSString *n=name.lowercaseString;
+        // Completed historical user crash/diagnostic artifacts only, not active logs.
+        return [n hasSuffix:@".crash"]||[n hasSuffix:@".ips"]||[n hasSuffix:@".diag"];
+    }
+    if(![@[@"cache.appstore",@"cache.xcode",@"logs.xcode"] containsObject:r[@"id"]])return NO;
+    if(!running||AppReportedRunning(r[@"bundle"],running))return NO;
+    if([r[@"root"] isEqual:@"Logs"]&&!LogArchive(name))return NO;
+    // This is bounded user cache/archive eligibility, not proof that all
+    // helpers are inactive. The review/confirmation explicitly warns about
+    // unobserved activity and requires closing the associated applications.
+    return YES;
+}
+BOOL SCScanRowCanTrash(NSDictionary *row,NSArray<NSString *> *protections) {
+    if(getuid()!=geteuid()||geteuid()==0||![row isKindOfClass:NSDictionary.class]||
+        ![row[@"preview"] isEqual:@YES]||!ProtectionSnapshotMatches(protections))return NO;
+    NSMapTable *issued=IssuedCleanupRows();SCFileIdentity *baseline=nil;
+    @synchronized(issued){baseline=[issued objectForKey:row];}
+    if(!baseline||![baseline matchesSnapshot:row[@"identity"]])return NO;
+    NSDictionary *rule=RuleForRow(row);
+    if(!FixedTrashCandidate(rule,row[@"name"],baseline,ObservedRunningBundleIDs()))return NO;
+    return SCScanRowCanReveal(row,protections);
+}
+
 static NSArray<NSDictionary *> *Collect(SCCancellationToken *token,NSArray *protections,SCIssueSink issue) {
     NSMutableArray *rows=[NSMutableArray array]; NSString *home=SCCurrentHome();
     if(!home){issue(SCIncompleteIssue(SCL(@"analysis.the.current.account.is.not.a.supported")));return @[];}
@@ -279,21 +336,24 @@ static NSArray<NSDictionary *> *Collect(SCCancellationToken *token,NSArray *prot
             SCFileIdentity *i=observed[part]; NSDictionary *r=rules[part.firstObject];
             if(part.count!=2||!r)continue;
             NSString *path=[rootPath stringByAppendingPathComponent:[part componentsJoinedByString:@"/"]];
-            if(SCPathIsProtected(path,protections))continue;
+            if(SCPathIsProtected(path,protections)||SCProtectionMatchesExtension(path,protections))continue;
             NSDate *date=SCDateFromFileTimestamp(i.modificationTime);
             NSTimeInterval age=date ? -date.timeIntervalSinceNow : -1;
             BOOL cache=[root isEqual:@"Caches"];
             BOOL old=age>=[r[@"age"] doubleValue]*86400 && (cache || LogArchive(part.lastObject));
             NSString *bundle=r[@"bundle"];
-            BOOL appRunning=bundle.length&&[running containsObject:bundle.lowercaseString];
-            NSString *status=appRunning?SCL(@"analysis.application.running.read.only"):(old?SCL(@"analysis.previewable.read.only"):SCL(@"analysis.skipped.cleanup.preview"));
-            NSString *detail=appRunning?SCL(@"analysis.the.system.reports.that.the.associated.application"):(old?SCL(@"analysis.the.fixed.scope.and.age.conditions.match"):SCL(@"analysis.the.age.threshold.was.not.reached.the"));
+            BOOL appRunning=AppReportedRunning(bundle,running);
+            BOOL eligible=old&&!appRunning&&FixedTrashCandidate(r,part.lastObject,i,running);
+            NSString *status=appRunning?SCL(@"analysis.application.running.read.only"):(eligible?SCL(@"parity.cache.preview"):(old?SCL(@"parity.cache.blocked"):SCL(@"analysis.skipped.cleanup.preview")));
+            NSString *detail=appRunning?SCL(@"analysis.the.system.reports.that.the.associated.application"):(eligible?SCL(@"parity.cache.preview.detail"):(old?SCL(@"parity.cache.blocked.detail"):SCL(@"analysis.the.age.threshold.was.not.reached.the")));
             NSMutableDictionary *row=[@{@"id":NSUUID.UUID.UUIDString,@"rule":r[@"id"],@"name":part.lastObject,
                 @"path":path,@"category":cache?SCCategoryCache:SCCategoryLog,@"status":status,@"detail":detail,
-                @"risk":SCL(@"analysis.unknown"),@"preview":@(old&&!appRunning),@"bytes":@(i.logicalBytes),@"identity":i} mutableCopy];
+                @"risk":SCL(@"analysis.unknown"),@"preview":@(eligible),@"bytes":@(i.logicalBytes),@"identity":i} mutableCopy];
             if(i.allocatedBytes)row[@"allocated"]=i.allocatedBytes;
             if(date)row[@"modified"]=date;
-            [rows addObject:[row copy]];
+            NSDictionary *frozen=[row copy];[rows addObject:frozen];
+            if(eligible){NSMapTable *issued=IssuedCleanupRows();
+                @synchronized(issued){[issued setObject:CleanupIdentityCopy(i) forKey:frozen];}}
         }
     }
     return [rows copy];
@@ -402,7 +462,12 @@ NSArray<NSDictionary *> *SCAnalyze(NSString *page,SCCancellationToken *token,NSA
 #ifndef SC_SCAN_TESTING
     if(![page isEqual:SCPageCleanup])return @[];
 #endif
-    NSArray *rows=Collect(token,protections,issue);
+    __block BOOL incomplete=NO;
+    NSArray *rows=Collect(token,protections,^(NSString *m){if(SCIsIncompleteIssue(m))incomplete=YES;issue(m);});
+    if(incomplete||token.isCancelled||!ProtectionSnapshotMatches(protections)){
+        NSMapTable *issued=IssuedCleanupRows();
+        @synchronized(issued){for(NSDictionary *r in rows)[issued removeObjectForKey:r];}
+    }
     if(token.isCancelled)return @[];
     NSArray *result=rows;
 #ifdef SC_SCAN_TESTING

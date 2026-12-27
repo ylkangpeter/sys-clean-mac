@@ -1,10 +1,10 @@
 # 实现与验证记录
 
-源码集成固定规则清理预览、独立广域元数据分析、原生 AppKit 界面、应用/启动/管理检查、语言切换、历史与清理保护。当前用户明确选择的磁盘范围与清理白名单始终独立。
+本次以 Windows `f32b8a0` 与 Mac `e4ef0f7` 为对照，按相同维护需求实现 macOS 对应能力，排除 WSL 及 Windows 专属机制。功能状态与限制见 [PARITY_MATRIX.md](PARITY_MATRIX.md)。
 
-- 构建：`bash build.sh`，Intel x86_64 / macOS 10.15，显式源码和系统框架、双语资源与 API 可用性诊断。
-- 测试：`bash test.sh`，本地化、Core / 路径策略 / Walker / 分析 / 应用 / 执行条件 / 管理检查，以本次创建的合成夹具验证，不修改真实个人数据。
-- 本地化完整性：`python3 Scripts/check-localizations.py`，两种语言、键引用、格式占位符。
-- 验收记录以实际 GitHub Actions 和独立 Catalina 目标机报告为准。目标 SDK 构建不等于 Catalina 实机运行。
-- 生产系统废纸篓执行未独立验证，文件移动能力关闭。
-- 广域扫描只使用明确选择范围和正常系统权限，读取文件元数据，不读取文件内容，不自动授权、不删除。旧固定规则重复内容测试为合成测试专用，不进入生产运行路径。
+- `bash build.sh`：Intel x86_64、macOS 10.15 deployment target、系统接口和双语资源；应用和截图入口共享生产模块与框架配置。
+- `bash test.sh`：本地化、核心、路径策略、文件遍历、清理、内容验证、系统检查、空间统计、容量数学、快照、迁移预检、历史导出与自定义规则的合成测试。
+- `python3 Scripts/check-localizations.py`：核对全部模块资源键、引用和占位符。
+- `bash Scripts/render-screenshots.sh`：原生 AppKit 中英双语合成数据截图，验证可见布局和导航，不扫描真实用户数据。
+- 变更中的真实系统废纸篓分支须以用户交互确认和当前验证为前提；合成测试不会调用生产废纸篓，不能把源路径身份复核理解为原子条件移动保证。
+- 原生编译、合成测试及截图以 GitHub Actions 实际结果为准。Catalina 真机、真实文件移动及签名公证均不能仅凭 CI 推定已通过。

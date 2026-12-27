@@ -94,7 +94,7 @@ static void Run(void) {
     SCCancellationToken *token=[SCCancellationToken new];
     NSDictionary *space=SCMetadataAnalyze(url,SCMetadataModeSpace,token,0,issue);
     const uint64_t known=(uint64_t)8*M+128+300;
-    CHECK([space[@"scope"] isEqual:base]);
+    CHECK([space[@"scope"] isEqual:base]);CHECK([space[@"contentReadBytes"] unsignedLongLongValue]==0);
     CHECK([space[@"partial"] boolValue]); // symlink and denied directory skipped
     CHECK(![space[@"cancelled"] boolValue]);
     CHECK([space[@"logicalBytes"] unsignedLongLongValue]==known);
@@ -143,7 +143,7 @@ static void Run(void) {
     NSURL *dupesURL=[NSURL fileURLWithPath:duplicatePath isDirectory:YES];
     NSDictionary *dupesOnly=SCMetadataAnalyze(dupesURL,SCMetadataModeSuspectedDuplicates,token,1,issue);
     CHECK(![dupesOnly[@"partial"] boolValue]);CHECK([dupesOnly[@"rows"] count]==2);
-    CHECK([dupesOnly[@"logicalBytes"] unsignedLongLongValue]==2*M);
+    CHECK([dupesOnly[@"logicalBytes"] unsignedLongLongValue]==2*M);CHECK([dupesOnly[@"contentReadBytes"] unsignedLongLongValue]==0);
     CHECK([dupesOnly[@"rows"][0][@"groupNumber"] integerValue]==1);
     CHECK([dupesOnly[@"rows"][1][@"groupNumber"] integerValue]==1);
     CheckReadOnly(dupesOnly);
@@ -191,6 +191,37 @@ static void Run(void) {
     CHECK(fstat(a,&current)==0&&current.st_size==2*M&&current.st_nlink==2);
     CHECK(fstat(b,&current)==0&&current.st_size==2*M);
     CHECK(fstat(hidden,&current)==0&&current.st_size==3*M);
+
+    // Explicit verified mode reads only separately consented eligible fixture
+    // personal files. Different filenames with equal bytes group; same size
+    // but different bytes do not. A protected/changed survivor cannot be used.
+    int vh=Dir(fixture,"VerifiedHome");NEED(vh>=0);
+    int vd=Dir(vh,"Documents");NEED(vd>=0);
+    int va=File(vd,"first.bin",M,41),vb=File(vd,"second.bin",M,41),vc=File(vd,"different.bin",M,42);
+    NEED(va>=0&&vb>=0&&vc>=0);
+    NSString *vhPath=[[base stringByDeletingLastPathComponent] stringByAppendingPathComponent:@"VerifiedHome"];
+    NSURL *verifiedURL=[NSURL fileURLWithPath:[vhPath stringByAppendingPathComponent:@"Documents"] isDirectory:YES];
+    NSDictionary *noConsent=SCMetadataTestVerifiedDuplicates(verifiedURL,vhPath,[SCCancellationToken new],1,NO,issue);
+    CHECK([noConsent[@"rows"] count]==0&&[noConsent[@"contentReadBytes"] unsignedLongLongValue]==0);
+    NSDictionary *approved=SCMetadataTestVerifiedDuplicates(verifiedURL,vhPath,[SCCancellationToken new],1,YES,issue);
+    CHECK(![approved[@"partial"] boolValue]);
+    CHECK([approved[@"mode"] integerValue]==SCMetadataModeVerifiedDuplicates);
+    CHECK([approved[@"rows"] count]==2);
+    CHECK([approved[@"contentReadBytes"] unsignedLongLongValue]>=3*M);
+    CHECK(approved[@"rootIdentity"]!=nil&&[approved[@"rootFilesystemID"] length]>0);
+    CHECK([approved[@"categoryLogicalBytes"][@"other"] unsignedLongLongValue]==3*M);
+    NSDictionary *verifiedA=Find(approved,@"first.bin"),*verifiedB=Find(approved,@"second.bin");
+    CHECK(!Find(approved,@"different.bin"));
+    CHECK([verifiedA[@"duplicateVerified"] boolValue]&&[verifiedA[@"preview"] boolValue]);
+    CHECK(SCMetadataRowsAreVerifiedGroup(verifiedA,verifiedB));
+    CHECK(SCMetadataVerifyPair(verifiedA,verifiedB,@[],[SCCancellationToken new]));
+    CHECK(!SCMetadataRowCanReview(verifiedA,@[@"ext:bin"]));
+    CHECK(!SCMetadataVerifyPair(verifiedA,verifiedB,@[@"ext:bin"],[SCCancellationToken new]));
+    CHECK(!SCMetadataRowCanReview([verifiedA mutableCopy],@[]));
+    NEED(ftruncate(vb,M+1)==0);
+    CHECK(!SCMetadataVerifyPair(verifiedA,verifiedB,@[],[SCCancellationToken new]));
+    close(vc);close(vb);close(va);close(vd);close(vh);
+
     NEED(fchmod(denied,0700)==0);
     int fds[]={d2,d1,db,da,duplicateRoot,hidden,out,unicode,small,biggest,b,a,denied,video,system,pictures,documents,outside,root,fixture,parent};
     for(NSUInteger i=0;i<sizeof(fds)/sizeof(*fds);i++)close(fds[i]);

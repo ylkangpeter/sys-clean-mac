@@ -50,7 +50,7 @@ static void Run(void){
     NSMutableArray *issues=[NSMutableArray array];SCIssueSink issue=^(NSString *s){[issues addObject:s];};
     SCCancellationToken *token=[SCCancellationToken new];NSArray *rows=SCAnalyze(SCPageCleanup,token,@[],100,1,issue);
     CHECK(rows.count==6);CHECK(!Find(rows,@"not-visited.bin"));CHECK(!Find(rows,@"alias"));
-    CHECK([Find(rows,@"sameA.bin")[@"preview"] boolValue]);CHECK(![Find(rows,@"young.bin")[@"preview"] boolValue]);
+    CHECK(![Find(rows,@"sameA.bin")[@"preview"] boolValue]);CHECK(![Find(rows,@"young.bin")[@"preview"] boolValue]);
     CHECK([Find(rows,@"old.crash")[@"preview"] boolValue]);CHECK(![Find(rows,@"active.log")[@"preview"] boolValue]);
     CHECK(SCScanRowCanReveal(Find(rows,@"sameA.bin"),@[]));
     NSMutableDictionary *forgery=[Find(rows,@"sameA.bin") mutableCopy];forgery[@"path"]=@"/not-a-fixture";
@@ -69,7 +69,13 @@ static void Run(void){
     protected=SCAnalyze(SCPageCleanup,token,SCTestProtections,100,1,issue);CHECK(protected.count==2);
     SCTestProtections=nil;
     CHECK(SCAnalyze(SCPageCleanup,token,@[],100,1,issue).count==0);
+    SCTestProtections=@[@"ext:bin"];
+    NSArray *extProtected=SCAnalyze(SCPageCleanup,token,SCTestProtections,100,1,issue);
+    CHECK(extProtected.count==2&&!Find(extProtected,@"sameA.bin"));
+    CHECK(!SCScanRowCanReveal(Find(rows,@"sameA.bin"),SCTestProtections));
     SCTestProtections=@[];
+    CHECK(SCScanRowCanTrash(Find(rows,@"old.crash"),@[]));
+    CHECK(!SCScanRowCanTrash(Find(rows,@"sameA.bin"),@[]));
     CHECK(SCValidProtection(@"bundle:com.example.app"));CHECK(SCValidProtection(@"rule:cache.helpd"));
     CHECK(!SCValidProtection(@"rule:../../outside"));CHECK(!SCValidProtection(@"../outside"));
     NSArray *dups=SCAnalyze(SCPageDuplicates,token,@[],100,1,issue);

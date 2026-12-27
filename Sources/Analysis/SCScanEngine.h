@@ -10,6 +10,9 @@ FOUNDATION_EXPORT NSArray<NSDictionary *> *SCAnalyze(NSString *page,
   NSUInteger largeMB, NSUInteger duplicateMB, SCIssueSink issue);
 FOUNDATION_EXPORT BOOL SCPathIsProtected(NSString *path, NSArray<NSString *> *protections);
 FOUNDATION_EXPORT BOOL SCScanRowCanReveal(NSDictionary *row, NSArray<NSString *> *protections);
+// Original issued, reviewed fixed user cache/log row; fresh age, protections,
+// identity and observed-app-activity checks. Not an atomic mutation permit.
+FOUNDATION_EXPORT BOOL SCScanRowCanTrash(NSDictionary *row, NSArray<NSString *> *protections);
 FOUNDATION_EXPORT NSArray<NSDictionary *> *SCReviewedRules(void);
 FOUNDATION_EXPORT NSString *_Nullable SCCurrentHome(void);
 NS_ASSUME_NONNULL_END

@@ -39,6 +39,19 @@ int main(void){@autoreleasepool{
     CHECK(!Contains(rows,@"PRIVATE_MARKER"));CHECK(!Has(rows,@"management.server"));
     CHECK(Has(rows,@"management.effective"));CHECK(Has(rows,@"management.capabilities"));
     rows=Rows(nil,nil,token);CHECK(Has(rows,@"management.visibility"));CHECK(!Has(rows,@"management.profile"));
-    [token cancel];CHECK(Rows(nil,nil,token).count==0);
+    NSData *overrides=[@"disabled services = {\n \"com.openssh.sshd\" => true\n \"com.apple.screensharing\" => enabled\n \"PRIVATE_MARKER\" => true\n}" dataUsingEncoding:NSUTF8StringEncoding];
+    NSData *tcp=[@"Proto Recv-Q Send-Q Local Address Foreign Address (state)\ntcp4 0 0 127.0.0.1.123 PRIVATE_MARKER LISTEN\ntcp6 0 0 PRIVATE_MARKER PRIVATE_MARKER ESTABLISHED\n" dataUsingEncoding:NSUTF8StringEncoding];
+    rows=SCManagementNetworkRowsFromEvidence(overrides,tcp,token);
+    CHECK(rows.count==4);CHECK(!Contains(rows,@"PRIVATE_MARKER"));
+    CHECK(Contains(rows,SCL(@"inspection.parity.override_disabled")));
+    CHECK(Contains(rows,SCL(@"inspection.parity.override_enabled")));
+    CHECK(Contains(rows,[NSString stringWithFormat:SCL(@"inspection.parity.connection_counts"),1UL,1UL]));
+    rows=SCManagementNetworkRowsFromEvidence(nil,[@"tcp4 malformed" dataUsingEncoding:NSUTF8StringEncoding],token);
+    CHECK(Contains(rows,SCL(@"inspection.parity.connections_unknown")));
+    NSDictionary *firewall=SCManagementFirewallRowFromEvidence([@"Firewall is enabled. (State = 1)\n" dataUsingEncoding:NSUTF8StringEncoding]);
+    CHECK([firewall[@"detail"] isEqual:SCL(@"inspection.parity.firewall_enabled")]);
+    firewall=SCManagementFirewallRowFromEvidence([@"PRIVATE_MARKER State = 1" dataUsingEncoding:NSUTF8StringEncoding]);
+    CHECK([firewall[@"detail"] isEqual:SCL(@"inspection.parity.firewall_unknown")]);CHECK(![[firewall description] containsString:@"PRIVATE_MARKER"]);
+    [token cancel];CHECK(Rows(nil,nil,token).count==0);CHECK(SCManagementNetworkRowsFromEvidence(overrides,tcp,token).count==0);
     return failures?1:0;
 }}

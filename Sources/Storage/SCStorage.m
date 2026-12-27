@@ -9,12 +9,21 @@
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
+#include <limits.h>
+#include <stdio.h>
 
 static NSString * const ProtectionKey=@"SCProtectionListV1";
 BOOL SCValidProtection(NSString *s) {
     if(![s isKindOfClass:NSString.class] || !s.length || s.length>4096 ||
         [s rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location!=NSNotFound)return NO;
     if([s hasPrefix:@"/"])return [s isEqual:s.stringByStandardizingPath];
+    if([s hasPrefix:@"ext:"]){
+        NSString *extension=[s substringFromIndex:4];
+        NSCharacterSet *valid=[NSCharacterSet characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyz0123456789_-"];
+        return extension.length>0&&extension.length<=32&&
+            [extension rangeOfCharacterFromSet:valid.invertedSet].location==NSNotFound;
+    }
     if([s hasPrefix:@"bundle:"] || [s hasPrefix:@"rule:"]){
         NSString *idPart=[s substringFromIndex:[s rangeOfString:@":"].location+1];
         NSCharacterSet *valid=[NSCharacterSet characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-"];
@@ -22,17 +31,31 @@ BOOL SCValidProtection(NSString *s) {
     }
     return NO;
 }
+BOOL SCProtectionMatchesExtension(NSString *path,NSArray<NSString *> *protections){
+    if(![path isKindOfClass:NSString.class]||!path.length||![protections isKindOfClass:NSArray.class])return NO;
+    NSString *lower=path.lastPathComponent.lowercaseString;
+    for(id token in protections){
+        if([token isKindOfClass:NSString.class]&&[token hasPrefix:@"ext:"]&&SCValidProtection(token)){
+            NSString *suffix=[@"." stringByAppendingString:[token substringFromIndex:4]];
+            // Include dotfile names such as .env conservatively.
+            if([lower hasSuffix:suffix])return YES;
+        }
+    }
+    return NO;
+}
 NSArray<NSString *> *SCLoadProtections(void){
     id list=[[NSUserDefaults standardUserDefaults] objectForKey:ProtectionKey];
     if(!list)return @[];
     if(![list isKindOfClass:NSArray.class] || [list count]>256)return nil;
-    for(id entry in list)if(!SCValidProtection(entry))return nil;
-    return [list copy];
+    NSMutableArray *snapshot=[NSMutableArray array];
+    for(id entry in list){if(!SCValidProtection(entry))return nil;[snapshot addObject:[entry copy]];}
+    return [snapshot copy];
 }
 BOOL SCSaveProtections(NSArray<NSString *> *entries){
-    if(entries.count>256)return NO;
-    for(id e in entries)if(!SCValidProtection(e))return NO;
-    [[NSUserDefaults standardUserDefaults] setObject:[entries copy] forKey:ProtectionKey];
+    if(![entries isKindOfClass:NSArray.class]||entries.count>256)return NO;
+    NSMutableArray *snapshot=[NSMutableArray array];
+    for(id e in entries){if(!SCValidProtection(e))return NO;[snapshot addObject:[e copy]];}
+    [[NSUserDefaults standardUserDefaults] setObject:[snapshot copy] forKey:ProtectionKey];
     return YES;
 }
 static const int flags=O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK;
@@ -59,7 +82,8 @@ static BOOL ChainOK(Store f,NSString *home){
       DirOK(f.support,getuid(),NO)&&Same(f.lib,"Application Support",f.support)&&SameFS(f.lib,f.support)&&
       DirOK(f.data,getuid(),YES)&&Same(f.support,"SysClean",f.data)&&SameFS(f.support,f.data);
 }
-static BOOL OpenHistory(BOOL write,Store *out,NSString **error){
+static const NSUInteger SCHistoryLimit=2*1024*1024;
+static BOOL OpenHistory(BOOL write,BOOL create,Store *out,NSString **error){
     Store f={-1,-1,-1,-1,-1,-1,-1};NSString *home=SCCurrentHome();NSNumber *internal=nil;struct stat st;
     if(!home||![[NSURL fileURLWithPath:home] getResourceValue:&internal forKey:NSURLVolumeIsInternalKey error:NULL]||!internal.boolValue)goto fail;
     f.root=open("/",flags);if(!DirOK(f.root,0,NO))goto fail;
@@ -68,44 +92,308 @@ static BOOL OpenHistory(BOOL write,Store *out,NSString **error){
     f.lib=openat(f.home,"Library",flags);if(!DirOK(f.lib,getuid(),NO)||!Same(f.home,"Library",f.lib)||!SameFS(f.home,f.lib))goto fail;
     f.support=openat(f.lib,"Application Support",flags);if(!DirOK(f.support,getuid(),NO)||!Same(f.lib,"Application Support",f.support)||!SameFS(f.lib,f.support))goto fail;
     f.data=openat(f.support,"SysClean",flags);
-    if(f.data<0 && errno==ENOENT && write){
+    if(f.data<0 && errno==ENOENT && create){
         if(mkdirat(f.support,"SysClean",0700)!=0 && errno!=EEXIST)goto fail;
         f.data=openat(f.support,"SysClean",flags);
     }
-    if(f.data<0&&!write&&errno==ENOENT){Close(f);return NO;}
+    if(f.data<0&&!create&&errno==ENOENT){Close(f);return NO;}
     if(!ChainOK(f,home))goto fail;
     if(fstatat(f.data,"History.jsonl",&st,AT_SYMLINK_NOFOLLOW)==0){
         if(!S_ISREG(st.st_mode)||st.st_uid!=getuid()||st.st_nlink!=1||(st.st_mode&0077))goto fail;
-        f.file=openat(f.data,"History.jsonl",(write?O_WRONLY|O_APPEND:O_RDONLY)|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC);
-    }else if(errno==ENOENT&&write)f.file=openat(f.data,"History.jsonl",O_WRONLY|O_APPEND|O_CREAT|O_EXCL|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC,0600);
-    else if(errno==ENOENT&&!write){Close(f);return NO;}
+        f.file=openat(f.data,"History.jsonl",(write?O_RDWR|O_APPEND:O_RDONLY)|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC);
+    }else if(errno==ENOENT&&create)f.file=openat(f.data,"History.jsonl",O_RDWR|O_APPEND|O_CREAT|O_EXCL|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC,0600);
+    else if(errno==ENOENT&&!create){Close(f);return NO;}
     if(!FileOK(f)||!ChainOK(f,home)||flock(f.file,(write?LOCK_EX:LOCK_SH)|LOCK_NB)<0||!FileOK(f)||!ChainOK(f,home))goto fail;
     *out=f;return YES;
 fail: if(error)*error=SCL(@"storage.history.file.path.permissions.identity.or.lock");Close(f);return NO;
 }
+static BOOL SafeHistoryRecord(NSDictionary *record);
 BOOL SCAppendHistory(NSDictionary *entry,NSString **error){
+    if(error)*error=nil;
+    if(!SafeHistoryRecord(entry)||![NSJSONSerialization isValidJSONObject:entry]){
+        if(error)*error=SCL(@"storage.invalid.history.summary.format");return NO;
+    }
     NSData *data=[NSJSONSerialization dataWithJSONObject:entry options:0 error:NULL];
     if(!data||data.length>4096){if(error)*error=SCL(@"storage.invalid.history.summary.format");return NO;}
     NSMutableData *line=[data mutableCopy];[line appendBytes:"\n" length:1];
-    Store f; if(!OpenHistory(YES,&f,error))return NO;
-    struct stat s;BOOL ok=FileOK(f)&&ChainOK(f,SCCurrentHome())&&fstat(f.file,&s)==0&&s.st_size>=0&&s.st_size<2*1024*1024 &&
+    Store f; if(!OpenHistory(YES,YES,&f,error))return NO;
+    struct stat s;BOOL ok=FileOK(f)&&ChainOK(f,SCCurrentHome())&&fstat(f.file,&s)==0&&s.st_size>=0&&(uint64_t)s.st_size<=SCHistoryLimit-line.length &&
         write(f.file,line.bytes,line.length)==(ssize_t)line.length && fsync(f.file)==0 && FileOK(f)&&ChainOK(f,SCCurrentHome());
     Close(f);if(!ok&&error)*error=SCL(@"storage.could.not.confirm.the.history.summary.was");return ok;
 }
-NSArray<NSDictionary *> *SCReadHistory(NSString **error){
-    Store f;if(!OpenHistory(NO,&f,error))return @[];
-    struct stat s;if(fstat(f.file,&s)!=0||s.st_size<0||s.st_size>2*1024*1024){Close(f);if(error)*error=SCL(@"storage.the.history.file.is.too.large.or");return @[];}
+static BOOL HistoryStatMatches(struct stat a,struct stat b){
+    return a.st_dev==b.st_dev&&a.st_ino==b.st_ino&&a.st_size==b.st_size&&a.st_mode==b.st_mode&&
+      a.st_uid==b.st_uid&&a.st_nlink==b.st_nlink&&a.st_mtimespec.tv_sec==b.st_mtimespec.tv_sec&&
+      a.st_mtimespec.tv_nsec==b.st_mtimespec.tv_nsec&&a.st_ctimespec.tv_sec==b.st_ctimespec.tv_sec&&
+      a.st_ctimespec.tv_nsec==b.st_ctimespec.tv_nsec;
+}
+static NSData *ReadHistoryData(Store f,struct stat *saved,NSString **error){
+    struct stat s,b;
+    if(fstat(f.file,&s)!=0||s.st_size<0||(uint64_t)s.st_size>SCHistoryLimit){
+        if(error)*error=SCL(@"storage.the.history.file.is.too.large.or");return nil;
+    }
     NSMutableData *data=[NSMutableData dataWithLength:(NSUInteger)s.st_size]; NSUInteger count=0;
-    while(count<data.length){ssize_t n=read(f.file,(unsigned char*)data.mutableBytes+count,data.length-count);
+    while(count<data.length){ssize_t n=pread(f.file,(unsigned char*)data.mutableBytes+count,data.length-count,(off_t)count);
         if(n<0&&errno==EINTR)continue;if(n<=0)break;count+=(NSUInteger)n;}
-    BOOL valid=count==data.length&&FileOK(f)&&ChainOK(f,SCCurrentHome());Close(f);
-    if(!valid){if(error)*error=SCL(@"storage.the.history.file.could.not.be.read");return @[];}
+    BOOL valid=count==data.length&&FileOK(f)&&ChainOK(f,SCCurrentHome())&&
+        fstat(f.file,&b)==0&&HistoryStatMatches(s,b);
+    if(!valid){if(error)*error=SCL(@"storage.the.history.file.could.not.be.read");return nil;}
+    if(saved)*saved=b;return [data copy];
+}
+static BOOL SafeHistoryRecord(NSDictionary *record){
+    // Only scalar values may reach label/CSV formatting. Keep legacy fields
+    // that are not consumed opaque to the writer. Reject malformed display
+    // fields rather than pass arbitrary object types to boolValue, etc.
+    if(![record isKindOfClass:NSDictionary.class])return NO;
+    for(NSString *key in @[@"page",@"timestamp",@"result",@"outcome",@"path",@"planID"]){
+        id v=record[key];if(v&&![v isKindOfClass:NSString.class])return NO;
+    }
+    for(NSString *key in @[@"count",@"issues",@"cancelled",@"partial",@"logicalBytes",@"allocatedBytes",@"movedBytes",@"metadataOnly"]){
+        id v=record[key];if(v&&![v isKindOfClass:NSNumber.class])return NO;
+    }
+    return YES;
+}
+static NSArray<NSString *> *HistoryLines(NSData *data,NSString **error){
     NSString *content=[[NSString alloc]initWithData:data encoding:NSUTF8StringEncoding];
-    if(!content){if(error)*error=SCL(@"storage.invalid.history.record.encoding");return @[];}
-    NSMutableArray *out=[NSMutableArray array];for(NSString *line in [content componentsSeparatedByString:@"\n"]){
+    if(!content){if(error)*error=SCL(@"storage.invalid.history.record.encoding");return nil;}
+    return [content componentsSeparatedByString:@"\n"];
+}
+static NSDictionary *HistoryLine(NSString *line){
+    if(!line.length||[line lengthOfBytesUsingEncoding:NSUTF8StringEncoding]>4096)return nil;
+    id r=[NSJSONSerialization JSONObjectWithData:[line dataUsingEncoding:NSUTF8StringEncoding] options:0 error:NULL];
+    return SafeHistoryRecord(r)?r:nil;
+}
+NSArray<NSDictionary *> *SCReadHistory(NSString **error){
+    if(error)*error=nil;
+    Store f;if(!OpenHistory(NO,NO,&f,error))return @[];
+    NSData *data=ReadHistoryData(f,NULL,error);Close(f);
+    if(!data)return @[];
+    NSArray<NSString *> *lines=HistoryLines(data,error);if(!lines)return @[];
+    NSMutableArray *out=[NSMutableArray array];for(NSString *line in lines){
         if(!line.length)continue;
-        id r=[NSJSONSerialization JSONObjectWithData:[line dataUsingEncoding:NSUTF8StringEncoding] options:0 error:NULL];
-        if([r isKindOfClass:NSDictionary.class])[out addObject:r];
+        NSDictionary *r=HistoryLine(line);
+        if(r)[out addObject:r];
         else if(error)*error=SCL(@"storage.some.history.records.were.damaged.and.skipped");
     }return [[out reverseObjectEnumerator] allObjects];
+}
+
+static NSDate *HistoryDate(NSDictionary *record,NSISO8601DateFormatter *formatter){
+    NSString *time=[record[@"timestamp"] isKindOfClass:NSString.class]?record[@"timestamp"]:nil;
+    return time.length&&time.length<=128?[formatter dateFromString:time]:nil;
+}
+NSArray<NSDictionary *> *SCFilterHistory(NSArray<NSDictionary *> *records,NSString *query,NSDate *since){
+    if(![records isKindOfClass:NSArray.class]||records.count>SCHistoryLimit||
+        ![query isKindOfClass:NSString.class]||query.length>4096||
+        (since&&![since isKindOfClass:NSDate.class]))return @[];
+    NSString *needle=[query stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    NSISO8601DateFormatter *formatter=[NSISO8601DateFormatter new];
+    NSMutableArray *out=[NSMutableArray array];
+    for(NSDictionary *record in records){
+        if(!SafeHistoryRecord(record))continue;
+        NSDate *date=since?HistoryDate(record,formatter):nil;
+        if(since&&(!date||[date compare:since]==NSOrderedAscending))continue;
+        if(needle.length){
+            NSArray *fields=@[record[@"page"]?:@"",record[@"path"]?:@"",record[@"timestamp"]?:@"",
+                record[@"outcome"]?:@"",record[@"result"]?:@"",SCHistoryPageLabel(record[@"page"]),
+                SCHistoryResultLabel(record), SCHistoryDateLabel(record[@"timestamp"])];
+            BOOL match=NO;
+            for(NSString *field in fields)if([field rangeOfString:needle options:NSCaseInsensitiveSearch|NSDiacriticInsensitiveSearch].location!=NSNotFound){match=YES;break;}
+            if(!match)continue;
+        }
+        [out addObject:record];
+    }
+    return [out copy];
+}
+
+// Quote every field to preserve CSV commas, quotes and embedded newlines. A
+// text cell beginning with a possible spreadsheet formula (including after
+// leading whitespace/control chars) receives a literal apostrophe. Numeric
+// columns derive only from NSNumber; never from strings supplied as numbers.
+static NSString *CSVCell(NSString *value){
+    NSString *text=value?:@"";
+    NSUInteger i=0;
+    NSCharacterSet *whitespace=NSCharacterSet.whitespaceAndNewlineCharacterSet;
+    NSCharacterSet *controls=NSCharacterSet.controlCharacterSet;
+    BOOL possibleFormula=NO;
+    while(i<text.length){
+        unichar c=[text characterAtIndex:i];
+        if(c=='\t'||c=='\r'||c=='\n')possibleFormula=YES;
+        if(c==0xfeff||[whitespace characterIsMember:c]||[controls characterIsMember:c]){i++;continue;}
+        if(c=='='||c=='+'||c=='-'||c=='@'||c==0xff1d||c==0xff0b||c==0xff0d||c==0xff20)possibleFormula=YES;
+        break;
+    }
+    if(possibleFormula)text=[@"'" stringByAppendingString:text];
+    return [NSString stringWithFormat:@"\"%@\"",[text stringByReplacingOccurrencesOfString:@"\"" withString:@"\"\""]];
+}
+NSData *SCHistoryCSVData(NSArray<NSDictionary *> *records,BOOL includePaths,NSString **error){
+    if(error)*error=nil;
+    const NSUInteger cap=16*1024*1024;
+    if(![records isKindOfClass:NSArray.class]||records.count>SCHistoryLimit){
+        if(error)*error=SCL(@"history.export_invalid");return nil;
+    }
+    NSMutableData *csv=[NSMutableData dataWithBytes:"\xef\xbb\xbf" length:3];
+    NSMutableArray *columns=[@[@"timestamp",@"page",@"result",@"count",@"issues",@"cancelled",@"partial",
+        @"logicalBytes",@"allocatedBytes",@"movedBytes"] mutableCopy];
+    if(includePaths)[columns addObject:@"path"];
+    // Machine-readable stable headers, not translated identifiers.
+    NSString *line=[[columns componentsJoinedByString:@","] stringByAppendingString:@"\r\n"];
+    [csv appendData:[line dataUsingEncoding:NSUTF8StringEncoding]];
+    for(NSDictionary *record in records) @autoreleasepool {
+        if(!SafeHistoryRecord(record))goto failed;
+        NSMutableArray *cells=[NSMutableArray array];
+        for(NSString *key in columns){
+            id raw=[key isEqual:@"result"]?(record[@"outcome"]?:record[@"result"]):record[key];
+            if([raw isKindOfClass:NSNumber.class]){
+                if(!isfinite([raw doubleValue]))goto failed;
+                [cells addObject:CSVCell([raw stringValue])];
+            }else [cells addObject:CSVCell(raw)];
+        }
+        NSData *bytes=[[[cells componentsJoinedByString:@","] stringByAppendingString:@"\r\n"] dataUsingEncoding:NSUTF8StringEncoding];
+        if(!bytes||bytes.length>cap-csv.length)goto failed;
+        [csv appendData:bytes];
+    }
+    return [csv copy];
+failed: if(error)*error=SCL(@"history.export_invalid");return nil;
+}
+
+static BOOL WriteAllBytes(int fd,NSData *data){
+    size_t used=0;
+    while(used<data.length){
+        ssize_t n=write(fd,(const unsigned char *)data.bytes+used,data.length-used);
+        if(n<0&&errno==EINTR)continue;
+        if(n<=0)return NO;
+        used+=(size_t)n;
+    }
+    return YES;
+}
+// Path supplied explicitly by save panel; validate literal components without
+// silently resolving . or .., aliases, or remote/mounted symlink targets.
+static BOOL ExportComponent(NSString *part){
+    if(![part isKindOfClass:NSString.class]||!part.length||[part isEqual:@"."]||[part isEqual:@".."]||part.length>NAME_MAX)return NO;
+    const char *raw=part.fileSystemRepresentation;
+    return raw&&strnlen(raw,NAME_MAX+1)<=NAME_MAX&&
+       [part rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location==NSNotFound;
+}
+typedef struct {int fds[65];NSUInteger count;} ExportChain;
+static BOOL ExportChainStable(ExportChain *chain,NSArray<NSString *> *parts){
+    for(NSUInteger i=0;i<chain->count;i++){
+        struct stat s;struct statfs fs;
+        int fd=chain->fds[i];
+        if(fd<0||fstat(fd,&s)!=0||!S_ISDIR(s.st_mode)||fstatfs(fd,&fs)!=0||!(fs.f_flags&MNT_LOCAL)||
+            (s.st_uid!=0&&s.st_uid!=getuid())||(s.st_mode&0022))return NO;
+        if(i&&!Same(chain->fds[i-1],parts[i-1].fileSystemRepresentation,fd))return NO;
+        if(!i&&s.st_uid!=0)return NO;
+    }
+    return chain->count>0;
+}
+BOOL SCExportHistoryCSV(NSArray<NSDictionary *> *records,BOOL includePaths,NSURL *destination,NSString **error){
+    if(error)*error=nil;
+    NSData *bytes=SCHistoryCSVData(records,includePaths,error);if(!bytes)return NO;
+    ExportChain chain={.count=0};int fd=-1;BOOL created=NO,ok=NO;
+    NSString *path=[destination isKindOfClass:NSURL.class]&&destination.isFileURL?destination.path:nil;
+    NSArray<NSString *> *parts=path.length&&[path hasPrefix:@"/"]?[[path substringFromIndex:1] componentsSeparatedByString:@"/"]:nil;
+    if(!parts.count||parts.count>65||path.length>16384)goto finish;
+    for(NSString *part in parts)if(!ExportComponent(part))goto finish;
+    if(![parts.lastObject.pathExtension.lowercaseString isEqual:@"csv"])goto finish;
+    chain.fds[chain.count++]=open("/",flags);
+    for(NSUInteger i=0;i+1<parts.count;i++){
+        if(!ExportChainStable(&chain,parts))goto finish;
+        chain.fds[chain.count]=openat(chain.fds[chain.count-1],parts[i].fileSystemRepresentation,flags);
+        chain.count++;
+    }
+    if(!ExportChainStable(&chain,parts))goto finish;
+    int parent=chain.fds[chain.count-1];
+    struct stat parentStat;
+    if(fstat(parent,&parentStat)!=0||parentStat.st_uid!=getuid()||(parentStat.st_mode&0022))goto finish;
+    // Reject an existing destination unconditionally, including symlinks.
+    const char *name=parts.lastObject.fileSystemRepresentation;
+    fd=openat(parent,name,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC,0600);
+    if(fd<0)goto finish;
+    created=YES;
+    struct stat s;
+    ok=fstat(fd,&s)==0&&S_ISREG(s.st_mode)&&s.st_uid==getuid()&&s.st_nlink==1&&!(s.st_mode&0077)&&
+        Same(parent,name,fd)&&SameFS(parent,fd)&&ExportChainStable(&chain,parts)&&
+        WriteAllBytes(fd,bytes)&&fsync(fd)==0&&Same(parent,name,fd)&&ExportChainStable(&chain,parts);
+finish:
+    if(fd>=0&&close(fd)!=0)ok=NO;
+    for(NSUInteger i=chain.count;i>0;i--)if(chain.fds[i-1]>=0)close(chain.fds[i-1]);
+    // A failed new file may be partial. Do not unlink a possibly replaced
+    // pathname; report the uncertainty so the user can inspect it.
+    if(!ok&&error)*error=created?SCL(@"history.export_partial"):SCL(@"history.export_destination");
+    return ok;
+}
+
+static NSData *PruneHistoryData(NSData *data,NSDate *now,NSUInteger *removed){
+    if(removed)*removed=0;
+    if(!data||data.length>SCHistoryLimit||![now isKindOfClass:NSDate.class]||!isfinite(now.timeIntervalSince1970))return nil;
+    NSArray *lines=HistoryLines(data,NULL);if(!lines)return nil;
+    NSDate *cutoff=[now dateByAddingTimeInterval:-90.0*24*60*60];
+    NSISO8601DateFormatter *formatter=[NSISO8601DateFormatter new];
+    NSMutableData *retained=[NSMutableData data];NSUInteger count=0;
+    for(NSString *line in lines) @autoreleasepool {
+        if(!line.length)continue;
+        NSDictionary *r=HistoryLine(line);
+        if(!r)return nil; // malformed input must never be silently discarded
+        NSDate *date=HistoryDate(r,formatter);
+        if(date&&[date compare:cutoff]==NSOrderedAscending){count++;continue;}
+        [retained appendData:[line dataUsingEncoding:NSUTF8StringEncoding]];
+        [retained appendBytes:"\n" length:1];
+    }
+    if(retained.length>SCHistoryLimit)return nil;
+    if(removed)*removed=count;
+    return [retained copy];
+}
+#ifdef SC_STORAGE_TESTING
+NSData *SCStorageTestPruneData(NSData *data,NSDate *now,NSUInteger *removed){return PruneHistoryData(data,now,removed);}
+#endif
+BOOL SCClearHistory(NSString **error){
+    if(error)*error=nil;
+    Store f;
+    NSString *openError=nil;
+    if(!OpenHistory(YES,NO,&f,&openError)){if(error)*error=openError;return openError==nil;}
+    // No directory unlink and no external path. Only the already-open,
+    // validated, locked regular history inode may be truncated explicitly.
+    BOOL ok=FileOK(f)&&ChainOK(f,SCCurrentHome())&&ftruncate(f.file,0)==0&&
+        fsync(f.file)==0&&FileOK(f)&&ChainOK(f,SCCurrentHome());
+    Close(f);if(!ok&&error)*error=SCL(@"history.maintenance_uncertain");return ok;
+}
+BOOL SCPruneHistory90Days(NSDate *now,NSUInteger *removed,NSString **error){
+    if(error)*error=nil;if(removed)*removed=0;
+    Store f;NSString *openError=nil;
+    if(!OpenHistory(YES,NO,&f,&openError)){if(error)*error=openError;return openError==nil;}
+    struct stat before,after;
+    NSData *data=ReadHistoryData(f,&before,error);NSUInteger count=0;
+    NSData *next=data?PruneHistoryData(data,now,&count):nil;
+    if(!next){Close(f);if(error&&!*error)*error=SCL(@"history.prune_invalid");return NO;}
+    if(!count){Close(f);return YES;}
+    NSString *temporary=[NSString stringWithFormat:@".history-%@.tmp",NSUUID.UUID.UUIDString];
+    const char *tempName=temporary.fileSystemRepresentation;
+    int replacement=openat(f.data,tempName,O_RDWR|O_CREAT|O_EXCL|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC,0600);
+    BOOL ok=NO,renamed=NO;
+    if(replacement>=0){
+        struct stat s;
+        BOOL checked=fstat(replacement,&s)==0&&S_ISREG(s.st_mode)&&s.st_uid==getuid()&&s.st_nlink==1&&!(s.st_mode&0077)&&
+            flock(replacement,LOCK_EX|LOCK_NB)==0&&Same(f.data,tempName,replacement)&&SameFS(f.data,replacement)&&
+            WriteAllBytes(replacement,next)&&fsync(replacement)==0&&
+            FileOK(f)&&ChainOK(f,SCCurrentHome())&&fstat(f.file,&after)==0&&HistoryStatMatches(before,after)&&
+            Same(f.data,tempName,replacement);
+        if(checked&&renameat(f.data,tempName,f.data,"History.jsonl")==0){
+            renamed=YES;
+            Store current=f;current.file=replacement;
+            ok=FileOK(current)&&ChainOK(current,SCCurrentHome())&&fsync(f.data)==0;
+        }
+        // On failure the original stays intact unless replacement was already
+        // published. Never unlink a pathname. If still the same private
+        // temporary regular inode, clear its contents using its held FD so
+        // retained records are not left in a second file.
+        if(!renamed&&fstat(replacement,&s)==0&&S_ISREG(s.st_mode)&&s.st_uid==getuid()&&
+            s.st_nlink==1&&!(s.st_mode&0077)){
+            (void)ftruncate(replacement,0);(void)fsync(replacement);
+        }
+        if(close(replacement)!=0)ok=NO;
+    }
+    Close(f);
+    if(!ok&&error)*error=renamed?SCL(@"history.maintenance_uncertain"):SCL(@"history.prune_preserved");
+    if(ok&&removed)*removed=count;
+    return ok;
 }

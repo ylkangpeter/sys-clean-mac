@@ -13,5 +13,10 @@ FOUNDATION_EXPORT NSArray<NSDictionary *> *SCInspectManagement(SCCancellationTok
 FOUNDATION_EXPORT NSArray<NSDictionary *> *SCManagementRowsFromEvidence(
     NSData * _Nullable enrollment, NSData * _Nullable configuration,
     SCCancellationToken *token);
+// Pure parser for known launchctl overrides and aggregate TCP states.
+FOUNDATION_EXPORT NSArray<NSDictionary *> *SCManagementNetworkRowsFromEvidence(
+    NSData * _Nullable launchOverrides, NSData * _Nullable tcpTable,
+    SCCancellationToken *token);
+FOUNDATION_EXPORT NSDictionary *SCManagementFirewallRowFromEvidence(NSData * _Nullable data);
 NS_ASSUME_NONNULL_END
 #endif

@@ -9,7 +9,8 @@ if [[ "$(id -u)" = 0 ]]; then printf 'Do not run as root.\n' >&2; exit 1; fi
 mkdir -p build/tests
 flags=(-arch x86_64 -mmacosx-version-min=10.15 -fobjc-arc -fblocks -Werror=unguarded-availability-new -Wall -Wextra -O0 -g
  -DSC_I18N_TESTING -I Sources/Localization -I Sources/Core -I Sources/Safety -I Sources/FileSystem -I Sources/Analysis -I Sources/Inspection -I Sources/Storage -I Sources/Execution)
-frameworks=(-framework Foundation -framework AppKit -framework CoreServices -framework CoreFoundation)
+source Scripts/native-sources.sh
+frameworks=("${SC_NATIVE_FRAMEWORKS[@]}")
 core=Sources/Core/SCCore.m
 i18n=Sources/Localization/SCLocalization.m
 policy=Sources/Safety/SCPathPolicy.m
@@ -30,7 +31,15 @@ run_test SCPathPolicyTests "$core" "$policy" Tests/SCPathPolicyTests.m
 run_test SCReadOnlyWalkerTests -DSC_WALKER_SYNTHETIC_TEST "$core" "$policy" "$walker" Tests/SCReadOnlyWalkerTests.m
 run_test SCScanEngineTests "$core" "$policy" "$walker" "$storage" Tests/SCScanEngineTests.m
 run_test SCInspectionTests "$core" Tests/SCInspectionTests.m
-run_test SCMetadataAnalyzerTests -DSC_METADATA_TESTING "$core" "$metadata" Tests/SCMetadataAnalyzerTests.m
+run_test SCMetadataAnalyzerTests -DSC_METADATA_TESTING "$core" "$policy" "$walker" "$engine" "$storage" "$metadata" Tests/SCMetadataAnalyzerTests.m
 run_test SCManagementInspectorTests "$core" "$management" Tests/SCManagementInspectorTests.m
-run_test SCTrashPlanTests -DSC_TRASH_TESTING "$core" "$policy" "$walker" "$engine" "$storage" "$trash" Tests/SCTrashPlanTests.m
+run_test SCStorageTests -DSC_STORAGE_TESTING "$storage" Tests/SCStorageTests.m
+run_test SCVolumeSnapshotsTests "$core" Sources/Analysis/SCVolumeSnapshots.m Tests/SCVolumeSnapshotsTests.m
+run_test SCDeveloperInventoryTests -DSC_METADATA_TESTING "$core" "$metadata" Sources/Analysis/SCDeveloperInventory.m Tests/SCDeveloperInventoryTests.m
+run_test SCMigrationPlanTests -DSC_METADATA_TESTING "$core" "$metadata" Sources/Analysis/SCMigrationPlan.m Tests/SCMigrationPlanTests.m
+run_test SCVolumeUsageTests Sources/Analysis/SCVolumeUsage.m Tests/SCVolumeUsageTests.m
+xcrun --sdk macosx clang -std=c11 -Wall -Wextra -Werror -I Sources/Analysis Tests/SCVolumeMathTests.c -o build/tests/SCVolumeMathTests
+build/tests/SCVolumeMathTests
+run_test SCTrashPlanTests -DSC_TRASH_TESTING -DSC_METADATA_TESTING "$core" "$policy" "$walker" "$engine" "$storage" "$metadata" "$trash" Tests/SCTrashPlanTests.m
+run_test SCCustomRulesTests -DSC_METADATA_TESTING "$core" "$policy" "$walker" "$engine" "$metadata" "$storage" "$trash" Sources/Storage/SCCustomRules.m Tests/SCCustomRulesTests.m
 printf 'Passed all synthetic test executables.\n'

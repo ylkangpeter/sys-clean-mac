@@ -25,6 +25,7 @@ int main(void) {
         CHECK([SCDisplayIssue(marker) isEqual:@"[Incomplete] test"]);
         NSDictionary *row=@{@"category":SCCategoryDuplicate,@"groupNumber":@3};
         CHECK([SCRowCategoryLabel(row) isEqual:@"Suspected duplicate group 3"]);
+        CHECK([SCRowCategoryLabel(@{@"category":SCCategoryDuplicate,@"groupNumber":@3,@"duplicateVerified":@YES}) isEqual:@"Verified duplicate group 3"]);
         CHECK([SCPageLabel(SCPageHistory) isEqual:@"History"]);
         CHECK([SCHistoryPageLabel(@"系统清理") isEqual:@"Cleanup"]);
         CHECK([SCHistoryResultLabel(@{@"outcome":@"blocked"}) isEqual:@"Not moved"]);
@@ -37,6 +38,7 @@ int main(void) {
         CHECK([SCPageLabel(SCPageCleanup) isEqual:@"系统清理"]);
         CHECK([SCPageLabel(SCPageHistory) isEqual:@"历史记录"]);
         CHECK([SCRowCategoryLabel(row) isEqual:@"疑似重复组 3"]);
+        CHECK([SCRowCategoryLabel(@{@"category":SCCategoryDuplicate,@"groupNumber":@3,@"duplicateVerified":@YES}) isEqual:@"已验证重复组 3"]);
         CHECK(SCIsIncompleteIssue(marker)&&[SCDisplayIssue(marker) isEqual:@"[不完整] test"]);
         CHECK([SCHistoryPageLabel(@"系统清理") isEqual:@"系统清理"]);
         CHECK([SCHistoryResultLabel(@{@"outcome":@"blocked"}) isEqual:@"未移动"]);

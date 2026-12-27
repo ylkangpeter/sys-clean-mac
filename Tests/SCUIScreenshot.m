@@ -1,6 +1,7 @@
 // Visual regression fixture. Real AppKit views with synthetic rows, not a live scan.
 #import "../Sources/UI/SCMainWindowController.m"
 #include <math.h>
+#import "SCVolumeUsage.h"
 #include <stdio.h>
 #import <CoreGraphics/CoreGraphics.h>
 static NSString *DemoText(NSString *en, NSString *zh) {
@@ -60,6 +61,31 @@ static BOOL SidebarPixels(NSBitmapImageRep *bitmap,NSView *root,SCMainWindowCont
 static BOOL HasSidebarText(NSBitmapImageRep *bitmap,NSView *root,SCMainWindowController *c){
     return SidebarPixels(bitmap,root,c,NO,NO)||SidebarPixels(bitmap,root,c,YES,NO);
 }
+static BOOL HasCapacityBar(NSBitmapImageRep *bitmap,NSView *root,SCMainWindowController *c){
+    if(![c.page isEqual:SCPageLarge])return YES;
+    if(!bitmap)return NO;
+    NSView *bar=[c.volumeUsage valueForKey:@"bar"];
+    NSRect r=[bar convertRect:bar.bounds toView:root];
+    CGFloat sx=bitmap.pixelsWide/root.bounds.size.width,sy=bitmap.pixelsHigh/root.bounds.size.height;
+    for(NSUInteger flipped=0;flipped<2;flipped++){
+        CGFloat center=NSMidY(r);if(flipped)center=root.bounds.size.height-center;
+        NSInteger y=(NSInteger)floor(center*sy);
+        CGFloat ratios[]={0.2,0.61,0.85};
+        BOOL pass=YES;
+        for(NSUInteger i=0;i<3;i++){
+            NSInteger x=(NSInteger)floor((NSMinX(r)+r.size.width*ratios[i])*sx);
+            if(x<0||y<0||x>=bitmap.pixelsWide||y>=bitmap.pixelsHigh){pass=NO;break;}
+            NSColor *color=[[bitmap colorAtX:x y:y] colorUsingColorSpace:NSColorSpace.genericRGBColorSpace];
+            if(!color||color.alphaComponent<0.8){pass=NO;break;}
+            CGFloat red=color.redComponent,green=color.greenComponent,blue=color.blueComponent;
+            if(i==0&&blue-red<0.2)pass=NO;
+            if(i==1&&red-blue<0.2)pass=NO;
+            if(i==2&&MAX(MAX(red,green),blue)-MIN(MIN(red,green),blue)>0.20)pass=NO;
+        }
+        if(pass)return YES;
+    }
+    fprintf(stderr,"Capacity chart pixels failed; rect=%s\n",NSStringFromRect(r).UTF8String);return NO;
+}
 static NSBitmapImageRep *CaptureOwnWindow(NSWindow *window,NSString *name) {
     // Capture only this app's own window, never the full display or another
     // application. On a headless runner the window server may deny capture.
@@ -94,6 +120,27 @@ static void LogPane(NSView *pane,const char *label){
 }
 static BOOL Capture(SCMainWindowController *c,NSUInteger index,NSArray *rows,NSString *name) {
     if(![c selectPageAtIndex:index])return NO;
+    if([c.page isEqual:SCPageLarge]){
+        NSMutableDictionary *startup=[SCVolumeUsageFromBlocks(1000000000,500,210,180) mutableCopy];
+        startup[@"mountPath"]=@"/";startup[@"fileSystem"]=@"apfs";
+        NSMutableDictionary *external=[SCVolumeUsageFromBlocks(1000000000,1000,700,700) mutableCopy];
+        external[@"mountPath"]=@"/Volumes/Example SSD";external[@"fileSystem"]=@"exfat";
+        [c.volumeUsage setVolumeRecords:@[startup,external] preferredPath:@"/" partial:NO];
+        [c showObservedCategories:@{@"scope":@"/",@"logicalBytes":@120000000000ULL,@"partial":@YES,@"categoryLogicalBytes":@{@"images":@15000000000ULL,@"video":@50000000000ULL,@"audio":@5000000000ULL,@"documents":@23000000000ULL,@"apps":@13000000000ULL,@"archive":@10000000000ULL,@"other":@4000000000ULL}}];
+    }
+    if([c.page isEqual:SCPageSpace]){
+        NSArray *items=@[
+            @{@"name":@"Pictures",@"logicalBytes":@40000000000ULL,@"allocatedBytes":@40000000000ULL,@"fileCount":@300,@"directory":@YES},
+            @{@"name":@"Movies",@"logicalBytes":@32000000000ULL,@"allocatedBytes":@32000000000ULL,@"fileCount":@20,@"directory":@YES},
+            @{@"name":@"Downloads",@"logicalBytes":@18000000000ULL,@"allocatedBytes":@18000000000ULL,@"fileCount":@60,@"directory":@YES},
+            @{@"name":@"Documents",@"logicalBytes":@10000000000ULL,@"allocatedBytes":@10000000000ULL,@"fileCount":@120,@"directory":@YES}];
+        c.spaceSnapshot=@{@"schema":@1,@"scope":@"/",@"timestamp":SCHistoryTimestampNow(),@"rootDevice":@1,@"rootInode":@2,
+            @"birthSeconds":@1,@"birthNanoseconds":@0,@"hasBirthTime":@YES,@"filesystemID":@"AAAAAAAAAAA=",
+            @"logicalBytes":@100000000000ULL,@"allocatedBytes":@100000000000ULL,@"uniqueFiles":@500,@"visited":@504,@"skipped":@0,
+            @"omitted":@0,@"partial":@NO,@"rows":items};
+        if(!SCVolumeTreemap(c.spaceSnapshot).count)return NO;
+        [c showSpaceUsage:c.spaceSnapshot];
+    }
     c.rows=rows; c.diagnostics=@[]; c.summary.stringValue=DemoText(@"Synthetic sample data · UI preview",@"合成示例数据 · 界面预览");
     c.selection=[NSMutableSet set]; c.issueCount=0;
     [c filter:nil];
@@ -121,6 +168,17 @@ static BOOL Capture(SCMainWindowController *c,NSUInteger index,NSArray *rows,NSS
             !NSContainsRect(c.sidebar.bounds,button.frame)||![button.attributedTitle.string isEqual:SCPageLabel(Pages()[i])]||
             button.pageSelected!=(i==index))return NO;
     }
+    if([@[SCPageLarge,SCPageSpace] containsObject:c.page]){
+        if(c.observedUsage.hidden||!NSContainsRect(c.rightPane.bounds,c.observedUsage.frame)||c.observedUsage.frame.size.height<85){
+            fprintf(stderr,"Observed chart geometry invalid: %s\n",name.UTF8String);return NO;
+        }
+    }else if(!c.observedUsage.hidden||c.observedUsage.frame.size.height>1)return NO;
+    if([c.page isEqual:SCPageLarge]){
+        if(c.volumeUsage.hidden||!NSContainsRect(c.rightPane.bounds,c.volumeUsage.frame)||
+           c.volumeUsage.frame.size.height<120||![c.volumeUsage.selectedVolume[@"total"] isEqual:@500000000000ULL]){
+            fprintf(stderr,"Storage chart geometry or synthetic data invalid: %s\n",name.UTF8String);return NO;
+        }
+    }else if(!c.volumeUsage.hidden||c.volumeUsage.frame.size.height>1)return NO;
     NSString *prompt=SCL(@"ui.filter.by.name.path.type.status.or");
     NSSearchFieldCell *searchCell=(NSSearchFieldCell *)c.search.cell;
     if(![(searchCell.placeholderAttributedString.string?:searchCell.placeholderString) isEqual:prompt])return NO;
@@ -133,9 +191,9 @@ static BOOL Capture(SCMainWindowController *c,NSUInteger index,NSArray *rows,NSS
     NSBitmapImageRep *bitmap=CacheView(view);
     // Always save the actual capture before any pixel gate, even on failure.
     if(!WriteBitmap(bitmap,@"build/ui-screenshots",name))return NO;
-    BOOL rootOK=HasSidebarText(bitmap,view,c);
+    BOOL rootOK=HasSidebarText(bitmap,view,c)&&HasCapacityBar(bitmap,view,c);
     NSBitmapImageRep *native=CaptureOwnWindow(c.window,name);
-    BOOL nativeOK=native&&HasSidebarText(native,view,c);
+    BOOL nativeOK=native&&HasSidebarText(native,view,c)&&HasCapacityBar(native,view,c);
     fprintf(stderr,"Actual root probe=%d, own-window probe=%d\n",rootOK,nativeOK);
     if(nativeOK)return WriteBitmap(native,@"build/ui-screenshots",name);
     if(rootOK&&!native)return YES;
@@ -188,6 +246,25 @@ int main(void){
         DemoRow(@"Movies",SCCategoryDirectory,18253611008ULL,@"~/Movies",DemoText(@"Metadata only; no content read.",@"只读元数据，未读取内容。"),2),
         DemoRow(@"Downloads",SCCategoryDirectory,9663676416ULL,@"~/Downloads",DemoText(@"Sample folder.",@"示例目录。"),3),
         DemoRow(@"System",SCCategoryDirectory,32212254720ULL,@"/System",DemoText(@"Analysis only. System protections remain unchanged.",@"仅分析；系统保护不变。"),4)];
+      NSArray *large=@[
+        DemoRow(@"Holiday.mov",@"category.metadata_file",8640000000ULL,@"~/Movies/Holiday.mov",DemoText(@"Synthetic large file. No content read.",@"合成大文件。未读取内容。"),1),
+        DemoRow(@"Archive.zip",@"category.metadata_file",5420000000ULL,@"~/Downloads/Archive.zip",DemoText(@"Synthetic archive metadata.",@"合成压缩文件元数据。"),2),
+        DemoRow(@"Lesson.pdf",@"category.metadata_file",1200000000ULL,@"~/Documents/Lesson.pdf",DemoText(@"Synthetic document metadata.",@"合成文档元数据。"),3)];
+      NSArray *overview=@[
+        DemoRow(DemoText(@"Total capacity",@"总容量"),SCCategoryCapacity,500000000000ULL,@"",DemoText(@"Synthetic capacity data.",@"合成容量数据。"),1),
+        DemoRow(DemoText(@"Available capacity",@"可用容量"),SCCategoryCapacity,180000000000ULL,@"",DemoText(@"Synthetic available space.",@"合成可用空间。"),2)];
+      NSArray *apps=@[
+        DemoRow(@"Example Editor",SCCategoryApplication,1200000000ULL,@"/Applications/Example Editor.app",DemoText(@"Synthetic application information.",@"合成应用信息。"),1),
+        DemoRow(@"Example Viewer",SCCategoryApplication,460000000ULL,@"/Applications/Example Viewer.app",DemoText(@"Synthetic application information.",@"合成应用信息。"),2)];
+      NSArray *developer=@[
+        DemoRow(@"npm",SCCategoryDeveloper,2200000000ULL,@"~/Library/Caches/npm",DemoText(@"Synthetic tool cache metadata; no command executed.",@"合成开发工具缓存元数据；未运行命令。"),1),
+        DemoRow(@"pip",SCCategoryDeveloper,960000000ULL,@"~/Library/Caches/pip",DemoText(@"Synthetic cache observation.",@"合成缓存观察。"),2)];
+      NSArray *migration=@[
+        DemoRow(DemoText(@"Source logical bytes",@"源逻辑大小"),SCCategoryMigration,42000000000ULL,@"~/Downloads",DemoText(@"Synthetic preflight; no copy or move.",@"合成预检；未复制或移动。"),1),
+        DemoRow(DemoText(@"Destination available",@"目标可用容量"),SCCategoryMigration,600000000000ULL,@"/Volumes/Example SSD",DemoText(@"Synthetic destination status.",@"合成目标状态。"),2)];
+      NSArray *custom=@[
+        DemoRow(DemoText(@"Old archives",@"旧压缩文件"),SCCategoryCustomRule,0,@"~/Downloads/Example",DemoText(@"Synthetic rule. No scan started.",@"合成规则；未开始扫描。"),1),
+        DemoRow(DemoText(@"Large old logs",@"较大的旧日志"),SCCategoryCustomRule,0,@"~/Documents/Example",DemoText(@"Synthetic rule.",@"合成规则。"),2)];
       NSArray *management=@[
         DemoRow(DemoText(@"Management enrollment",@"设备管理注册"),SCCategorySystem,0,@"",DemoText(@"Synthetic example: management state confirmed only by detected evidence.",@"合成示例：只根据检测证据确认管理状态。"),1),
         DemoRow(DemoText(@"External storage policy",@"外置存储策略"),SCCategorySystem,0,@"",DemoText(@"Synthetic example: observed configuration; effects may be unknown.",@"合成示例：已观察配置；实际生效状态可能未知。"),2),
@@ -195,10 +272,16 @@ int main(void){
       NSArray *settings=@[
         DemoRow(@"bundle:com.example.demo",SCCategoryProtection,0,@"",DemoText(@"Synthetic protection entry; not saved.",@"合成保护项示例，不保存。"),1),
         DemoRow(@"~/Documents/Example",SCCategoryProtection,0,@"~/Documents/Example",DemoText(@"Synthetic path protection.",@"合成路径保护示例。"),2)];
+      if(!Capture(c,0,overview,[NSString stringWithFormat:@"%@-00-overview.png",lang]))all=NO;
       if(!Capture(c,1,clean,[NSString stringWithFormat:@"%@-01-cleanup.png",lang]))all=NO;
       if(!Capture(c,2,space,[NSString stringWithFormat:@"%@-02-space.png",lang]))all=NO;
+      if(!Capture(c,3,large,[NSString stringWithFormat:@"%@-05-large-files.png",lang]))all=NO;
+      if(!Capture(c,5,apps,[NSString stringWithFormat:@"%@-06-applications.png",lang]))all=NO;
       if(!Capture(c,7,management,[NSString stringWithFormat:@"%@-03-management.png",lang]))all=NO;
       if(!Capture(c,9,settings,[NSString stringWithFormat:@"%@-04-settings.png",lang]))all=NO;
+      if(!Capture(c,10,developer,[NSString stringWithFormat:@"%@-07-developer.png",lang]))all=NO;
+      if(!Capture(c,11,migration,[NSString stringWithFormat:@"%@-08-migration.png",lang]))all=NO;
+      if(!Capture(c,12,custom,[NSString stringWithFormat:@"%@-09-custom-rules.png",lang]))all=NO;
     }
     [c.window orderOut:nil];return all?0:1;
  }

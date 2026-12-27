@@ -498,3 +498,5 @@
 "history.metadata_summary" = "逻辑大小 %@；分配空间 %@；仅元数据分析。";
 "history.incomplete_scan" = "扫描不完整";
 "history.cancelled_scan" = "扫描已取消";
+
+"category.verified_duplicate_group" = "已验证重复组 %lu";

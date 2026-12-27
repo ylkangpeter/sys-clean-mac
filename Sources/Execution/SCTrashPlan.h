@@ -3,9 +3,10 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
-// A plan describes an explicitly selected set of scan snapshots. "ready" means
-// the review succeeded, NOT permission to modify a pathname. "canExecute"
-// remains false until independent production safety evidence exists.
+// A plan describes explicitly selected original scan snapshots. A ready
+// production plan canExecute only after eligible user-file review and an
+// independent survivor check for every selected verified duplicate. The UI
+// must obtain explicit confirmation before calling PerformPreview.
 //
 // Creating a new preview invalidates the previous one. Call Invalidate on
 // selection/protection/rule changes and new scans. Only the original in-process
@@ -14,10 +15,12 @@ FOUNDATION_EXPORT NSDictionary *SCTrashPreview(NSArray<NSDictionary *> *scanRows
     NSSet<NSString *> *selected, NSArray<NSString *> *protections, BOOL partial);
 FOUNDATION_EXPORT void SCTrashInvalidatePreview(void);
 
-// Reports per-item outcomes; does not delete or move files in production.
-// "bytes" = verified requested logical bytes, "movedBytes" = actually moved
-// logical bytes (always zero here). A skipped/blocked outcome is not recovery
-// or freed-space evidence.
+// On explicit confirmation, moves reviewed ordinary files via system Trash
+// only, rechecking identity/scope/protection/activity and duplicate survivor.
+// No permanent removal or fallback. "movedBytes" is verified logical bytes
+// moved to Trash, NOT disk space freed. Pathname-based native Trash has a
+// residual same-UID check/use race; a native result that cannot be confirmed
+// stops remaining operations without retry.
 FOUNDATION_EXPORT NSArray<NSDictionary *> *SCTrashPerformPreview(NSDictionary *plan,
     NSArray<NSString *> *currentProtections, SCCancellationToken *token);
 
@@ -37,6 +40,10 @@ FOUNDATION_EXPORT NSDictionary *SCTrashSyntheticPreview(NSArray<NSDictionary *> 
 FOUNDATION_EXPORT NSArray<NSDictionary *> *SCTrashSyntheticPerform(NSDictionary *plan,
     NSArray<NSString *> *protections, SCCancellationToken *token,
     SCTrashSyntheticReviewer reviewer, SCTrashSyntheticMove move);
+FOUNDATION_EXPORT NSDictionary *SCTrashTestBroadPreview(NSArray<NSDictionary *> *scanRows,
+    NSSet<NSString *> *selected,NSArray<NSString *> *protections,BOOL partial);
+FOUNDATION_EXPORT NSArray<NSDictionary *> *SCTrashTestBroadPerform(NSDictionary *plan,
+    NSArray<NSString *> *protections,SCCancellationToken *token,SCTrashSyntheticMove move);
 
 // Optional native test is not compiled or run by default. It requires a
 // genuinely isolated local test account, moves only its own synthetic fixture,

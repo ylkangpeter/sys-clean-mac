@@ -14,6 +14,9 @@ NS_ASSUME_NONNULL_BEGIN
 #define SCPageHistory @"page.history"
 #define SCPageSettings @"page.settings"
 #define SCPageReview @"page.review"
+#define SCPageDeveloper @"page.developer"
+#define SCPageMigration @"page.migration"
+#define SCPageCustomRules @"page.custom_rules"
 #define SCCategoryCache @"category.cache"
 #define SCCategoryLog @"category.log"
 #define SCCategoryDirectory @"category.directory"
@@ -29,6 +32,10 @@ NS_ASSUME_NONNULL_BEGIN
 #define SCCategoryProtection @"category.protection"
 #define SCCategoryHistory @"category.history"
 #define SCCategoryPreview @"category.preview"
+#define SCCategoryCustomRule @"category.custom_rule"
+#define SCCategoryDeveloper @"category.developer"
+#define SCCategoryMigration @"category.migration"
+#define SCCategorySnapshot @"category.snapshot"
 
 FOUNDATION_EXPORT NSNotificationName const SCLanguageDidChangeNotification;
 FOUNDATION_EXPORT NSString * const SCLanguageSystem;

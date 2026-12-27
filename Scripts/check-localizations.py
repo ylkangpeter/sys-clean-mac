@@ -36,7 +36,7 @@ for p in sorted((root/"Sources").rglob("*.m")):
     s=p.read_text(encoding="utf-8")
     used.update(re.findall(r'SCL\(@"([^"]+)"\)',s))
     # The one dynamic lookup enumerates only these exact permitted flags.
-    keys=set(re.findall(r'@"((?:broad|management)\.[a-z0-9_.-]+)"',s))
+    keys=set(re.findall(r'@"((?:category|broad|management|inspection\.parity|volume|snapshot|developer|migration|parity|custom|history)\.[a-z0-9_.-]+)"',s))
     if "management.media_" in keys:
         keys.remove("management.media_")
         keys.update({"management.media_deny","management.media_read-only","management.media_authenticate","management.media_eject"})

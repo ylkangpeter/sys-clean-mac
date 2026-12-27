@@ -8,6 +8,41 @@ static unsigned failures;
 #define CHECK(e) do{if(!(e)){fprintf(stderr,"FAIL line %d: %s\n",__LINE__,#e);++failures;}}while(0)
 static void PutBE32(unsigned char *p,uint32_t n){p[0]=(unsigned char)(n>>24);p[1]=(unsigned char)(n>>16);p[2]=(unsigned char)(n>>8);p[3]=(unsigned char)n;}
 static void TestPure(void){
+    CHECK(SCIVersionParts(@"2.1.0")!=nil);CHECK(SCIVersionParts(@"2.1-beta")==nil);
+    CHECK(SCIVersionCompare(SCIVersionParts(@"2.10"),SCIVersionParts(@"2.9"))==NSOrderedDescending);
+    CHECK(SCIVersionCompare(SCIVersionParts(@"1.2"),SCIVersionParts(@"1.2.0"))==NSOrderedSame);
+    NSMutableDictionary *old=[@{@"bundleID":@"test.fixture",@"version":@"1.0",@"detail":@""} mutableCopy];
+    NSMutableDictionary *latest=[@{@"bundleID":@"test.fixture",@"version":@"2.0",@"detail":@""} mutableCopy];
+    NSMutableDictionary *copy=[latest mutableCopy];
+    SCIGroupAppVersions(@[old,latest]);CHECK([old[@"versionGroupStatus"] isEqual:@"inspection.parity.version_older"]);CHECK([latest[@"versionGroupStatus"] isEqual:@"inspection.parity.version_latest"]);
+    SCIGroupAppVersions(@[old,latest,copy]);CHECK([latest[@"versionGroupStatus"] isEqual:@"inspection.parity.version_parallel"]);
+    copy[@"version"]=@"unknown";SCIGroupAppVersions(@[old,latest,copy]);CHECK([old[@"versionGroupStatus"] isEqual:@"inspection.parity.version_unknown"]);
+    CHECK(!SCInspectionRowCanGuideUninstall(@{@"category":SCCategoryApplication},@[]));
+    NSString *schedule=SCIScheduleSummary(@{@"StartCalendarInterval":@{@"Hour":@7},@"WatchPaths":@[@"PRIVATE_MARKER"],@"MachServices":@{@"PRIVATE_MARKER":@YES}});
+    CHECK([schedule containsString:SCL(@"inspection.parity.schedule_calendar")]);CHECK(![schedule containsString:@"PRIVATE_MARKER"]);
+    NSDictionary *paths=SCIPathCounts(@"/known:/known:/missing::private:/other",^SCIPathState(NSString *path){
+        return [path isEqual:@"/known"]?SCIPathPresent:([path isEqual:@"/missing"]?SCIPathMissing:SCIPathUnknown);
+    });
+    CHECK([paths[@"present"] unsignedIntegerValue]==1);CHECK([paths[@"duplicate"] unsignedIntegerValue]==1);
+    CHECK([paths[@"missing"] unsignedIntegerValue]==1);CHECK([paths[@"relative"] unsignedIntegerValue]==2);CHECK([paths[@"unknown"] unsignedIntegerValue]==1);
+    NSArray *ext=SCIPolicy(@[@"ext:plist"],@"/Users/fixture",nil);
+    CHECK(ext!=nil&&SCIProtected(@"/example/Info.PLIST",ext));CHECK(!SCIProtected(@"/example/info.txt",ext));
+    CHECK(SCIPolicy(@[@"ext:PLIST"],@"/Users/fixture",nil)==nil);
+    CHECK(SCIProtected(@"/example/.ENV",SCIPolicy(@[@"ext:env"],@"/Users/fixture",nil)));
+    NSArray *p=SCIPolicy(@[@"/System",@"/Library"],@"/Users/fixture",nil);
+    CHECK(SCIProtected(@"/System/Applications",SCIFixedInventoryPolicy(p,@"/System")));
+    CHECK(SCIProtected(@"/Library/LaunchAgents",SCIFixedInventoryPolicy(p,@"/Library")));
+    p=SCIPolicy(@[],@"/Users/fixture",nil);
+    CHECK(!SCIProtected(@"/System/Applications",SCIFixedInventoryPolicy(p,@"/System")));
+    CHECK(SCIProtected(@"/System/Applications",p));
+    CHECK(SCIProxyFlag(@1).boolValue);CHECK(!SCIProxyFlag(@0).boolValue);
+    CHECK(SCIProxyFlag(@"1")==nil);CHECK(SCIProxyFlag(@2)==nil);
+    NSArray *proxyRows=SCIProxyRows(@{@"HTTPEnable":@1,@"HTTPProxy":@"PRIVATE_MARKER",@"ProxyAutoConfigURLString":@"PRIVATE_MARKER"});
+    CHECK(proxyRows.count==2);CHECK(![[proxyRows description] containsString:@"PRIVATE_MARKER"]);
+    NSArray *admins=SCIAdminRows(@[@"fixture-admin",@"PRIVATE_MARKER@example.invalid"],@[@"PRIVATE_MARKER"]);
+    CHECK(admins.count==2);CHECK(![[admins description] containsString:@"PRIVATE_MARKER"]);
+    CHECK(SCIAdminRows(nil,nil).count==1);
+
     NSMutableArray *notices=[NSMutableArray array];SCIIssue tell=^(NSString *s){[notices addObject:s];};
     NSArray *protect=SCIPolicy(@[@"~/Library/Caches/Keep",@"bundle:example.App",@"rule:cache.example"],@"/Users/fixture",tell);
     CHECK(protect!=nil);

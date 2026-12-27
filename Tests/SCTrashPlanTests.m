@@ -1,6 +1,13 @@
 #import "SCLocalization.h"
 #import <Foundation/Foundation.h>
 #import "SCTrashPlan.h"
+#import "SCMetadataAnalyzer.h"
+#include <sys/stat.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <stdlib.h>
+#include <limits.h>
+#include <string.h>
 #include <stdio.h>
 #include <stdint.h>
 
@@ -39,6 +46,84 @@ static BOOL NoRealMoves(NSArray *out) {
     for (NSDictionary *r in out) if ([r[@"movedBytes"] unsignedLongLongValue]!=0) return NO;
     return YES;
 }
+
+
+#ifdef SC_METADATA_TESTING
+static void VerifiedSurvivorFixture(void) {
+    // This fixture is created fresh under the OS-provided local temporary
+    // directory, never an arbitrary supplied path; no actual native Trash.
+    char temp[PATH_MAX],canonical[PATH_MAX],fixture[PATH_MAX];
+    size_t n=confstr(_CS_DARWIN_USER_TEMP_DIR,temp,sizeof temp);
+    if(n<=1||n>sizeof temp||!realpath(temp,canonical)){CHECK(NO);return;}
+    int len=snprintf(fixture,sizeof fixture,"%s/sysclean-verified-plan-XXXXXX",canonical);
+    if(len<=0||(size_t)len>=sizeof fixture||!mkdtemp(fixture)){CHECK(NO);return;}
+    int root=open(fixture,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+    if(root<0){CHECK(NO);return;}
+    struct stat rootIdentity;
+    if(fstat(root,&rootIdentity)!=0||rootIdentity.st_uid!=getuid()||
+        (rootIdentity.st_mode&0777)!=0700||mkdirat(root,"Documents",0700)!=0){CHECK(NO);close(root);return;}
+    int docs=openat(root,"Documents",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+    if(docs<0){CHECK(NO);close(root);return;}
+    int files[3]={-1,-1,-1};const char *names[]={"a.bin","b.bin","c.bin"};BOOL setup=YES;
+    for(NSUInteger i=0;i<3;i++){
+        files[i]=openat(docs,names[i],O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC|O_WRONLY,0600);
+        if(files[i]<0||write(files[i],"fixture",7)!=7){setup=NO;break;}
+    }
+    if(setup){
+        NSString *home=[NSString stringWithUTF8String:fixture];
+        NSURL *url=[NSURL fileURLWithPath:[home stringByAppendingPathComponent:@"Documents"] isDirectory:YES];
+        NSDictionary *scan=SCMetadataTestVerifiedDuplicates(url,home,[SCCancellationToken new],0,YES,^(NSString *m){(void)m;});
+        NSArray *rows=scan[@"rows"];CHECK(rows.count==3);CHECK(![scan[@"partial"] boolValue]);
+        if(rows.count==3){
+            NSMutableDictionary *named=[NSMutableDictionary dictionary];
+            for(NSDictionary *r in rows)named[r[@"name"]]=r;
+            NSDictionary *a=named[@"a.bin"],*b=named[@"b.bin"],*c=named[@"c.bin"];
+            __block NSUInteger attempts=0;
+            SCTrashSyntheticMove move=^SCTrashSyntheticResult(NSDictionary *r){(void)r;attempts++;return SCTrashSyntheticSucceeded;};
+            NSDictionary *plan=SCTrashTestBroadPreview(rows,Select(rows),@[],NO);
+            CHECK(![plan[@"ready"] boolValue]);CHECK(![plan[@"canExecute"] boolValue]);
+            NSArray *out=SCTrashTestBroadPerform(plan,@[],[SCCancellationToken new],move);
+            CHECK(!attempts&&NoRealMoves(out));CHECK([Code(out,0) isEqual:@"noSurvivor"]);
+
+            NSSet *two=Select(@[a,b]);
+            plan=SCTrashTestBroadPreview(rows,two,@[],NO);
+            CHECK([plan[@"ready"] boolValue]&&[plan[@"canExecute"] boolValue]);
+            CHECK(plan[@"survivors"][a[@"id"]]==c&&plan[@"survivors"][b[@"id"]]==c);
+            out=SCTrashTestBroadPerform(plan,@[],[SCCancellationToken new],move);
+            CHECK(attempts==2&&NoRealMoves(out));CHECK([Code(out,0) isEqual:@"simulatedSuccess"]);
+            out=SCTrashTestBroadPerform(plan,@[],[SCCancellationToken new],move);
+            CHECK(attempts==2&&[Code(out,0) isEqual:@"invalidPlan"]);
+
+            plan=SCTrashTestBroadPreview(rows,two,@[],YES);
+            CHECK(![plan[@"ready"] boolValue]);CHECK(![plan[@"canExecute"] boolValue]);
+            plan=SCTrashTestBroadPreview(rows,two,@[@"ext:bin"],NO);
+            CHECK(![plan[@"ready"] boolValue]);CHECK(![plan[@"canExecute"] boolValue]);
+
+            NSMutableDictionary *forged=[a mutableCopy];
+            plan=SCTrashTestBroadPreview(@[forged,b,c],Select(@[forged]),@[],NO);
+            CHECK(![plan[@"ready"] boolValue]);CHECK(![plan[@"canExecute"] boolValue]);
+
+            // Even if the app entry is accidentally called from this test
+            // binary, real native moves are compiled out.
+            plan=SCTrashTestBroadPreview(rows,two,@[],NO);
+            CHECK([plan[@"ready"] boolValue]&&[plan[@"canExecute"] boolValue]);
+            out=SCTrashPerformPreview(plan,@[],[SCCancellationToken new]);
+            CHECK(NoRealMoves(out));CHECK([Code(out,0) isEqual:@"blocked"]);
+
+            plan=SCTrashTestBroadPreview(rows,two,@[],NO);
+            CHECK([plan[@"ready"] boolValue]);
+            CHECK(ftruncate(files[2],8)==0); // only our own fixture survivor
+            out=SCTrashTestBroadPerform(plan,@[],[SCCancellationToken new],move);
+            CHECK(attempts==2&&NoRealMoves(out));CHECK([Code(out,0) isEqual:@"noSurvivor"]);
+            struct stat st;for(NSUInteger i=0;i<3;i++)
+                CHECK(fstatat(docs,names[i],&st,AT_SYMLINK_NOFOLLOW)==0&&S_ISREG(st.st_mode));
+        }
+    }else CHECK(NO);
+    for(NSUInteger i=0;i<3;i++)if(files[i]>=0)close(files[i]);
+    close(docs);close(root);
+    fprintf(stderr,"Private verified-plan synthetic fixture retained.\n");
+}
+#endif
 
 int main(void) {
     @autoreleasepool {
@@ -172,6 +257,9 @@ int main(void) {
         CHECK(![prod[@"ready"] boolValue]);
         out=SCTrashPerformPreview(prod,@[],[SCCancellationToken new]);
         CHECK(NoRealMoves(out)); CHECK(moves==2);
+#ifdef SC_METADATA_TESTING
+        VerifiedSurvivorFixture();
+#endif
 #ifdef SC_TRASH_NATIVE_FIXTURE_TEST
         CHECK(SCTrashNativeFixtureTest());
         const char *scope="includes deliberately isolated native synthetic fixture experiment";

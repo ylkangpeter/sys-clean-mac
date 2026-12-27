@@ -498,3 +498,5 @@
 "history.metadata_summary" = "Logical %@; allocated %@; metadata-only analysis.";
 "history.incomplete_scan" = "Incomplete scan";
 "history.cancelled_scan" = "Canceled scan";
+
+"category.verified_duplicate_group" = "Verified duplicate group %lu";
