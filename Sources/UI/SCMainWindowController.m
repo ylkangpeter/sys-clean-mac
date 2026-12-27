@@ -34,6 +34,44 @@ static NSButton *Button(NSString *title,id target,SEL action){
     [NSColor.windowBackgroundColor setFill];NSRectFill(rect);
 }
 @end
+// Use explicit native navigation buttons rather than a zero-sized table
+// document view. This keeps the sidebar visible even before any scan rows exist.
+@interface SCNavigationBackground : NSView
+@end
+@implementation SCNavigationBackground
+- (BOOL)isOpaque { return YES; }
+- (void)drawRect:(NSRect)rect {
+    [NSColor.controlBackgroundColor setFill];NSRectFill(rect);
+    [NSColor.separatorColor setFill];NSRectFill(NSMakeRect(NSMaxX(self.bounds)-1,0,1,self.bounds.size.height));
+}
+@end
+
+@interface SCNavigationButton : NSButton
+@property(nonatomic) BOOL pageSelected;
+- (void)refreshTitleStyle;
+@end
+@implementation SCNavigationButton
+- (void)setPageSelected:(BOOL)pageSelected {
+    _pageSelected=pageSelected;[self refreshTitleStyle];self.needsDisplay=YES;
+}
+- (void)refreshTitleStyle {
+    NSMutableParagraphStyle *style=[NSMutableParagraphStyle new];style.alignment=NSTextAlignmentLeft;
+    style.firstLineHeadIndent=10;style.headIndent=10;style.lineBreakMode=NSLineBreakByTruncatingTail;
+    NSColor *color=self.pageSelected?NSColor.alternateSelectedControlTextColor:NSColor.labelColor;
+    if(!self.enabled&&!self.pageSelected)color=NSColor.disabledControlTextColor;
+    self.attributedTitle=[[NSAttributedString alloc]initWithString:self.title?:@"" attributes:@{
+        NSForegroundColorAttributeName:color,NSFontAttributeName:[NSFont systemFontOfSize:14],
+        NSParagraphStyleAttributeName:style}];
+}
+- (void)drawRect:(NSRect)rect {
+    if(self.pageSelected){
+        [NSColor.selectedContentBackgroundColor setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(self.bounds,0,2) xRadius:6 yRadius:6] fill];
+    }
+    [super drawRect:rect];
+}
+@end
+
 static NSTextField *Label(NSString *s,CGFloat size,BOOL bold){
     NSTextField *t=[NSTextField labelWithString:s];
     t.font=bold?[NSFont boldSystemFontOfSize:size]:[NSFont systemFontOfSize:size];
@@ -48,7 +86,8 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
     s.autohidesScrollers=YES;s.borderType=NSBezelBorder;s.drawsBackground=YES;s.backgroundColor=NSColor.controlBackgroundColor;return s;
 }
 @interface SCMainWindowController ()
-@property(nonatomic,strong) NSTableView *sidebar;
+@property(nonatomic,strong) NSView *sidebar;
+@property(nonatomic,copy) NSArray<SCNavigationButton *> *navigationButtons;
 @property(nonatomic,strong) NSTableView *table;
 @property(nonatomic,strong) NSTextField *heading;
 @property(nonatomic,strong) NSTextField *summary;
@@ -96,32 +135,47 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
         NSInteger l=[[NSUserDefaults standardUserDefaults] integerForKey:@"SCLargeMB"];
         NSInteger d=[[NSUserDefaults standardUserDefaults] integerForKey:@"SCDuplicateMB"];
         self.largeMB=l>=1&&l<=102400?l:100;self.dupMB=d>=1&&d<=102400?d:1;
-        [self setupViews];[self.sidebar selectRowIndexes:[NSIndexSet indexSetWithIndex:0] byExtendingSelection:NO];
+        [self setupViews];[self refreshNavigation];
         [self loadPage];[w center];
     }return self;
 }
 - (void)setupViews{
     NSView *root=self.window.contentView;
-    // Fixed sidebar + flexible content. NSSplitView's default proportions
-    // expanded the navigation pane after a resize; explicit constraints avoid it.
-    self.sidebar=[NSTableView new];self.sidebar.headerView=nil;self.sidebar.rowHeight=31;
-    self.sidebar.delegate=self;self.sidebar.dataSource=self;self.sidebar.backgroundColor=NSColor.controlBackgroundColor;
-    NSTableColumn *navColumn=Column(@"nav",@"",185);
-    navColumn.resizingMask=NSTableColumnAutoresizingMask;[self.sidebar addTableColumn:navColumn];
-    self.sidebar.columnAutoresizingStyle=NSTableViewUniformColumnAutoresizingStyle;
-    NSScrollView *nav=Scroll(self.sidebar,NO);nav.translatesAutoresizingMaskIntoConstraints=NO;
-    [root addSubview:nav];
+    // Fixed-width navigation uses real native NSButtons with explicit row
+    // frames/constraints, independent of the size or contents of the data table.
+    self.sidebar=[SCNavigationBackground new];self.sidebar.translatesAutoresizingMaskIntoConstraints=NO;
+    [root addSubview:self.sidebar];
     NSView *right=[SCBackgroundView new];right.translatesAutoresizingMaskIntoConstraints=NO;[root addSubview:right];
     [NSLayoutConstraint activateConstraints:@[
-        [nav.leadingAnchor constraintEqualToAnchor:root.leadingAnchor],
-        [nav.topAnchor constraintEqualToAnchor:root.topAnchor],
-        [nav.bottomAnchor constraintEqualToAnchor:root.bottomAnchor],
-        [nav.widthAnchor constraintEqualToConstant:208],
-        [right.leadingAnchor constraintEqualToAnchor:nav.trailingAnchor],
+        [self.sidebar.leadingAnchor constraintEqualToAnchor:root.leadingAnchor],
+        [self.sidebar.topAnchor constraintEqualToAnchor:root.topAnchor],
+        [self.sidebar.bottomAnchor constraintEqualToAnchor:root.bottomAnchor],
+        [self.sidebar.widthAnchor constraintEqualToConstant:208],
+        [right.leadingAnchor constraintEqualToAnchor:self.sidebar.trailingAnchor],
         [right.trailingAnchor constraintEqualToAnchor:root.trailingAnchor],
         [right.topAnchor constraintEqualToAnchor:root.topAnchor],
         [right.bottomAnchor constraintEqualToAnchor:root.bottomAnchor]
     ]];
+    NSMutableArray<SCNavigationButton *> *navButtons=[NSMutableArray array];
+    NSArray<NSString *> *pages=Pages();
+    for(NSUInteger i=0;i<pages.count;i++){
+        SCNavigationButton *button=[[SCNavigationButton alloc]initWithFrame:NSMakeRect(10,0,188,32)];
+        button.translatesAutoresizingMaskIntoConstraints=NO;button.bordered=NO;
+        button.alignment=NSTextAlignmentLeft;button.font=[NSFont systemFontOfSize:14];
+        [button setButtonType:NSButtonTypeMomentaryChange];
+        button.title=SCPageLabel(pages[i]);button.tag=(NSInteger)i;
+        button.target=self;button.action=@selector(navigationClicked:);
+        button.accessibilityLabel=button.title;
+        button.pageSelected=[self.page isEqual:pages[i]];
+        [self.sidebar addSubview:button];[navButtons addObject:button];
+        [NSLayoutConstraint activateConstraints:@[
+            [button.leadingAnchor constraintEqualToAnchor:self.sidebar.leadingAnchor constant:10],
+            [button.trailingAnchor constraintEqualToAnchor:self.sidebar.trailingAnchor constant:-10],
+            [button.topAnchor constraintEqualToAnchor:self.sidebar.topAnchor constant:14+34*i],
+            [button.heightAnchor constraintEqualToConstant:32]
+        ]];
+    }
+    self.navigationButtons=[navButtons copy];
     self.heading=Label(SCPageLabel(SCPageOverview),23,YES);self.summary=Label(@"",13,NO);self.summary.textColor=NSColor.secondaryLabelColor;
     self.summary.lineBreakMode=NSLineBreakByWordWrapping;self.summary.maximumNumberOfLines=2;
     self.summary.cell.wraps=YES;
@@ -141,7 +195,7 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
         self.languagePopup.lastItem.representedObject=choice;
         if([choice isEqual:SCLanguagePreference()])[self.languagePopup selectItem:self.languagePopup.lastItem];
     }
-    self.search=[NSSearchField new];self.search.placeholderString=SCL(@"ui.filter.by.name.path.type.status.or");
+    self.search=[NSSearchField new];[self updateSearchPrompt];
     self.search.delegate=self;self.search.target=self;self.search.action=@selector(filter:);
     self.spinner=[NSProgressIndicator new];self.spinner.style=NSProgressIndicatorStyleSpinning;self.spinner.controlSize=NSControlSizeSmall;
     self.spinner.displayedWhenStopped=NO;
@@ -178,12 +232,36 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
         [detailScroll.bottomAnchor constraintEqualToAnchor:right.bottomAnchor constant:-14]
     ]];
 }
-- (BOOL)tableView:(NSTableView *)tv shouldSelectRow:(NSInteger)row {
-    (void)row;return tv!=self.sidebar || !self.busy;
+- (void)refreshNavigation {
+    NSArray<NSString *> *pages=Pages();
+    for(SCNavigationButton *button in self.navigationButtons){
+        NSInteger i=button.tag;
+        button.enabled=!self.busy;
+        button.pageSelected=(i>=0&&(NSUInteger)i<pages.count&&[self.page isEqual:pages[i]]);
+    }
 }
-- (NSInteger)numberOfRowsInTableView:(NSTableView *)tv{return tv==self.sidebar?(NSInteger)Pages().count:(NSInteger)self.visible.count;}
+- (BOOL)selectPageAtIndex:(NSUInteger)index {
+    NSArray<NSString *> *pages=Pages();if(self.busy||index>=pages.count)return NO;
+    if(![self.page isEqual:pages[index]]){self.page=pages[index];[self loadPage];}
+    [self refreshNavigation];return YES;
+}
+- (void)navigationClicked:(SCNavigationButton *)sender {
+    if(sender.tag>=0)[self selectPageAtIndex:(NSUInteger)sender.tag];
+}
+- (void)updateSearchPrompt {
+    NSString *prompt=SCL(@"ui.filter.by.name.path.type.status.or");
+    // Set the actual search cell placeholder explicitly. The control's built-in
+    // localized Search label may otherwise be inherited from macOS.
+    NSSearchFieldCell *cell=(NSSearchFieldCell *)self.search.cell;
+    cell.placeholderString=prompt;
+    cell.placeholderAttributedString=[[NSAttributedString alloc]initWithString:prompt
+        attributes:@{NSForegroundColorAttributeName:NSColor.placeholderTextColor,NSFontAttributeName:self.search.font?:[NSFont systemFontOfSize:13]}];
+}
+- (NSInteger)numberOfRowsInTableView:(NSTableView *)tv{
+    return tv==self.table?(NSInteger)self.visible.count:0;
+}
 - (id)tableView:(NSTableView *)tv objectValueForTableColumn:(NSTableColumn *)col row:(NSInteger)row{
-    if(tv==self.sidebar)return SCPageLabel(Pages()[row]);
+    if(tv!=self.table||row<0||row>=(NSInteger)self.visible.count)return nil;
     NSDictionary *r=self.visible[row];NSString *k=col.identifier;
     if([k isEqual:@"pick"])return @([self.selection containsObject:r[@"id"]?:@""]);
     if([k isEqual:@"bytes"]||[k isEqual:@"allocated"])return SizeText(r[k]);
@@ -204,12 +282,7 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
     if([value boolValue])[self.selection addObject:i];else[self.selection removeObject:i];[self updateControls];
 }
 - (void)tableViewSelectionDidChange:(NSNotification *)n{
-    if(n.object==self.sidebar){
-        NSInteger selected=self.sidebar.selectedRow;
-        if(selected>=0 && selected<(NSInteger)Pages().count && !self.busy){
-            NSString *page=Pages()[selected];if(![page isEqual:self.page]){self.page=page;[self loadPage];}
-        }
-    }else [self updateDetails];
+    if(n.object==self.table)[self updateDetails];
 }
 - (void)tableView:(NSTableView *)tv sortDescriptorsDidChange:(NSArray<NSSortDescriptor *> *)old{
     (void)old;if(tv==self.table)[self filter:nil];
@@ -237,6 +310,7 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
     self.visible=[out copy];[self.table reloadData];[self.table deselectAll:nil];[self updateDetails];
 }
 - (void)updateControls{
+    [self refreshNavigation];
     BOOL cleanup=[self.page isEqual:SCPageCleanup],settings=[self.page isEqual:SCPageSettings],broad=BroadPage(self.page);
     self.scan.hidden=settings||[self.page isEqual:SCPageHistory];self.scan.title=[self.page isEqual:SCPageOverview]?SCL(@"ui.refresh"):SCL(@"ui.scan");
     self.scan.enabled=!self.busy&&(!broad||self.broadRoot!=nil);self.cancel.hidden=!self.busy;self.cancel.enabled=self.busy;
@@ -270,7 +344,7 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
 }
 - (void)loadPage{
     SCTrashInvalidatePreview();[self.selection removeAllObjects];self.rows=@[];self.broadSummary=nil;self.diagnostics=@[];self.issueCount=0;self.partial=NO;
-    self.heading.stringValue=SCPageLabel(self.page);self.search.stringValue=@"";
+    self.heading.stringValue=SCPageLabel(self.page);self.search.stringValue=@"";[self updateSearchPrompt];
     self.summary.stringValue=SCL(@"ui.click.scan.to.inspect.the.permitted.scope");
     if([self.page isEqual:SCPageSettings]){
         NSArray *p=SCLoadProtections();NSMutableArray *rows=[NSMutableArray array];
@@ -537,12 +611,11 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
     // history display from stable machine IDs. Do not reuse old-locale scan
     // snapshots or selection. No automatic new scan is triggered.
     self.rows=@[];self.visible=@[];self.diagnostics=@[];self.broadSummary=nil;
-    [self.sidebar deselectAll:nil];
+
     for(NSView *v in [self.window.contentView.subviews copy])[v removeFromSuperview];
     [self setupViews];
-    NSUInteger pageIndex=[Pages() indexOfObject:self.page];
-    if(pageIndex==NSNotFound){self.page=SCPageOverview;pageIndex=0;}
-    [self.sidebar reloadData];[self.sidebar selectRowIndexes:[NSIndexSet indexSetWithIndex:pageIndex] byExtendingSelection:NO];
+    if(![Pages() containsObject:self.page])self.page=SCPageOverview;
+    [self refreshNavigation];
     [self loadPage];
     if(![self.page isEqual:SCPageHistory])self.details.string=SCL(@"language.results_reset");
     return YES;
