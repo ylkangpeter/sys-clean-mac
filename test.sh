@@ -26,5 +26,5 @@ run_test SCPathPolicyTests "$core" "$policy" Tests/SCPathPolicyTests.m
 run_test SCReadOnlyWalkerTests -DSC_WALKER_SYNTHETIC_TEST "$core" "$policy" "$walker" Tests/SCReadOnlyWalkerTests.m
 run_test SCScanEngineTests "$core" "$policy" "$walker" "$storage" Tests/SCScanEngineTests.m
 run_test SCInspectionTests "$core" Tests/SCInspectionTests.m
-run_test SCTrashPlanTests -DSC_TRASH_TESTING "$core" "$policy" "$walker" "$engine" "$trash" Tests/SCTrashPlanTests.m
+run_test SCTrashPlanTests -DSC_TRASH_TESTING "$core" "$policy" "$walker" "$engine" "$storage" "$trash" Tests/SCTrashPlanTests.m
 printf 'Passed all synthetic test executables.\n'

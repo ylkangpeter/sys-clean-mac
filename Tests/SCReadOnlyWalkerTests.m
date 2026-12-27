@@ -268,6 +268,36 @@ static void tests(void) {
     checkError(e,SCErrorInvalidState,SCReasonUnknown,0);
     CHECK(sameBinding(box,"Caches",root)); // borrowed handles remain usable
 
+    // A registered directory authorizes only its own direct files. The
+    // same Sub directory must be skipped if its full route is not registered.
+    w=walker(@[@[@"App",@"Cache"]]);
+    REQUIRE(w);
+    __block BOOL skippedSub=NO;
+    e=nil;
+    NSDictionary *directOnly=[w walkWithToken:[SCCancellationToken new]
+        onSkip:^(NSString *label,SCScanIssue *issue) {
+            if ([label isEqualToString:@"App/Cache/Sub"] && issue.reasonCode==SCReasonUnknownRule)
+                skippedSub=YES;
+        } error:&e];
+    CHECK(directOnly.count==1 && !e && skippedSub);
+    CHECK((directOnly[@[@"App",@"Cache",@"ok.bin"]]!=nil));
+    CHECK((directOnly[@[@"App",@"Cache",@"Sub",@"child.bin"]]==nil));
+
+    // A route ancestor may be traversed but is not itself a registered
+    // candidate directory. Only the deepest explicitly registered leaf counts.
+    w=walker(@[@[@"App",@"Cache",@"Sub"]]);
+    REQUIRE(w);
+    __block BOOL skippedAncestorFile=NO;
+    e=nil;
+    NSDictionary *leafOnly=[w walkWithToken:[SCCancellationToken new]
+        onSkip:^(NSString *label,SCScanIssue *issue) {
+            if ([label isEqualToString:@"App/Cache/ok.bin"] && issue.reasonCode==SCReasonUnknownRule)
+                skippedAncestorFile=YES;
+        } error:&e];
+    CHECK(leafOnly.count==1 && !e && skippedAncestorFile);
+    CHECK((leafOnly[@[@"App",@"Cache",@"Sub",@"child.bin"]]!=nil));
+    CHECK((leafOnly[@[@"App",@"Cache",@"ok.bin"]]==nil));
+
     w=walker(@[@[@"App",@"AliasDir"]]);
     REQUIRE(w);
     e=nil;

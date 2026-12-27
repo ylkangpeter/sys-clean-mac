@@ -1,5 +1,6 @@
 #import "SCScanEngine.h"
 #import "SCReadOnlyWalker.h"
+#import "SCStorage.h"
 #import <CommonCrypto/CommonDigest.h>
 #import <AppKit/AppKit.h>
 #include <sys/stat.h>
@@ -36,7 +37,22 @@ NSArray<NSDictionary *> *SCReviewedRules(void) {
 // cannot be set via argv, environment, preferences or external callbacks.
 static NSString *SCTestBase;
 static NSString *SCTestHome;
+static NSArray<NSString *> *SCTestProtections;
 #endif
+// A caller's arrays are not proof of registration. Compare with the locally
+// loaded protection snapshot, rejecting missing/malformed/stale lists.
+// Synthetic tests have a translation-unit-private replacement only.
+static BOOL ProtectionSnapshotMatches(NSArray<NSString *> *supplied) {
+    if (![supplied isKindOfClass:NSArray.class] || supplied.count>256) return NO;
+    for (id entry in supplied) if (!SCValidProtection(entry)) return NO;
+    NSArray<NSString *> *current;
+#ifdef SC_SCAN_TESTING
+    if (SCTestBase) current=SCTestProtections;
+    else
+#endif
+    current=SCLoadProtections();
+    return current!=nil && [current isEqualToArray:supplied];
+}
 static uid_t TrustedAncestorOwner(void) {
 #ifdef SC_SCAN_TESTING
     if(SCTestBase) return getuid();
@@ -172,6 +188,7 @@ static BOOL FileStable(OpenFile f, NSDictionary *row,NSDictionary *rule,NSString
        fstat(f.fd,&s)==0 && EqualSnapshot(s,row[@"identity"]);
 }
 static BOOL OpenObserved(NSDictionary *row,NSArray *protections,BOOL content,OpenFile *out) {
+    if (!ProtectionSnapshotMatches(protections)) return NO;
     NSDictionary *r=RuleForRow(row); NSString *home=SCCurrentHome();
     NSString *name=row[@"name"]; SCFileIdentity *identity=row[@"identity"];
     if(!r || !home || ![name isKindOfClass:NSString.class] || !name.length ||
@@ -187,7 +204,7 @@ static BOOL OpenObserved(NSDictionary *row,NSArray *protections,BOOL content,Ope
        !Bound(f.roots.root,[r[@"dir"] fileSystemRepresentation],f.dir)) goto fail;
     if(fstatat(f.dir,name.fileSystemRepresentation,&s,AT_SYMLINK_NOFOLLOW)!=0 || !EqualSnapshot(s,identity)) goto fail;
     f.fd=openat(f.dir,name.fileSystemRepresentation,(content?O_RDONLY:O_EVTONLY)|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC);
-    if(f.fd<0 || !FileStable(f,row,r,home)) goto fail;
+    if(f.fd<0 || !FileStable(f,row,r,home) || !ProtectionSnapshotMatches(protections)) goto fail;
     *out=f; return YES;
 fail: ReleaseFile(f); return NO;
 }
@@ -217,6 +234,7 @@ static NSArray<NSDictionary *> *Collect(SCCancellationToken *token,NSArray *prot
     NSSet *running=ObservedRunningBundleIDs();
     for(NSString *root in @[@"Caches",@"Logs"]) {
         if(token.isCancelled)break;
+        if(!ProtectionSnapshotMatches(protections)){issue(@"[不完整] 保护名单已变化或无法读取，扫描结果丢弃。");return @[];}
         Roots f;
         if(!OpenRoots(home,root,&f,issue))continue;
         NSMutableArray *allowed=[NSMutableArray array]; NSMutableDictionary *rules=[NSMutableDictionary dictionary];
@@ -371,6 +389,7 @@ static NSArray *Duplicates(NSArray *rows,NSArray *protection,NSUInteger minMB,SC
 }
 NSArray<NSDictionary *> *SCAnalyze(NSString *page,SCCancellationToken *token,NSArray<NSString *> *protections,NSUInteger largeMB,NSUInteger dupMB,SCIssueSink issue){
     NSCParameterAssert(issue);
+    if(!ProtectionSnapshotMatches(protections)){issue(@"[不完整] 保护名单未通过当前注册检查。");return @[];}
     if(largeMB<1||largeMB>102400||dupMB<1||dupMB>102400){issue(@"[不完整] 分析阈值超限。");return @[];}
     NSArray *rows=Collect(token,protections,issue);
     if(token.isCancelled)return @[];
@@ -379,6 +398,8 @@ NSArray<NSDictionary *> *SCAnalyze(NSString *page,SCCancellationToken *token,NSA
     else if([page isEqual:@"大文件"]){
         NSMutableArray *big=[NSMutableArray array];
         for(NSDictionary *r in rows) if([r[@"bytes"] unsignedLongLongValue]>=(uint64_t)largeMB*1024*1024)[big addObject:r];result=big;
-    }else if([page isEqual:@"重复文件"])return Duplicates(rows,protections,dupMB,token,issue);
+    }else if([page isEqual:@"重复文件"])result=Duplicates(rows,protections,dupMB,token,issue);
+    if(!ProtectionSnapshotMatches(protections)){issue(@"[不完整] 保护名单已变化或无法读取，扫描结果丢弃。");return @[];}
+    if([page isEqual:@"重复文件"])return result;
     return [result sortedArrayUsingComparator:^NSComparisonResult(NSDictionary *a,NSDictionary *b){return [b[@"bytes"] compare:a[@"bytes"]];}];
 }
