@@ -2,6 +2,7 @@
 #import "../Sources/UI/SCMainWindowController.m"
 #include <math.h>
 #include <stdio.h>
+#import <CoreGraphics/CoreGraphics.h>
 static NSString *DemoText(NSString *en, NSString *zh) {
     return [SCActiveLanguage() isEqual:SCLanguageChinese] ? zh : en;
 }
@@ -11,8 +12,24 @@ static NSDictionary *DemoRow(NSString *name,NSString *category,uint64_t bytes,NS
       @"status":DemoText(@"Read-only (sample)",@"只读（示例）"),@"path":path,@"detail":detail,
       @"id":[NSString stringWithFormat:@"%lu",(unsigned long)ident],@"preview":@NO};
 }
-static BOOL SidebarPixels(NSBitmapImageRep *bitmap,NSView *root,SCMainWindowController *c,BOOL flipped) {
+static BOOL WriteBitmap(NSBitmapImageRep *bitmap,NSString *folder,NSString *name) {
+    if(!bitmap)return NO;
+    NSData *data=[bitmap representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+    return data.length>0&&[data writeToFile:[folder stringByAppendingPathComponent:name] atomically:YES];
+}
+static NSBitmapImageRep *CacheView(NSView *view) {
+    [view layoutSubtreeIfNeeded];[view displayIfNeeded];
+    NSBitmapImageRep *bitmap=[view bitmapImageRepForCachingDisplayInRect:view.bounds];
+    if(bitmap)[view cacheDisplayInRect:view.bounds toBitmapImageRep:bitmap];
+    return bitmap;
+}
+static BOOL SidebarPixels(NSBitmapImageRep *bitmap,NSView *root,SCMainWindowController *c,BOOL flipped,BOOL verbose) {
+    if(!bitmap||root.bounds.size.width<=0||root.bounds.size.height<=0)return NO;
     CGFloat sx=bitmap.pixelsWide/root.bounds.size.width,sy=bitmap.pixelsHigh/root.bounds.size.height;
+    BOOL all=YES;
+    if(verbose)fprintf(stderr,"Sidebar probe bitmap=%ldx%ld samples=%ld bps=%ld root=%s flipped=%d\n",
+        (long)bitmap.pixelsWide,(long)bitmap.pixelsHigh,(long)bitmap.samplesPerPixel,(long)bitmap.bitsPerSample,
+        NSStringFromRect(root.bounds).UTF8String,flipped);
     for(SCNavigationButton *button in c.navigationButtons){
         if(button.pageSelected)continue;
         NSRect r=[button convertRect:button.bounds toView:root];
@@ -20,18 +37,51 @@ static BOOL SidebarPixels(NSBitmapImageRep *bitmap,NSView *root,SCMainWindowCont
         CGFloat low=flipped?root.bounds.size.height-NSMaxY(r):NSMinY(r);
         CGFloat high=flipped?root.bounds.size.height-NSMinY(r):NSMaxY(r);
         NSInteger y0=(NSInteger)ceil((low+4)*sy),y1=(NSInteger)floor((high-4)*sy);
-        NSUInteger dark=0,light=0;
+        NSUInteger dark=0,light=0,opaque=0,invalid=0;
+        CGFloat lowMean=1,highMean=0;
         for(NSInteger y=y0;y<y1;y++)for(NSInteger x=x0;x<x1;x++){
-            if(x<0||y<0||x>=bitmap.pixelsWide||y>=bitmap.pixelsHigh)continue;
+            if(x<0||y<0||x>=bitmap.pixelsWide||y>=bitmap.pixelsHigh){invalid++;continue;}
             NSColor *color=[[bitmap colorAtX:x y:y] colorUsingColorSpace:NSColorSpace.genericRGBColorSpace];
-            if(!color||color.alphaComponent<0.8)continue;
+            if(!color||color.alphaComponent<0.8){invalid++;continue;}
+            opaque++;
             CGFloat mean=(color.redComponent+color.greenComponent+color.blueComponent)/3;
+            lowMean=MIN(lowMean,mean);highMean=MAX(highMean,mean);
             if(mean<0.45)dark++;
             if(mean>0.75)light++;
         }
-        if(dark<12||light<60)return NO;
+        if(verbose)fprintf(stderr,"nav %ld '%s' rect=%s pixel [%ld,%ld)x[%ld,%ld) dark=%lu light=%lu opaque=%lu invalid=%lu mean %.3f..%.3f (visible=%s enabled=%d)\n",
+            (long)button.tag,button.title.UTF8String,NSStringFromRect(r).UTF8String,(long)x0,(long)x1,(long)y0,(long)y1,
+            (unsigned long)dark,(unsigned long)light,(unsigned long)opaque,(unsigned long)invalid,
+            lowMean,highMean,NSStringFromRect(button.visibleRect).UTF8String,button.enabled);
+        if(dark<12||light<60)all=NO;
     }
-    return YES;
+    return all;
+}
+static BOOL HasSidebarText(NSBitmapImageRep *bitmap,NSView *root,SCMainWindowController *c){
+    return SidebarPixels(bitmap,root,c,NO,NO)||SidebarPixels(bitmap,root,c,YES,NO);
+}
+static NSBitmapImageRep *CaptureOwnWindow(NSWindow *window,NSString *name) {
+    // Capture only this app's own window, never the full display or another
+    // application. On a headless runner the window server may deny capture.
+    if(window.windowNumber<=0)return nil;
+    [window displayIfNeeded];[[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.2]];
+    CGImageRef image=CGWindowListCreateImage(CGRectNull,kCGWindowListOptionIncludingWindow,
+        (CGWindowID)window.windowNumber,kCGWindowImageBoundsIgnoreFraming);
+    if(!image)return nil;
+    NSBitmapImageRep *raw=[[NSBitmapImageRep alloc]initWithCGImage:image];
+    WriteBitmap(raw,@"build/ui-diagnostics",[name stringByAppendingString:@"-native-window.png"]);
+    NSRect frame=window.frame,content=[window contentRectForFrameRect:frame];
+    CGFloat sx=CGImageGetWidth(image)/frame.size.width,sy=CGImageGetHeight(image)/frame.size.height;
+    CGRect crop=CGRectMake(round((NSMinX(content)-NSMinX(frame))*sx),
+        round((NSMaxY(frame)-NSMaxY(content))*sy),round(content.size.width*sx),round(content.size.height*sy));
+    NSBitmapImageRep *cropped=nil;
+    if(sx>0.5&&sy>0.5&&CGRectContainsRect(CGRectMake(0,0,CGImageGetWidth(image),CGImageGetHeight(image)),crop)){
+        CGImageRef part=CGImageCreateWithImageInRect(image,crop);
+        if(part){cropped=[[NSBitmapImageRep alloc]initWithCGImage:part];CGImageRelease(part);}
+    }
+    CGImageRelease(image);
+    WriteBitmap(cropped,@"build/ui-diagnostics",[name stringByAppendingString:@"-native-content.png"]);
+    return cropped;
 }
 static BOOL Capture(SCMainWindowController *c,NSUInteger index,NSArray *rows,NSString *name) {
     if(![c selectPageAtIndex:index])return NO;
@@ -40,6 +90,7 @@ static BOOL Capture(SCMainWindowController *c,NSUInteger index,NSArray *rows,NSS
     [c filter:nil];
     if(rows.count) [c.table selectRowIndexes:[NSIndexSet indexSetWithIndex:0] byExtendingSelection:NO];
     NSView *view=c.window.contentView;
+    [c.sidebar setNeedsDisplay:YES];for(NSView *button in c.navigationButtons)[button setNeedsDisplay:YES];
     [view setNeedsLayout:YES]; [view layoutSubtreeIfNeeded]; [c.window displayIfNeeded];
     [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.3]];
     NSRect rect=view.bounds;
@@ -59,17 +110,28 @@ static BOOL Capture(SCMainWindowController *c,NSUInteger index,NSArray *rows,NSS
             ![c.languagePopup.selectedItem.representedObject isEqual:SCLanguagePreference()]||
             ![c.languageLabel.stringValue isEqual:SCL(@"settings.language_label")])return NO;
     }
-    NSBitmapImageRep *bitmap=[view bitmapImageRepForCachingDisplayInRect:rect];
-    if(!bitmap)return NO;
-    [view cacheDisplayInRect:rect toBitmapImageRep:bitmap];
-    // Bitmap coordinate orientation differs across native implementations.
-    // One consistent orientation must show dark label pixels against the light
-    // surface in all nine unselected rows.
-    if(!SidebarPixels(bitmap,view,c,NO)&&!SidebarPixels(bitmap,view,c,YES)){
-        fprintf(stderr,"Sidebar text pixels missing in %s\n",name.UTF8String);return NO;
+    (void)rect;
+    NSBitmapImageRep *bitmap=CacheView(view);
+    // Always save the actual capture before any pixel gate, even on failure.
+    if(!WriteBitmap(bitmap,@"build/ui-screenshots",name))return NO;
+    if(HasSidebarText(bitmap,view,c))return YES;
+    fprintf(stderr,"Root cache sidebar probe failed: %s\n",name.UTF8String);
+    (void)SidebarPixels(bitmap,view,c,NO,YES);(void)SidebarPixels(bitmap,view,c,YES,YES);
+    WriteBitmap(bitmap,@"build/ui-diagnostics",[name stringByAppendingString:@"-root-cache.png"]);
+    NSBitmapImageRep *side=CacheView(c.sidebar);
+    WriteBitmap(side,@"build/ui-diagnostics",[name stringByAppendingString:@"-sidebar-cache.png"]);
+    fprintf(stderr,"Separate actual sidebar cache probe:\n");
+    if(side){(void)SidebarPixels(side,c.sidebar,c,NO,YES);(void)SidebarPixels(side,c.sidebar,c,YES,YES);}
+    NSBitmapImageRep *native=CaptureOwnWindow(c.window,name);
+    if(native&&HasSidebarText(native,view,c)){
+        // The actual native window render passed. A broken offscreen cache
+        // must not replace the working image, or masquerade as a UI defect.
+        fprintf(stderr,"Own-window render passed sidebar probe: %s\n",name.UTF8String);
+        return WriteBitmap(native,@"build/ui-screenshots",name);
     }
-    NSData *data=[bitmap representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
-    return data.length>1000 && [data writeToFile:[@"build/ui-screenshots" stringByAppendingPathComponent:name] atomically:YES];
+    if(native){fprintf(stderr,"Own-window capture sidebar probe:\n");(void)SidebarPixels(native,view,c,NO,YES);(void)SidebarPixels(native,view,c,YES,YES);}
+    fprintf(stderr,"Sidebar text pixels missing in %s; inspect native diagnostic PNGs.\n",name.UTF8String);
+    return NO;
 }
 int main(void){
  @autoreleasepool {
@@ -77,9 +139,26 @@ int main(void){
     [app setActivationPolicy:NSApplicationActivationPolicyRegular];[app finishLaunching];
     SCMainWindowController *c=[SCMainWindowController new];
     c.window.appearance=[NSAppearance appearanceNamed:NSAppearanceNameAqua];
-    [c.window setContentSize:NSMakeSize(1440,800)];[c.window center];[c showWindow:nil];
+    NSScreen *screen=NSScreen.mainScreen;
+    NSRect visible=screen?screen.visibleFrame:NSMakeRect(0,0,1440,800);
+    CGFloat chrome=MAX(0,c.window.frame.size.height-c.window.contentView.bounds.size.height);
+    NSSize fitted=NSMakeSize(MAX(900,MIN(1440,visible.size.width-16)),
+        MAX(560,MIN(800,visible.size.height-chrome-16)));
+    [c.window setContentSize:fitted];
+    NSRect frame=c.window.frame;
+    // Keep the navigation side on-screen even if a headless runner provides
+    // a smaller-than-minimum desktop; avoid center() placing the whole sidebar
+    // outside the visible desktop, which breaks real window capture.
+    frame.origin=NSMakePoint(NSMinX(visible)+MAX(0,(visible.size.width-frame.size.width)/2),
+        NSMinY(visible)+MAX(0,(visible.size.height-frame.size.height)/2));
+    [c.window setFrame:frame display:YES];
+    fprintf(stderr,"Screenshot display visibleFrame=%s, fittedWindow=%s, fullyVisible=%d\n",
+        NSStringFromRect(visible).UTF8String,NSStringFromRect(c.window.frame).UTF8String,
+        NSContainsRect(visible,c.window.frame));
+    [c showWindow:nil];
     [c.window makeKeyAndOrderFront:nil];[app activateIgnoringOtherApps:YES];
     [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.4]];
+    BOOL all=YES;
     for(NSString *lang in @[SCLanguageEnglish,SCLanguageChinese]) {
       if(![c changeLanguagePreference:lang]) return 1;
       c.broadRoot=[NSURL fileURLWithPath:@"/" isDirectory:YES]; // sample state, never scan
@@ -99,11 +178,11 @@ int main(void){
       NSArray *settings=@[
         DemoRow(@"bundle:com.example.demo",SCCategoryProtection,0,@"",DemoText(@"Synthetic protection entry; not saved.",@"合成保护项示例，不保存。"),1),
         DemoRow(@"~/Documents/Example",SCCategoryProtection,0,@"~/Documents/Example",DemoText(@"Synthetic path protection.",@"合成路径保护示例。"),2)];
-      if(!Capture(c,1,clean,[NSString stringWithFormat:@"%@-01-cleanup.png",lang])||
-         !Capture(c,2,space,[NSString stringWithFormat:@"%@-02-space.png",lang])||
-         !Capture(c,7,management,[NSString stringWithFormat:@"%@-03-management.png",lang])||
-         !Capture(c,9,settings,[NSString stringWithFormat:@"%@-04-settings.png",lang])) return 1;
+      if(!Capture(c,1,clean,[NSString stringWithFormat:@"%@-01-cleanup.png",lang]))all=NO;
+      if(!Capture(c,2,space,[NSString stringWithFormat:@"%@-02-space.png",lang]))all=NO;
+      if(!Capture(c,7,management,[NSString stringWithFormat:@"%@-03-management.png",lang]))all=NO;
+      if(!Capture(c,9,settings,[NSString stringWithFormat:@"%@-04-settings.png",lang]))all=NO;
     }
-    [c.window orderOut:nil];return 0;
+    [c.window orderOut:nil];return all?0:1;
  }
 }

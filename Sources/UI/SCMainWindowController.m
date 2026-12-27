@@ -64,11 +64,33 @@ static NSButton *Button(NSString *title,id target,SEL action){
         NSParagraphStyleAttributeName:style}];
 }
 - (void)drawRect:(NSRect)rect {
+    (void)rect;
+    // The NSButton still supplies native accessibility, actions, focus and
+    // keyboard/mouse handling. Draw the stable navigation label explicitly;
+    // AppKit's borderless button cell can omit its attributed title in cached
+    // display or on an inactive embedded window.
     if(self.pageSelected){
         [NSColor.selectedContentBackgroundColor setFill];
         [[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(self.bounds,0,2) xRadius:6 yRadius:6] fill];
+    }else if(self.highlighted){
+        [NSColor.selectedControlColor setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(self.bounds,0,2) xRadius:6 yRadius:6] fill];
     }
-    [super drawRect:rect];
+    if(self.window.firstResponder==self){
+        [NSColor.keyboardFocusIndicatorColor setStroke];
+        NSBezierPath *focus=[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(self.bounds,1,3) xRadius:5 yRadius:5];
+        focus.lineWidth=1;[focus stroke];
+    }
+    NSFont *font=[NSFont systemFontOfSize:14];
+    NSColor *text=self.pageSelected?NSColor.alternateSelectedControlTextColor:
+        (self.enabled?NSColor.labelColor:NSColor.disabledControlTextColor);
+    NSMutableParagraphStyle *style=[NSMutableParagraphStyle new];style.alignment=NSTextAlignmentLeft;
+    style.lineBreakMode=NSLineBreakByTruncatingTail;
+    NSDictionary *attributes=@{NSForegroundColorAttributeName:text,NSFontAttributeName:font,NSParagraphStyleAttributeName:style};
+    NSString *label=self.title?:@"";
+    NSSize size=[label sizeWithAttributes:attributes];
+    NSRect labelRect=NSMakeRect(10,floor((self.bounds.size.height-size.height)/2),MAX(0,self.bounds.size.width-20),size.height);
+    [label drawWithRect:labelRect options:NSStringDrawingTruncatesLastVisibleLine attributes:attributes];
 }
 @end
 
