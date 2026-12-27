@@ -1,6 +1,6 @@
 # SysClean Mac（早期只读原型）
 
-这是 project-root 的 Mac 方向基础项目，不是 Windows 版的功能等价移植。当前只有源码和构建脚本；没有生成或发布可执行文件。
+这是 [sys-clean](https://github.com/ylkangpeter/sys-clean-mac) 的 Mac 方向基础项目，不是 Windows 版的功能等价移植。当前只有源码和构建脚本；没有生成或发布可执行文件。
 
 ## 设计目标与兼容性
 原生 Objective-C + 系统自带 Cocoa/AppKit/Foundation，不依赖 .NET、Electron 或第三方库；运行不联网。体积尚未测量。
