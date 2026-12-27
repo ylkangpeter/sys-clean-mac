@@ -225,7 +225,8 @@ static BOOL CLIPinned(int *fds,struct stat *saved,NSUInteger count,NSArray<NSStr
     }
     return count>0;
 }
-static NSData *CLIReadSnapshot(NSString *path,SCCancellationToken *token){
+static NSData *CLIReadSnapshot(NSString *path,SCCancellationToken *token,NSString **reason){
+    *reason=@"path_binding";
     NSArray *parts=CLIPathParts(path);if(!parts.count||token.cancelled)return nil;
     int fds[65];struct stat dirs[65];NSUInteger count=0;
     const int dirFlags=O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC;
@@ -245,6 +246,7 @@ static NSData *CLIReadSnapshot(NSString *path,SCCancellationToken *token){
         if(fstat(fds[count-1],&dirs[count-1])!=0||!CLISameNode(before,dirs[count-1])||!CLILocal(fds[count-1]))goto done;
     }
     if(token.cancelled||!CLIPinned(fds,dirs,count,parts))goto done;
+    *reason=@"file_metadata";
     const char *name=[parts.lastObject fileSystemRepresentation];struct stat prior,opened,after,named;
     if(!name||fstatat(fds[count-1],name,&prior,AT_SYMLINK_NOFOLLOW)!=0||!S_ISREG(prior.st_mode)||
         prior.st_uid!=getuid()||prior.st_nlink!=1||prior.st_size<=0||(uint64_t)prior.st_size>CLISnapshotLimit||
@@ -254,15 +256,25 @@ static NSData *CLIReadSnapshot(NSString *path,SCCancellationToken *token){
     // Inspect only a documented metadata resource after nofollow binding;
     // do not open content for files advertised as iCloud placeholders.
     {
-        NSNumber *cloud=nil;NSURL *url=[NSURL fileURLWithPath:path];
-        if(![url getResourceValue:&cloud forKey:NSURLIsUbiquitousItemKey error:NULL]||
-            ![cloud isKindOfClass:NSNumber.class]||cloud.boolValue)goto done;
+        *reason=@"cloud_metadata";
+        NSNumber *cloud=nil;NSURL *url=[NSURL fileURLWithPath:path];NSError *resourceError=nil;
+        BOOL available=[url getResourceValue:&cloud forKey:NSURLIsUbiquitousItemKey error:&resourceError];
+        // The documented NSURL resource may have no value for a non-iCloud
+        // file. Accept that case only without a reported error, when the
+        // second native query also says not ubiquitous; flag-bearing objects
+        // were already rejected above. Identity is rechecked below.
+        if(!available||resourceError||
+           (cloud&&(![cloud isKindOfClass:NSNumber.class]||cloud.boolValue))||
+           [NSFileManager.defaultManager isUbiquitousItemAtURL:url])goto done;
     }
+    *reason=@"binding_after_resource";
     if(token.cancelled||!CLIPinned(fds,dirs,count,parts)||fstat(metadata,&after)!=0||
         fstatat(fds[count-1],name,&named,AT_SYMLINK_NOFOLLOW)!=0||!CLISameFile(opened,after)||!CLISameFile(opened,named))goto done;
+    *reason=@"content_open";
     file=openat(fds[count-1],name,O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC);
     if(file<0||fstat(file,&after)!=0||!CLISameFile(opened,after)||!CLILocal(file))goto done;
     {
+        *reason=@"content_read";
         NSMutableData *data=[NSMutableData dataWithLength:(NSUInteger)opened.st_size];NSUInteger offset=0;
         while(offset<data.length&&!token.cancelled){
             ssize_t n=pread(file,(unsigned char *)data.mutableBytes+offset,MIN((NSUInteger)65536,data.length-offset),(off_t)offset);
@@ -275,6 +287,7 @@ done:
     if(file>=0)close(file);
     if(metadata>=0)close(metadata);
     while(count)close(fds[--count]);
+    if(result)*reason=@"snapshot_format";
     return result;
 }
 static BOOL CLIJSONDepthOkay(NSData *data){
@@ -484,15 +497,19 @@ int SCCommandLineRun(int argc,const char *argv[]){
     @try {
         if([command isEqual:@"diff"]){
             NSArray *paths=opt[@"positions"];
-            NSDictionary *left=CLIDecodeSnapshot(CLIReadSnapshot(paths[0],token));
-            NSDictionary *right=CLIDecodeSnapshot(CLIReadSnapshot(paths[1],token));
+            NSString *leftReason=nil,*rightReason=nil;
+            NSDictionary *left=CLIDecodeSnapshot(CLIReadSnapshot(paths[0],token,&leftReason));
+            NSDictionary *right=CLIDecodeSnapshot(CLIReadSnapshot(paths[1],token,&rightReason));
             if(!left||!right){
-                if(!token.cancelled)failure=CLIError(command,@"snapshot_unreadable",SCL(@"cli.snapshot_unreadable"),CLIExitIncomplete);
+                if(!token.cancelled){
+                    NSMutableDictionary *err=[CLIError(command,@"snapshot_unreadable",SCL(@"cli.snapshot_unreadable"),CLIExitIncomplete) mutableCopy];
+                    err[@"result"]=@{@"snapshotInputState":!left?(leftReason?:@"unknown"):(rightReason?:@"unknown")};failure=[err copy];
+                }
                 partial=YES;result=@{};
             }else{
                 NSDictionary *compared=SCCompareVolumeSnapshots(left,right);
                 partial=![compared[@"comparable"] boolValue]||[compared[@"partial"] boolValue];
-                NSMutableDictionary *clean=[@{@"comparable":@(!partial),@"scope":compared[@"scope"]?:@"",
+                NSMutableDictionary *clean=[@{@"comparable":(partial?@NO:@YES),@"scope":compared[@"scope"]?:@"",
                     @"rows":CLIProjectRows(compared[@"rows"],&omitted),@"reason":compared[@"reason"]?:@"",
                     @"cliOmittedRows":@(omitted),@"metadataOnly":@YES} mutableCopy];
                 if([compared[@"deltaBytes"] isKindOfClass:NSNumber.class])clean[@"deltaBytes"]=compared[@"deltaBytes"];

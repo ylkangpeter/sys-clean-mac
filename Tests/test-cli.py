@@ -128,6 +128,9 @@ def main():
     fifo = root / "snapshot-fifo.json"
     os.mkfifo(fifo, mode=0o600)
     require(run("--diff", str(fifo), str(second), code=1)["error"]["code"] == "snapshot_unreadable", "snapshot FIFO")
+    hardlink = root / "snapshot-hardlink.json"
+    os.link(first, hardlink)
+    require(run("--diff", str(hardlink), str(second), code=1)["error"]["code"] == "snapshot_unreadable", "snapshot hardlink")
     require(a.read_bytes() == b"abcdef" and b.read_bytes() == b"abcdef" and c.read_bytes() == b"12345678", "fixture mutation")
     print("Native CLI integration passed (isolated synthetic fixture).")
 
