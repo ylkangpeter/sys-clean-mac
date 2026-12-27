@@ -336,7 +336,8 @@ static BOOL CLIInternalSelfTest(void){
 static NSDictionary *CLIInspectResult(NSString *command,NSString *category,NSDictionary *opt,
     SCCancellationToken *token,SCIssueSink issue,BOOL *partial,NSUInteger *omitted){
     NSArray *rows=nil;NSString *scope=nil;
-    NSArray *protections=SCLoadProtections();
+    BOOL development=[category isEqual:@"development"];
+    NSArray *protections=development?@[]:SCLoadProtections();
     if(!protections){issue(SCIncompleteIssue(SCL(@"cli.protections_unavailable")));*partial=YES;return @{@"rows":@[],@"scope":@""};}
     if([category isEqual:@"cleanup"]){
         scope=@"registered-user-cache-log-rules";

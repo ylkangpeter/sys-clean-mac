@@ -64,7 +64,9 @@ def main():
     # Only this test's fresh private directory is modified. No cleanup is
     # attempted on arbitrary paths or Trash. The isolated runner owns fixture
     # lifecycle; on a real Mac the small fixture can be removed manually.
-    root = Path(os.path.realpath(tempfile.mkdtemp(prefix="sysclean-cli-fixture-")))
+    # Use the actual local macOS temp directory, not a caller's arbitrary
+    # TMPDIR which might refer to a personal cloud-synced library.
+    root = Path(tempfile.mkdtemp(prefix="sysclean-cli-fixture-", dir="/private/tmp"))
     scope = root / "scope"
     scope.mkdir(mode=0o700)
     (scope / "one").mkdir(mode=0o700)
