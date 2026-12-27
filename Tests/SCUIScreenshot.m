@@ -83,6 +83,15 @@ static NSBitmapImageRep *CaptureOwnWindow(NSWindow *window,NSString *name) {
     WriteBitmap(cropped,@"build/ui-diagnostics",[name stringByAppendingString:@"-native-content.png"]);
     return cropped;
 }
+static void LogPane(NSView *pane,const char *label){
+    CALayer *layer=pane.layer,*presentation=layer.presentationLayer;
+    fprintf(stderr,"Pane %s class=%s frame=%s bounds=%s visible=%s mask=%lu backing=%d opaque=%d layer=%s layer.frame=%s layer.bounds=%s presentation.frame=%s clips=%d\n",
+        label,NSStringFromClass(pane.class).UTF8String,NSStringFromRect(pane.frame).UTF8String,
+        NSStringFromRect(pane.bounds).UTF8String,NSStringFromRect(pane.visibleRect).UTF8String,
+        (unsigned long)pane.autoresizingMask,pane.wantsLayer,pane.opaque,
+        NSStringFromClass(layer.class).UTF8String,NSStringFromRect(layer.frame).UTF8String,
+        NSStringFromRect(layer.bounds).UTF8String,NSStringFromRect(presentation.frame).UTF8String,layer.masksToBounds);
+}
 static BOOL Capture(SCMainWindowController *c,NSUInteger index,NSArray *rows,NSString *name) {
     if(![c selectPageAtIndex:index])return NO;
     c.rows=rows; c.diagnostics=@[]; c.summary.stringValue=DemoText(@"Synthetic sample data · UI preview",@"合成示例数据 · 界面预览");
@@ -94,6 +103,16 @@ static BOOL Capture(SCMainWindowController *c,NSUInteger index,NSArray *rows,NSS
     [view setNeedsLayout:YES]; [view layoutSubtreeIfNeeded]; [c.window displayIfNeeded];
     [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.3]];
     NSRect rect=view.bounds;
+    LogPane(view,"root");LogPane(c.sidebar,"navigation");LogPane(c.rightPane,"content");
+    for(NSView *child in view.subviews)LogPane(child,"root child (back to front)");
+    if(c.sidebar.superview!=view||c.rightPane.superview!=view||
+       view.subviews.lastObject!=c.sidebar||NSIntersectsRect(c.sidebar.frame,c.rightPane.frame)||
+       !NSContainsRect(rect,c.sidebar.frame)||!NSContainsRect(rect,c.rightPane.frame)||
+       fabs(NSMaxX(c.sidebar.frame)-NSMinX(c.rightPane.frame))>0.5||
+       fabs(NSMaxX(c.rightPane.frame)-NSMaxX(rect))>0.5||
+       !c.rightPane.layer.masksToBounds){
+        fprintf(stderr,"Pane geometry, clipping or stacking invalid: %s\n",name.UTF8String);return NO;
+    }
     if(c.sidebar.frame.size.width>230||c.sidebar.frame.size.width<170||c.navigationButtons.count!=Pages().count)return NO;
     for(NSUInteger i=0;i<c.navigationButtons.count;i++){
         SCNavigationButton *button=c.navigationButtons[i];
@@ -114,7 +133,12 @@ static BOOL Capture(SCMainWindowController *c,NSUInteger index,NSArray *rows,NSS
     NSBitmapImageRep *bitmap=CacheView(view);
     // Always save the actual capture before any pixel gate, even on failure.
     if(!WriteBitmap(bitmap,@"build/ui-screenshots",name))return NO;
-    if(HasSidebarText(bitmap,view,c))return YES;
+    BOOL rootOK=HasSidebarText(bitmap,view,c);
+    NSBitmapImageRep *native=CaptureOwnWindow(c.window,name);
+    BOOL nativeOK=native&&HasSidebarText(native,view,c);
+    fprintf(stderr,"Actual root probe=%d, own-window probe=%d\n",rootOK,nativeOK);
+    if(nativeOK)return WriteBitmap(native,@"build/ui-screenshots",name);
+    if(rootOK&&!native)return YES;
     fprintf(stderr,"Root cache sidebar probe failed: %s\n",name.UTF8String);
     (void)SidebarPixels(bitmap,view,c,NO,YES);(void)SidebarPixels(bitmap,view,c,YES,YES);
     WriteBitmap(bitmap,@"build/ui-diagnostics",[name stringByAppendingString:@"-root-cache.png"]);
@@ -122,13 +146,6 @@ static BOOL Capture(SCMainWindowController *c,NSUInteger index,NSArray *rows,NSS
     WriteBitmap(side,@"build/ui-diagnostics",[name stringByAppendingString:@"-sidebar-cache.png"]);
     fprintf(stderr,"Separate actual sidebar cache probe:\n");
     if(side){(void)SidebarPixels(side,c.sidebar,c,NO,YES);(void)SidebarPixels(side,c.sidebar,c,YES,YES);}
-    NSBitmapImageRep *native=CaptureOwnWindow(c.window,name);
-    if(native&&HasSidebarText(native,view,c)){
-        // The actual native window render passed. A broken offscreen cache
-        // must not replace the working image, or masquerade as a UI defect.
-        fprintf(stderr,"Own-window render passed sidebar probe: %s\n",name.UTF8String);
-        return WriteBitmap(native,@"build/ui-screenshots",name);
-    }
     if(native){fprintf(stderr,"Own-window capture sidebar probe:\n");(void)SidebarPixels(native,view,c,NO,YES);(void)SidebarPixels(native,view,c,YES,YES);}
     fprintf(stderr,"Sidebar text pixels missing in %s; inspect native diagnostic PNGs.\n",name.UTF8String);
     return NO;

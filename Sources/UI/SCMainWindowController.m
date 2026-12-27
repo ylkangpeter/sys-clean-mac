@@ -7,6 +7,7 @@
 #import "SCStorage.h"
 #import "SCTrashPlan.h"
 #import <sys/mount.h>
+#import <QuartzCore/QuartzCore.h>
 #import <stdint.h>
 #include <limits.h>
 
@@ -24,16 +25,6 @@ static NSButton *Button(NSString *title,id target,SEL action){
     NSButton *b=[NSButton buttonWithTitle:title target:target action:action];
     b.bezelStyle=NSBezelStyleRounded; return b;
 }
-// Explicit opaque native background fixes clipped/transparent panels and
-// adopts the current appearance; no layer colors are frozen across themes.
-@interface SCBackgroundView : NSView
-@end
-@implementation SCBackgroundView
-- (BOOL)isOpaque { return YES; }
-- (void)drawRect:(NSRect)rect {
-    [NSColor.windowBackgroundColor setFill];NSRectFill(rect);
-}
-@end
 // Use explicit native navigation buttons rather than a zero-sized table
 // document view. This keeps the sidebar visible even before any scan rows exist.
 @interface SCNavigationBackground : NSView
@@ -89,8 +80,10 @@ static NSButton *Button(NSString *title,id target,SEL action){
     NSDictionary *attributes=@{NSForegroundColorAttributeName:text,NSFontAttributeName:font,NSParagraphStyleAttributeName:style};
     NSString *label=self.title?:@"";
     NSSize size=[label sizeWithAttributes:attributes];
-    NSRect labelRect=NSMakeRect(10,floor((self.bounds.size.height-size.height)/2),MAX(0,self.bounds.size.width-20),size.height);
-    [label drawWithRect:labelRect options:NSStringDrawingTruncatesLastVisibleLine attributes:attributes];
+    CGFloat lineHeight=ceil(MAX(size.height,font.ascender-font.descender))+2;
+    NSRect labelRect=NSMakeRect(10,floor((self.bounds.size.height-lineHeight)/2),
+        MAX(0,self.bounds.size.width-20),lineHeight);
+    [label drawInRect:labelRect withAttributes:attributes];
 }
 @end
 
@@ -109,6 +102,7 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
 }
 @interface SCMainWindowController ()
 @property(nonatomic,strong) NSView *sidebar;
+@property(nonatomic,strong) NSView *rightPane;
 @property(nonatomic,copy) NSArray<SCNavigationButton *> *navigationButtons;
 @property(nonatomic,strong) NSTableView *table;
 @property(nonatomic,strong) NSTextField *heading;
@@ -152,7 +146,8 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
     if((self=[super initWithWindow:w])){
         w.title=@"SysClean Mac";w.minSize=NSMakeSize(900,560);w.delegate=self;
         w.opaque=YES;w.backgroundColor=NSColor.windowBackgroundColor;
-        w.contentView=[[SCBackgroundView alloc] initWithFrame:w.contentView.bounds];
+        w.contentView=[[NSView alloc] initWithFrame:w.contentView.bounds];
+        w.contentView.wantsLayer=YES;w.contentView.layer.masksToBounds=YES;
         self.page=SCPageOverview;self.selection=[NSMutableSet set];self.rows=@[];self.visible=@[];self.diagnostics=@[];
         NSInteger l=[[NSUserDefaults standardUserDefaults] integerForKey:@"SCLargeMB"];
         NSInteger d=[[NSUserDefaults standardUserDefaults] integerForKey:@"SCDuplicateMB"];
@@ -163,26 +158,25 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
 }
 - (void)setupViews{
     NSView *root=self.window.contentView;
-    // Fixed-width navigation uses real native NSButtons with explicit row
-    // frames/constraints, independent of the size or contents of the data table.
-    self.sidebar=[SCNavigationBackground new];self.sidebar.translatesAutoresizingMaskIntoConstraints=NO;
-    [root addSubview:self.sidebar];
-    NSView *right=[SCBackgroundView new];right.translatesAutoresizingMaskIntoConstraints=NO;[root addSubview:right];
-    [NSLayoutConstraint activateConstraints:@[
-        [self.sidebar.leadingAnchor constraintEqualToAnchor:root.leadingAnchor],
-        [self.sidebar.topAnchor constraintEqualToAnchor:root.topAnchor],
-        [self.sidebar.bottomAnchor constraintEqualToAnchor:root.bottomAnchor],
-        [self.sidebar.widthAnchor constraintEqualToConstant:208],
-        [right.leadingAnchor constraintEqualToAnchor:self.sidebar.trailingAnchor],
-        [right.trailingAnchor constraintEqualToAnchor:root.trailingAnchor],
-        [right.topAnchor constraintEqualToAnchor:root.topAnchor],
-        [right.bottomAnchor constraintEqualToAnchor:root.bottomAnchor]
-    ]];
+    // Keep the two panes in distinct nonoverlapping, sibling frame regions.
+    // The right pane contains flexible Auto Layout children, but must not
+    // expand or paint outside its 208pt offset and obscure navigation.
+    NSRect bounds=root.bounds;
+    const CGFloat navWidth=208;
+    NSView *right=[[NSView alloc] initWithFrame:NSMakeRect(navWidth,0,MAX(0,bounds.size.width-navWidth),bounds.size.height)];
+    right.autoresizingMask=NSViewWidthSizable|NSViewHeightSizable;
+    right.wantsLayer=YES;right.layer.masksToBounds=YES;
+    [root addSubview:right];self.rightPane=right;
+    self.sidebar=[[SCNavigationBackground alloc]initWithFrame:NSMakeRect(0,0,navWidth,bounds.size.height)];
+    self.sidebar.autoresizingMask=NSViewHeightSizable;
+    self.sidebar.wantsLayer=YES;self.sidebar.layer.masksToBounds=YES;
+    [root addSubview:self.sidebar positioned:NSWindowAbove relativeTo:right];
     NSMutableArray<SCNavigationButton *> *navButtons=[NSMutableArray array];
     NSArray<NSString *> *pages=Pages();
     for(NSUInteger i=0;i<pages.count;i++){
-        SCNavigationButton *button=[[SCNavigationButton alloc]initWithFrame:NSMakeRect(10,0,188,32)];
-        button.translatesAutoresizingMaskIntoConstraints=NO;button.bordered=NO;
+        SCNavigationButton *button=[[SCNavigationButton alloc]initWithFrame:
+            NSMakeRect(10,MAX(0,self.sidebar.bounds.size.height-14-34*i-32),navWidth-20,32)];
+        button.autoresizingMask=NSViewMinYMargin;button.bordered=NO;
         button.alignment=NSTextAlignmentLeft;button.font=[NSFont systemFontOfSize:14];
         [button setButtonType:NSButtonTypeMomentaryChange];
         button.title=SCPageLabel(pages[i]);button.tag=(NSInteger)i;
@@ -190,12 +184,6 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
         button.accessibilityLabel=button.title;
         button.pageSelected=[self.page isEqual:pages[i]];
         [self.sidebar addSubview:button];[navButtons addObject:button];
-        [NSLayoutConstraint activateConstraints:@[
-            [button.leadingAnchor constraintEqualToAnchor:self.sidebar.leadingAnchor constant:10],
-            [button.trailingAnchor constraintEqualToAnchor:self.sidebar.trailingAnchor constant:-10],
-            [button.topAnchor constraintEqualToAnchor:self.sidebar.topAnchor constant:14+34*i],
-            [button.heightAnchor constraintEqualToConstant:32]
-        ]];
     }
     self.navigationButtons=[navButtons copy];
     self.heading=Label(SCPageLabel(SCPageOverview),23,YES);self.summary=Label(@"",13,NO);self.summary.textColor=NSColor.secondaryLabelColor;
