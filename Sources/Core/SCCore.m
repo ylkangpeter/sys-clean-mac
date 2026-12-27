@@ -1,4 +1,5 @@
 #import "SCCore.h"
+#include <objc/runtime.h>
 
 NSString * const SCCoreVersion = @"1.0";
 NSString * const SCErrorDomain = @"SysClean.Core";
@@ -459,7 +460,10 @@ SCDateFromFileTimestamp(SCFileTimestamp timestamp)
 
 - (BOOL)isSameFileAsIdentity:(SCFileIdentity *)other
 {
-    if (![other isKindOfClass:[SCFileIdentity class]]) {
+    // Model subclasses may override readonly getters. They are not immutable
+    // snapshots even when their inherited copyWithZone returns self.
+    if (object_getClass(self) != SCFileIdentity.class ||
+        object_getClass(other) != SCFileIdentity.class) {
         return NO;
     }
 
@@ -574,8 +578,7 @@ relativeComponents:(NSArray<NSString *> *)relativeComponents
             return nil;
         }
 
-        if (identity != nil &&
-            ![identity isKindOfClass:[SCFileIdentity class]]) {
+        if (identity != nil && object_getClass(identity) != SCFileIdentity.class) {
             return nil;
         }
 
@@ -786,8 +789,8 @@ relativeComponents:(NSArray<NSString *> *)relativeComponents
 
         NSString *scanIDCopy = [scanID copy];
 
-        NSArray<SCScanItem *> *itemSnapshot = [items copy];
-        NSArray<SCScanIssue *> *issueSnapshot = [issues copy];
+        NSArray<SCScanItem *> *itemSnapshot = [[NSArray alloc] initWithArray:items];
+        NSArray<SCScanIssue *> *issueSnapshot = [[NSArray alloc] initWithArray:issues];
 
         NSMutableDictionary<NSString *, SCScanItem *> *index =
             [NSMutableDictionary
@@ -802,7 +805,7 @@ relativeComponents:(NSArray<NSString *> *)relativeComponents
         BOOL overflowed = NO;
 
         for (id object in itemSnapshot) {
-            if (![object isKindOfClass:[SCScanItem class]]) {
+            if (object_getClass(object) != SCScanItem.class) {
                 return nil;
             }
 
@@ -854,7 +857,7 @@ relativeComponents:(NSArray<NSString *> *)relativeComponents
         }
 
         for (id object in issueSnapshot) {
-            if (![object isKindOfClass:[SCScanIssue class]]) {
+            if (object_getClass(object) != SCScanIssue.class) {
                 return nil;
             }
         }

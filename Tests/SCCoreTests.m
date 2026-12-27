@@ -496,6 +496,51 @@ static void SCTestScanItems(void)
 
 #pragma mark - Immutable snapshot tests
 
+@interface SCTestIdentitySubclass : SCFileIdentity
+@end
+@implementation SCTestIdentitySubclass
+@end
+
+@interface SCTestItemSubclass : SCScanItem
+@end
+@implementation SCTestItemSubclass
+@end
+
+@interface SCTestIssueSubclass : SCScanIssue
+@end
+@implementation SCTestIssueSubclass
+@end
+
+static void SCTestRejectDerivedSnapshots(void)
+{
+    SCFileIdentity *fake=[[SCTestIdentitySubclass alloc]
+        initWithDeviceID:10 inode:100 ownerUID:501 mode:0100644 linkCount:1
+        logicalBytes:1024 allocatedBytes:@4096
+        modificationTime:SCFileTimestampMake(1700000000,100)
+        changeTime:SCFileTimestampMake(1700000001,200)
+        birthTime:SCFileTimestampMake(1600000000,300) hasBirthTime:YES
+        fileFlags:0 fileKind:SCFileKindRegular];
+    SC_CHECK(fake != nil);
+    SC_CHECK(![SCRegularIdentity(1024) matchesSnapshot:fake]);
+    SC_CHECK(SCTestItem(@"fake-identity",@"scan",SCItemCategoryCache,
+        SCDispositionEligible,SCRiskLevelLow,fake,@[]) == nil);
+    SCScanItem *item=[[SCTestItemSubclass alloc]
+        initWithItemID:@"mutable-derived" scanID:@"scan" category:SCItemCategoryCache
+        displayName:@"sample" fileURL:SCTestURL() rootID:@"synthetic.cache"
+        relativeComponents:@[@"cache",@"sample.bin"] ruleID:@"synthetic.rule"
+        bundleID:@"test.synthetic.app" identity:SCRegularIdentity(1024)
+        riskLevel:SCRiskLevelLow disposition:SCDispositionEligible
+        reasonCodes:@[] detail:@"Synthetic"];
+    SC_CHECK(item != nil);
+    SC_CHECK(SCTestResult(@"scan",@[item],SCScanCompletionComplete)==nil);
+    SCScanIssue *issue=[[SCTestIssueSubclass alloc] initWithFileURL:nil
+        reasonCode:SCReasonProtectedPath message:@"Derived issue" underlyingError:nil];
+    SC_CHECK(issue != nil);
+    SC_CHECK(([[SCScanResult alloc] initWithScanID:@"scan" items:@[] issues:@[issue]
+        completion:SCScanCompletionComplete startedAt:[NSDate dateWithTimeIntervalSince1970:100]
+        endedAt:[NSDate dateWithTimeIntervalSince1970:110]])==nil);
+}
+
 static void SCTestImmutableSnapshots(void)
 {
     printf("Testing immutable snapshots...\n");
@@ -1013,6 +1058,7 @@ int main(void)
         SCTestIdentities();
         SCTestScanItems();
         SCTestImmutableSnapshots();
+        SCTestRejectDerivedSnapshots();
         SCTestRelativeComponents();
         SCTestScanResults();
         SCTestOverflow();

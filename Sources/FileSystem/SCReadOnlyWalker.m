@@ -11,9 +11,11 @@
 #include <objc/runtime.h>
 
 #ifdef SC_WALKER_SYNTHETIC_TEST
-// Link-time test seam. No callbacks, paths or file descriptors are exported.
-// Only invalidates a local observation. Not present in normal builds.
+// Link-time synthetic-test seams, absent from production builds. The hooks
+// receive no path or descriptor; the test may mutate only its own fixture.
 extern int SCWalkSyntheticFault;
+extern void SCWalkSyntheticBeforeFileOpen(void);
+extern void SCWalkSyntheticAfterObservation(void);
 #endif
 
 typedef NSArray<NSString *> SCParts;
@@ -29,6 +31,15 @@ static NSError *Failure(SCReasonCode reason, NSString *message, int posix) {
     if (posix == EACCES || posix == EPERM) {
         reason = SCReasonPermissionDenied;
         code = SCErrorPermissionDenied;
+    } else if (posix == ENOENT) {
+        reason = SCReasonFileMissing;
+    } else if (posix == ELOOP) {
+        reason = SCReasonSymbolicLink;
+    } else if (posix == EMFILE || posix == ENFILE) {
+        reason = SCReasonResourceLimit;
+        code = SCErrorResourceLimit;
+    } else if (reason == SCReasonIdentityChanged || reason == SCReasonParentChanged) {
+        code = SCErrorIdentityChanged;
     } else if (reason == SCReasonResourceLimit) {
         code = SCErrorResourceLimit;
     }
@@ -111,10 +122,17 @@ static BOOL ValidDir(struct stat s) {
         !(s.st_mode & (S_IWGRP|S_IWOTH)) && s.st_ino && s.st_nlink;
 }
 
-static BOOL VolumeOK(int fd, fsid_t expected) {
+static NSError *VolumeFailure(int fd, fsid_t expected, NSString *stage, const char *component) {
     struct statfs v;
-    return fstatfs(fd,&v)==0 && (v.f_flags & MNT_LOCAL) &&
-        memcmp(&v.f_fsid,&expected,sizeof expected)==0;
+    if (fstatfs(fd,&v)<0) {
+        int saved=errno;
+        return Failure(SCReasonMetadataUnavailable,
+            [NSString stringWithFormat:@"%@ [%s]：fstatfs 失败",stage,component ?: "."],saved);
+    }
+    if (!(v.f_flags & MNT_LOCAL) || memcmp(&v.f_fsid,&expected,sizeof expected)!=0)
+        return Failure(SCReasonCrossVolume,
+            [NSString stringWithFormat:@"%@ [%s]：文件系统非本地或卷身份不一致",stage,component ?: "."],0);
+    return nil;
 }
 
 static SCFileTimestamp Stamp(struct timespec ts) {
@@ -146,15 +164,41 @@ typedef struct SCFrame {
 
 // Check both the pinned descriptor and each name-to-descriptor binding.
 // The trusted parent has no name relative to this capability.
-static BOOL Stable(SCFrame *leaf) {
+static NSString *FrameStage(NSString *stage, SCFrame *f) {
+    // Frame names came from validated ASCII components or an internal literal.
+    return [NSString stringWithFormat:@"%@ [%s]",stage,f->name ?: "Library capability"];
+}
+
+static NSError *Stable(SCFrame *leaf, NSString *stage) {
     for (SCFrame *f=leaf; f; f=f->up) {
         struct stat now;
-        if (fstat(f->fd,&now)<0 || !Same(now,f->saved) ||
-            !VolumeOK(f->fd,f->volume)) return NO;
-        if (f->up && (fstatat(f->up->fd,f->name,&now,AT_SYMLINK_NOFOLLOW)<0 ||
-                      !Same(now,f->saved))) return NO;
+#ifdef SC_WALKER_SYNTHETIC_TEST
+        if (SCWalkSyntheticFault==7)
+            return Failure(SCReasonMetadataUnavailable,
+                [FrameStage(stage,f) stringByAppendingString:@"：fstat 失败"],EIO);
+#endif
+        if (fstat(f->fd,&now)<0) {
+            int saved=errno;
+            return Failure(SCReasonMetadataUnavailable,
+                [FrameStage(stage,f) stringByAppendingString:@"：fstat 失败"],saved);
+        }
+        if (!Same(now,f->saved))
+            return Failure(SCReasonParentChanged,
+                [FrameStage(stage,f) stringByAppendingString:@"：目录句柄身份变化"],0);
+        NSError *volume=VolumeFailure(f->fd,f->volume,stage,f->name);
+        if (volume) return volume;
+        if (f->up) {
+            if (fstatat(f->up->fd,f->name,&now,AT_SYMLINK_NOFOLLOW)<0) {
+                int saved=errno;
+                return Failure(SCReasonMetadataUnavailable,
+                    [FrameStage(stage,f) stringByAppendingString:@"：fstatat 父目录名称绑定失败"],saved);
+            }
+            if (!Same(now,f->saved))
+                return Failure(SCReasonParentChanged,
+                    [FrameStage(stage,f) stringByAppendingString:@"：父目录名称绑定变化"],0);
+        }
     }
-    return YES;
+    return nil;
 }
 
 static NSString *Label(SCParts *path, NSString *name) {
@@ -188,14 +232,25 @@ static NSString *HexName(const unsigned char *b, size_t n) {
     SCCancellationToken *_token;
 }
 
-- (void)releaseHandles {
-    if (!_ownsHandles) return;
+- (NSError *)releaseHandles {
+    if (!_ownsHandles) return nil;
     _ownsHandles=NO;
-    if (_root.fd>=0) { close(_root.fd); _root.fd=-1; }
-    if (_parent.fd>=0) { close(_parent.fd); _parent.fd=-1; }
+    NSError *failure=nil;
+    if (_root.fd>=0) {
+        int fd=_root.fd; _root.fd=-1;
+        if (close(fd)<0) failure=Failure(SCReasonIOError,@"关闭根句柄失败",errno);
+    }
+    if (_parent.fd>=0) {
+        int fd=_parent.fd; _parent.fd=-1;
+        if (close(fd)<0 && !failure) failure=Failure(SCReasonIOError,@"关闭父句柄失败",errno);
+    }
+    return failure;
 }
 
-- (void)dealloc { [self releaseHandles]; }
+- (void)dealloc {
+    // No retry after close(2): the number may already have been reused.
+    if ([self releaseHandles]) NSLog(@"SysClean: 释放目录能力时发生关闭错误");
+}
 
 - (nullable instancetype)initWithParentFD:(int)parentFD
                                    rootFD:(int)rootFD
@@ -276,9 +331,16 @@ static NSString *HexName(const unsigned char *b, size_t n) {
         return nil;
     }
     struct statfs v;
-    if (fstatfs(_parent.fd,&v)<0 || fstat(_parent.fd,&_parent.saved)<0 ||
-        fstat(_root.fd,&_root.saved)<0) {
-        if (error) *error=Failure(SCReasonMetadataUnavailable,@"读取根能力失败",errno);
+    if (fstatfs(_parent.fd,&v)<0) {
+        if (error) *error=Failure(SCReasonMetadataUnavailable,@"父句柄 fstatfs 失败",errno);
+        return nil;
+    }
+    if (fstat(_parent.fd,&_parent.saved)<0) {
+        if (error) *error=Failure(SCReasonMetadataUnavailable,@"父句柄 fstat 失败",errno);
+        return nil;
+    }
+    if (fstat(_root.fd,&_root.saved)<0) {
+        if (error) *error=Failure(SCReasonMetadataUnavailable,@"根句柄 fstat 失败",errno);
         return nil;
     }
     _parent.volume=v.f_fsid;
@@ -286,9 +348,17 @@ static NSString *HexName(const unsigned char *b, size_t n) {
     _root.up=&_parent;
     _root.name=cache ? "Caches" : "Logs";
     if (!ValidDir(_parent.saved) || !ValidDir(_root.saved) ||
-        _parent.saved.st_dev!=_root.saved.st_dev ||
-        _parent.saved.st_ino==_root.saved.st_ino || !Stable(&_root)) {
-        if (error) *error=Failure(SCReasonUnsafeParent,@"根绑定、权限、卷或身份不符合要求",0);
+        _parent.saved.st_ino==_root.saved.st_ino) {
+        if (error) *error=Failure(SCReasonUnsafeParent,@"根能力目录类型、权限或身份不符合要求",0);
+        return nil;
+    }
+    if (_parent.saved.st_dev!=_root.saved.st_dev) {
+        if (error) *error=Failure(SCReasonCrossVolume,@"根目录与父目录不在同一设备",0);
+        return nil;
+    }
+    NSError *failure=Stable(&_root,@"初始化根能力");
+    if (failure) {
+        if (error) *error=failure;
         return nil;
     }
     return self;
@@ -298,27 +368,65 @@ static NSString *HexName(const unsigned char *b, size_t n) {
 // event-only open. A pre-open stat rules out known special files.
 - (NSError *)observe:(SCParts *)path frame:(SCFrame *)frame
                 name:(const char *)name before:(struct stat)before {
-    int fd=openat(frame->fd,name,O_EVTONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
-    if (fd<0) return Failure(SCReasonIOError,@"无法取得文件句柄",errno);
-    struct stat opened, after;
-    BOOL readOK=fstat(fd,&opened)==0;
+    NSError *failure=nil;
+    if (![_token checkCancellationWithError:&failure]) return failure;
+    NSString *label=Label(path,@"观察文件");
 #ifdef SC_WALKER_SYNTHETIC_TEST
-    if (readOK && SCWalkSyntheticFault==2) opened.st_ino^=1;
+    if (SCWalkSyntheticFault==11 && !strcmp(name,"ok.bin")) SCWalkSyntheticBeforeFileOpen();
 #endif
-    BOOL ok=readOK && Same(before,opened) &&
-        VolumeOK(fd,frame->volume) && Stable(frame) &&
-        fstatat(frame->fd,name,&after,AT_SYMLINK_NOFOLLOW)==0 && Same(opened,after);
-    int closed=close(fd);
-    if (!ok || closed!=0) return Failure(SCReasonIdentityChanged,@"文件、卷或绑定复核失败",0);
+    int fd=openat(frame->fd,name,O_EVTONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
+    if (fd<0) return Failure(SCReasonIOError,
+        [label stringByAppendingString:@"：openat 失败"],errno);
+    struct stat opened, after;
+    @try {
+        if (![_token checkCancellationWithError:&failure]) return failure;
+#ifdef SC_WALKER_SYNTHETIC_TEST
+        if (SCWalkSyntheticFault==4) failure=Failure(SCReasonMetadataUnavailable,
+            [label stringByAppendingString:@"：fstat 失败"],EACCES);
+#endif
+        if (!failure && fstat(fd,&opened)<0) failure=Failure(SCReasonMetadataUnavailable,
+            [label stringByAppendingString:@"：fstat 失败"],errno);
+#ifdef SC_WALKER_SYNTHETIC_TEST
+        if (!failure && SCWalkSyntheticFault==2) opened.st_ino^=1;
+#endif
+        if (!failure && !Same(before,opened)) failure=Failure(SCReasonIdentityChanged,
+            [label stringByAppendingString:@"：打开前后身份不同"],0);
+#ifdef SC_WALKER_SYNTHETIC_TEST
+        if (!failure && SCWalkSyntheticFault==5) failure=Failure(SCReasonMetadataUnavailable,
+            [label stringByAppendingString:@"：fstatfs 失败"],EIO);
+#endif
+        if (!failure) failure=VolumeFailure(fd,frame->volume,label,NULL);
+        if (!failure) failure=Stable(frame,@"观察文件时验证父链");
+#ifdef SC_WALKER_SYNTHETIC_TEST
+        if (!failure && SCWalkSyntheticFault==6) failure=Failure(SCReasonMetadataUnavailable,
+            [label stringByAppendingString:@"：fstatat 失败"],ENOENT);
+#endif
+        if (!failure && fstatat(frame->fd,name,&after,AT_SYMLINK_NOFOLLOW)<0)
+            failure=Failure(SCReasonMetadataUnavailable,
+                [label stringByAppendingString:@"：fstatat 失败"],errno);
+        if (!failure && !Same(opened,after)) failure=Failure(SCReasonIdentityChanged,
+            [label stringByAppendingString:@"：文件名称绑定变化"],0);
+    } @finally {
+        if (close(fd)<0 && !failure)
+            failure=Failure(SCReasonIOError,[label stringByAppendingString:@"：close 失败"],errno);
+#ifdef SC_WALKER_SYNTHETIC_TEST
+        if (!failure && SCWalkSyntheticFault==8)
+            failure=Failure(SCReasonIOError,[label stringByAppendingString:@"：close 失败"],EIO);
+#endif
+    }
+    if (failure || ![_token checkCancellationWithError:&failure]) return failure;
     SCFileIdentity *value=Snapshot(opened);
     if (!value) return Failure(SCReasonMetadataUnavailable,@"文件元数据无效",0);
     if (_pending[path]) return Failure(SCReasonIdentityChanged,@"重复目录项",0);
     if (_pending.count>=SCMaxFiles) return Failure(SCReasonResourceLimit,@"文件数量超限",0);
     _pending[path]=value;
+#ifdef SC_WALKER_SYNTHETIC_TEST
+    if (SCWalkSyntheticFault==12) [_token cancel];
+    if (SCWalkSyntheticFault==14 && !strcmp(name,"ok.bin")) SCWalkSyntheticAfterObservation();
+#endif
     return nil;
 }
 
-- (NSError *)visit:(SCFrame *)frame path:(SCParts *)path skip:(SCSkip)skip;
 
 - (NSError *)entry:(struct dirent *)entry frame:(SCFrame *)frame
               path:(SCParts *)path direct:(BOOL)direct skip:(SCSkip)skip {
@@ -330,11 +438,23 @@ static NSString *HexName(const unsigned char *b, size_t n) {
         return Failure(SCReasonInvalidPath,@"目录记录结构异常",0);
     if (!strcmp(raw,".") || !strcmp(raw,"..")) return nil;
     if (++_visited>SCMaxEntries) return Failure(SCReasonResourceLimit,@"目录项数量超限",0);
+#ifdef SC_WALKER_SYNTHETIC_TEST
+    if (SCWalkSyntheticFault==10 && _visited>1)
+        return Failure(SCReasonResourceLimit,@"目录项数量超限（合成测试）",0);
+#endif
     NSString *s=[[NSString alloc] initWithBytes:raw length:n encoding:NSASCIIStringEncoding];
     NSString *name=Part(s);
     if (!name || name.length!=n || memcmp(raw,name.UTF8String,n)!=0) {
+        BOOL nonASCII=NO,control=NO;
+        for (size_t i=0;i<n;++i) {
+            unsigned char c=(unsigned char)raw[i];
+            if (c>127) nonASCII=YES;
+            else if (c<32 || c==127) control=YES;
+        }
+        NSString *detail=n>255 ? @"名称超过255字节" : nonASCII ? @"名称含非 ASCII 字节" :
+            control ? @"名称含控制字符" : @"名称含非法字符或结尾形式";
         Skip(skip,Label(path,HexName((const unsigned char *)raw,n)),SCReasonInvalidPath,
-             @"名称非 ASCII、含非法字符或过长，未查询该项元数据");
+             [detail stringByAppendingString:@"，未查询该项元数据"]);
         return nil;
     }
     SCParts *next=[path arrayByAddingObject:name];
@@ -359,7 +479,8 @@ static NSString *HexName(const unsigned char *b, size_t n) {
             return nil;
         }
     }
-    if (!Stable(frame)) return Failure(SCReasonParentChanged,@"访问前目录链变化",0);
+    NSError *binding=Stable(frame,@"访问前复核目录链");
+    if (binding) return binding;
     struct stat before;
     if (fstatat(frame->fd,raw,&before,AT_SYMLINK_NOFOLLOW)<0)
         return Failure(SCReasonMetadataUnavailable,@"目录项状态不可用",errno);
@@ -369,21 +490,35 @@ static NSString *HexName(const unsigned char *b, size_t n) {
 #ifdef SC_WALKER_SYNTHETIC_TEST
     if (SCWalkSyntheticFault==1 && route) before.st_dev^=1;
     if (SCWalkSyntheticFault==3 && !strcmp(raw,"ok.bin")) before.st_mode=S_IFIFO|0600;
+    if (SCWalkSyntheticFault==9 && !strcmp(raw,"ok.bin")) before.st_flags=UF_HIDDEN;
+    if (SCWalkSyntheticFault==13 && !strcmp(raw,"ok.bin")) before.st_flags=UF_HIDDEN|UF_IMMUTABLE;
 #endif
     SCReasonCode reject=SCReasonNone;
+    NSString *detail=nil;
     if (S_ISLNK(before.st_mode)) reject=SCReasonSymbolicLink;
     else if (before.st_dev!=_root.saved.st_dev) reject=SCReasonCrossVolume;
     else if (before.st_uid!=geteuid()) reject=SCReasonOwnerMismatch;
     else if (route) {
-        if (!ValidDir(before)) reject=SCReasonUnsafeParent;
+        if (!S_ISDIR(before.st_mode)) {
+            reject=SCReasonUnsupportedFileType;
+            detail=@"登记的路由对象不是目录";
+        } else if (!ValidDir(before)) {
+            reject=SCReasonUnsafeParent;
+            detail=@"登记目录权限、所有者或身份字段不安全";
+        }
     } else if (S_ISDIR(before.st_mode)) reject=SCReasonUnknownRule;
     else if (!S_ISREG(before.st_mode)) reject=SCReasonUnsupportedFileType;
     else if (before.st_nlink!=1) reject=SCReasonHardLink;
-    else if (before.st_flags!=0) reject=SCReasonLockedFile;
+    else if (before.st_flags!=0) {
+        reject=(before.st_flags & (UF_IMMUTABLE|SF_IMMUTABLE|UF_APPEND|SF_APPEND)) ?
+            SCReasonLockedFile : SCReasonMetadataUnavailable;
+        detail=[NSString stringWithFormat:@"文件系统标志 0x%08X 非零，保守跳过",
+            (unsigned)before.st_flags];
+    }
     if (reject!=SCReasonNone) {
-        Skip(skip,label,reject,reject==SCReasonLockedFile ?
-             @"文件系统标志非零，保守跳过" : SCReasonDescription(reject));
-        if (route) return Failure(reject,@"登记目录无法安全到达",0);
+        Skip(skip,label,reject,detail ?: SCReasonDescription(reject));
+        if (route) return Failure(reject,[NSString stringWithFormat:@"登记目录 %@ 无法安全到达：%@",
+            label,detail ?: SCReasonDescription(reject)],0);
         return nil;
     }
     if (!route) return [self observe:next frame:frame name:raw before:before];
@@ -393,10 +528,9 @@ static NSString *HexName(const unsigned char *b, size_t n) {
     SCFrame child={frame,fd,before,raw,frame->volume};
     NSError *failure=nil;
     @try {
-        if (!Stable(&child)) failure=Failure(SCReasonParentChanged,@"子目录绑定改变",0);
-        else failure=[self visit:&child path:next skip:skip];
-        if (!failure && !Stable(&child))
-            failure=Failure(SCReasonParentChanged,@"离开子目录时绑定改变",0);
+        failure=Stable(&child,@"打开子目录后复核");
+        if (!failure) failure=[self visit:&child path:next skip:skip];
+        if (!failure) failure=Stable(&child,@"离开子目录时复核");
     } @finally {
         if (close(fd)<0 && !failure) failure=Failure(SCReasonIOError,@"关闭目录失败",errno);
     }
@@ -414,25 +548,29 @@ static NSString *HexName(const unsigned char *b, size_t n) {
     int streamFD=openat(frame->fd,".",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
     if (streamFD<0) return Failure(SCReasonIOError,@"无法取得独立目录流",errno);
     struct stat st;
-    if (fstat(streamFD,&st)<0 || !Same(st,frame->saved) || !VolumeOK(streamFD,frame->volume)) {
-        close(streamFD);
-        return Failure(SCReasonIdentityChanged,@"目录流身份不一致",0);
+    NSError *failure=nil;
+    if (fstat(streamFD,&st)<0)
+        failure=Failure(SCReasonMetadataUnavailable,@"目录流 fstat 失败",errno);
+    else if (!Same(st,frame->saved))
+        failure=Failure(SCReasonIdentityChanged,@"目录流身份不一致",0);
+    else failure=VolumeFailure(streamFD,frame->volume,@"目录流卷复核",frame->name);
+    if (failure) {
+        // Preserve the earlier diagnostic; never retry close.
+        if (close(streamFD)<0) NSLog(@"SysClean: 关闭未采用的目录流句柄失败");
+        return failure;
     }
     DIR *dir=fdopendir(streamFD);
     if (!dir) {
         int saved=errno;
-        close(streamFD);
+        if (close(streamFD)<0) NSLog(@"SysClean: 关闭未采用的目录流句柄失败");
         return Failure(SCReasonIOError,@"建立目录流失败",saved);
     }
-    NSError *failure=nil;
     @try {
         while (!failure) {
             @autoreleasepool {
                 if (![_token checkCancellationWithError:&failure]) break;
-                if (!Stable(frame)) {
-                    failure=Failure(SCReasonParentChanged,@"目录链复核失败",0);
-                    break;
-                }
+                failure=Stable(frame,@"枚举前复核目录链");
+                if (failure) break;
                 errno=0;
                 struct dirent *d=readdir(dir);
                 if (!d) {
@@ -447,7 +585,7 @@ static NSString *HexName(const unsigned char *b, size_t n) {
         if (closedir(dir)<0 && !failure)
             failure=Failure(SCReasonIOError,@"关闭目录流失败",errno);
     }
-    if (!failure && !Stable(frame)) failure=Failure(SCReasonParentChanged,@"目录遍历后状态变化",0);
+    if (!failure) failure=Stable(frame,@"目录遍历后复核");
     return failure;
 }
 
@@ -471,13 +609,12 @@ static NSString *HexName(const unsigned char *b, size_t n) {
             _seen=[NSMutableSet set];
             _pending=[NSMutableDictionary dictionary];
             if ([token checkCancellationWithError:&failure]) {
-                if (!Stable(&_root)) failure=Failure(SCReasonParentChanged,@"根能力已变化",0);
-                else failure=[self visit:&_root path:@[] skip:onSkip];
+                failure=Stable(&_root,@"开始扫描前复核根能力");
+                if (!failure) failure=[self visit:&_root path:@[] skip:onSkip];
             }
             if (!failure && _seen.count!=_directories.count)
                 failure=Failure(SCReasonFileMissing,@"未能精确到达全部登记目录",0);
-            if (!failure && !Stable(&_root))
-                failure=Failure(SCReasonParentChanged,@"最终根目录复核失败",0);
+            if (!failure) failure=Stable(&_root,@"最终根目录复核");
             if (!failure && [token checkCancellationWithError:&failure])
                 result=[_pending copy];
         }
@@ -485,9 +622,17 @@ static NSString *HexName(const unsigned char *b, size_t n) {
         _pending=nil;
         _seen=nil;
         _token=nil;
-        [self releaseHandles];
+        NSError *closeFailure=[self releaseHandles];
+        if (!failure && closeFailure) failure=closeFailure;
+        else if (closeFailure) NSLog(@"SysClean: 扫描失败后释放目录能力时发生关闭错误");
     }
-    if (failure && error) *error=failure;
+    // Reject cancellations that arrived while copying the historical result
+    // or closing handles. The coordinator must still check its active job ID.
+    if (!failure) [token checkCancellationWithError:&failure];
+    if (failure) {
+        if (error) *error=failure;
+        return nil;
+    }
     return result;
 }
 @end

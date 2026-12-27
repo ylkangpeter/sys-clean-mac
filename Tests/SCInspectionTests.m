@@ -1,0 +1,107 @@
+// Compile this translation unit with SCCore.m only; it includes inspection
+// source to test internal pure policy and bounded metadata readers directly.
+// Never call SCInspect on the host's real user directory in these tests.
+#import "../Sources/Inspection/SCInspection.m"
+#include <stdio.h>
+
+static unsigned failures;
+#define CHECK(e) do{if(!(e)){fprintf(stderr,"FAIL line %d: %s\n",__LINE__,#e);++failures;}}while(0)
+static void PutBE32(unsigned char *p,uint32_t n){p[0]=(unsigned char)(n>>24);p[1]=(unsigned char)(n>>16);p[2]=(unsigned char)(n>>8);p[3]=(unsigned char)n;}
+static void TestPure(void){
+    NSMutableArray *notices=[NSMutableArray array];SCIIssue tell=^(NSString *s){[notices addObject:s];};
+    NSArray *protect=SCIPolicy(@[@"~/Library/Caches/Keep",@"bundle:example.App",@"rule:cache.example"],@"/Users/fixture",tell);
+    CHECK(protect!=nil);
+    CHECK(SCIProtected(@"/Users/fixture/Library/Caches/keep/file",protect));
+    CHECK(!SCIProtected(@"/Users/fixture/Library/Caches/keeper/file",protect));
+    CHECK(SCIProtected(@"/Users/fixture/Library/Mail/anything",protect));
+    CHECK(SCIProtected(@"/System/Applications/Anything.app",protect));
+    CHECK(SCITokenProtected(@"bundle",@"EXAMPLE.app",protect));
+    CHECK(SCITokenProtected(@"rule",@"cache.example",protect));
+    CHECK(!SCITokenProtected(@"bundle",@"example.app.other",protect));
+    CHECK(SCIPolicy(@[@"//a/../b"],@"/Users/fixture",tell)==nil);
+    CHECK(SCIPolicy(@[@"relative"],@"/Users/fixture",tell)==nil);
+    CHECK(SCIPolicy(@[@"rule:"],@"/Users/fixture",tell)==nil);
+    CHECK(notices.count==3);
+    CHECK(SCIValidAbsolutePath(@"/Applications/App.app/Contents/MacOS/Main"));
+    CHECK(!SCIValidAbsolutePath(@"/Applications/../private/test"));
+    CHECK(!SCIValidAbsolutePath(@"/Applications//x"));
+    CHECK(!SCIValidAbsolutePath(@"~/Applications/A.app"));
+    CHECK(!SCIComponent(@".."));
+    CHECK(!SCIComponent(@"test/name"));
+    CHECK(!SCIComponent(@"x\ny"));
+    CHECK(SCIUnder(@"/Users/fixture/Caf\u00e9/Child",@"/Users/fixture/Cafe\u0301"));
+    CHECK(!SCIUnder(@"/Users/fixture/Childish",@"/Users/fixture/Child"));
+    struct stat directory={0};directory.st_mode=S_IFDIR|0755;directory.st_uid=0;directory.st_gid=80;
+    CHECK(SCIDirectoryPermissions(@"/",&directory,501));
+    CHECK(SCIDirectoryPermissions(@"/Users",&directory,501));
+    directory.st_mode=S_IFDIR|0775;
+    CHECK(!SCIDirectoryPermissions(@"/Users",&directory,501));
+    CHECK(SCIDirectoryPermissions(@"/Applications",&directory,501));
+    directory.st_gid=20;CHECK(!SCIDirectoryPermissions(@"/Applications",&directory,501));
+    directory.st_mode=S_IFDIR|0755;directory.st_uid=501;
+    CHECK(SCIDirectoryPermissions(@"/Users/fixture",&directory,501));
+    CHECK(!SCIDirectoryPermissions(@"/Users",&directory,501));
+    directory.st_mode=S_IFDIR|0777;CHECK(!SCIDirectoryPermissions(@"/Users/fixture",&directory,501));
+    directory.st_mode=S_IFDIR|0755;directory.st_uid=502;
+    CHECK(!SCIDirectoryPermissions(@"/Users/fixture",&directory,501));
+
+    // Little-endian Mach-O 64-bit magic and cputype.
+    unsigned char thin[32]={0xcf,0xfa,0xed,0xfe,0x07,0x00,0x00,0x01};
+    CHECK(SCIArchitecture([NSData dataWithBytes:thin length:sizeof(thin)],sizeof(thin))==SCIIntel64);
+    thin[4]=0x0c;
+    CHECK(SCIArchitecture([NSData dataWithBytes:thin length:sizeof(thin)],sizeof(thin))==SCIARM64);
+    CHECK(SCIArchitecture([NSData dataWithBytes:thin length:8],sizeof(thin))==0);
+    unsigned char fat[48]={0xca,0xfe,0xba,0xbe};
+    PutBE32(fat+4,2);PutBE32(fat+8,0x01000007);PutBE32(fat+16,64);PutBE32(fat+20,32);
+    PutBE32(fat+28,0x0100000c);PutBE32(fat+36,96);PutBE32(fat+40,32);
+    CHECK(SCIArchitecture([NSData dataWithBytes:fat length:sizeof(fat)],128)==(SCIIntel64|SCIARM64));
+    PutBE32(fat+36,127);CHECK(SCIArchitecture([NSData dataWithBytes:fat length:sizeof(fat)],128)==0);
+    CHECK(SCIMultiply(2,3,&(uint64_t){0}));CHECK(!SCIMultiply(UINT64_MAX,2,&(uint64_t){0}));
+    SCCancellationToken *cancel=[SCCancellationToken new];[cancel cancel];
+    CHECK(SCInspect(@"应用管理",cancel,@[],tell).count==0);
+}
+static BOOL WriteFixture(int fd,const char *name,NSData *data){
+    int f=openat(fd,name,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0600);
+    if(f<0)return NO;
+    size_t done=0;BOOL success=YES;
+    while(done<data.length){
+        ssize_t n=write(f,(const char *)data.bytes+done,data.length-done);
+        if(n<0&&errno==EINTR)continue;
+        if(n<=0){success=NO;break;}done+=(size_t)n;
+    }
+    if(close(f)!=0)success=NO;
+    return success;
+}
+static void TestFixture(void){
+    // No command-line path or environment-controlled fixture name. Unique
+    // 0700 test root made by this process. Deliberately retain it; no removal
+    // by name, so even a same-UID concurrent replacement cannot be deleted.
+    char root[]="/private/tmp/sys-clean-inspection.XXXXXX";
+    char *created=mkdtemp(root);CHECK(created!=NULL);if(!created)return;
+    int fd=open(root,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+    CHECK(fd>=0);if(fd<0)return;
+    struct stat st;BOOL trusted=fstat(fd,&st)==0&&st.st_uid==geteuid()&&(st.st_mode&0777)==0700;CHECK(trusted);if(!trusted){close(fd);return;}
+    if(!SCIAllowedVolume(fd,NULL)){fprintf(stderr,"FAIL: fixture volume is outside the inspection volume policy.\n");++failures;close(fd);return;}
+    NSMutableArray *issues=[NSMutableArray array];SCIIssue log=^(NSString *v){[issues addObject:v];};
+    NSString *folder=[NSString stringWithUTF8String:root];
+    NSData *data=[NSPropertyListSerialization dataWithPropertyList:@{@"Label":@"com.example.synthetic",@"RunAtLoad":@YES} format:NSPropertyListXMLFormat_v1_0 options:0 error:NULL];
+    CHECK(data!=nil&&WriteFixture(fd,"test.plist",data));
+    SCCancellationToken *t=[SCCancellationToken new];
+    NSString *path=[folder stringByAppendingPathComponent:@"test.plist"];
+    NSDictionary *value=SCIPlist(fd,@"test.plist",path,@[],t,log,NULL);
+    CHECK([value[@"Label"] isEqual:@"com.example.synthetic"]);
+    NSUInteger n=issues.count;
+    CHECK(SCIPlist(fd,@"test.plist",path,@[path],t,log,NULL)==nil&&issues.count>n);
+    CHECK(symlinkat("test.plist",fd,"link.plist")==0);
+    n=issues.count;CHECK(SCIPlist(fd,@"link.plist",[folder stringByAppendingPathComponent:@"link.plist"],@[],t,log,NULL)==nil&&issues.count>n);
+    CHECK(linkat(fd,"test.plist",fd,"hard.plist",0)==0);
+    n=issues.count;CHECK(SCIPlist(fd,@"test.plist",path,@[],t,log,NULL)==nil&&issues.count>n);
+    CHECK(WriteFixture(fd,"invalid.plist",[@"not a plist" dataUsingEncoding:NSUTF8StringEncoding]));
+    n=issues.count;CHECK(SCIPlist(fd,@"invalid.plist",[folder stringByAppendingPathComponent:@"invalid.plist"],@[],t,log,NULL)==nil&&issues.count>n);
+    CHECK(WriteFixture(fd,"large.plist",[NSMutableData dataWithLength:SCIMaxFileBytes+1]));
+    n=issues.count;CHECK(SCIPlist(fd,@"large.plist",[folder stringByAppendingPathComponent:@"large.plist"],@[],t,log,NULL)==nil&&issues.count>n);
+    [t cancel];n=issues.count;CHECK(SCIPlist(fd,@"invalid.plist",[folder stringByAppendingPathComponent:@"invalid.plist"],@[],t,log,NULL)==nil&&issues.count==n);
+    CHECK(close(fd)==0);
+    // Fixture intentionally retained; no rm/unlink of any object in test.
+}
+int main(void){@autoreleasepool{TestPure();TestFixture();printf("SCInspection synthetic tests: %s\n",failures?"FAIL":"PASS");return failures?1:0;}}

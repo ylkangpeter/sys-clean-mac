@@ -34,6 +34,8 @@ typedef NS_ENUM(NSInteger, SCProtectionEvidence) {
 
 // nil: failed/cancelled, discard all observations. Non-nil: metadata only,
 // keyed by immutable relative component arrays, never a cleanup plan.
+// Each value is a historical observation within its own verification window;
+// this is not an atomic snapshot or authority to alter any file.
 // Skip diagnostics are synchronous. The label is display-only and may use
 // an escaped raw name. It must never be parsed as an input path.
 // The block must not throw, re-enter or mutate the registry.

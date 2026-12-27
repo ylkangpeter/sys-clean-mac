@@ -1,12 +1,15 @@
-#!/bin/sh
-set -eu
+#!/usr/bin/env bash
+set -euo pipefail
 cd "$(dirname "$0")"
-APP="build/SysCleanMac.app"
-mkdir -p "$APP/Contents/MacOS"
-xcrun clang -arch x86_64 -mmacosx-version-min=10.12 -fobjc-arc -fblocks -O2 -framework Cocoa main.m -o "$APP/Contents/MacOS/SysCleanMac"
-cat > "$APP/Contents/Info.plist" <<'PLIST'
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict><key>CFBundleName</key><string>SysClean Mac</string><key>CFBundleIdentifier</key><string>org.sysclean.mac</string><key>CFBundleExecutable</key><string>SysCleanMac</string><key>CFBundlePackageType</key><string>APPL</string><key>CFBundleVersion</key><string>0.1</string><key>CFBundleShortVersionString</key><string>0.1</string><key>LSMinimumSystemVersion</key><string>10.12</string><key>NSHighResolutionCapable</key><true/></dict></plist>
-PLIST
-echo "Built $APP"
+if [[ "$(uname -s)" != Darwin ]]; then
+  printf 'Building the native application requires macOS and Apple Clang.\n' >&2
+  exit 1
+fi
+app=build/SysCleanMac.app
+mkdir -p "$app/Contents/MacOS"
+cp Resources/Info.plist "$app/Contents/Info.plist"
+flags=(-arch x86_64 -mmacosx-version-min=10.15 -fobjc-arc -fblocks -Werror=unguarded-availability-new -Wall -Wextra -Os
+ -I Sources/Core -I Sources/Safety -I Sources/FileSystem -I Sources/Analysis -I Sources/Inspection -I Sources/Storage -I Sources/UI -I Sources/Execution)
+sources=(Sources/App/main.m Sources/UI/SCMainWindowController.m Sources/Core/SCCore.m Sources/Safety/SCPathPolicy.m Sources/FileSystem/SCReadOnlyWalker.m Sources/Analysis/SCScanEngine.m Sources/Inspection/SCInspection.m Sources/Storage/SCStorage.m Sources/Execution/SCTrashPlan.m)
+xcrun --sdk macosx clang "${flags[@]}" "${sources[@]}" -framework Foundation -framework AppKit -framework CoreServices -o "$app/Contents/MacOS/SysCleanMac"
+printf 'Built %s (not notarized; target x86_64 macOS 10.15).\n' "$app"

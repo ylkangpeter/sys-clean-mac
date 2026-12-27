@@ -1,4 +1,5 @@
 #import "SCPathPolicy.h"
+#include <objc/runtime.h>
 
 NSString * const SCPathPolicyVersion = @"1.0";
 
@@ -17,6 +18,20 @@ static const NSUInteger SCPathMaximumComponentLength = 255;
 static const NSUInteger SCPathMaximumRelativeLength = 4096;
 
 static const NSUInteger SCPathMaximumConfigurationPaths = 4096;
+
+// Copy bounded UTF-16 units rather than retaining a caller-supplied NSString
+// subclass that might implement copyWithZone: as a mutable self reference.
+// This is a value snapshot, not a defense against arbitrary hostile code
+// running inside the same process or concurrent mutation of the input.
+static NSString *SCPathCopyString(id value)
+{
+    if (![value isKindOfClass:NSString.class]) return nil;
+    NSUInteger length=[value length];
+    if (!length || length>SCPathMaximumComponentLength) return nil;
+    unichar units[255];
+    [value getCharacters:units range:NSMakeRange(0,length)];
+    return [[NSString alloc] initWithCharacters:units length:length];
+}
 
 #pragma mark - Error helpers
 
@@ -136,7 +151,7 @@ SCPathCopyValidatedComponents(
             return nil;
         }
 
-        NSString *component = [object copy];
+        NSString *component = SCPathCopyString(object);
 
         if (!SCPathIsValidComponent(component)) {
             return nil;
@@ -415,7 +430,7 @@ static SCPathEvaluation *SCPathRequiresVerification(void)
             return nil;
         }
 
-        NSString *rootSnapshot = [rootID copy];
+        NSString *rootSnapshot = SCPathCopyString(rootID);
 
         if (!SCPathIsKnownRootID(rootSnapshot)) {
             SCPathSetConfigurationError(
@@ -517,8 +532,7 @@ static SCPathEvaluation *SCPathRequiresVerification(void)
             dictionaryWithCapacity:configurations.count];
 
         for (id object in configurations) {
-            if (![object
-                isMemberOfClass:[SCPathRootConfiguration class]]) {
+            if (object_getClass(object) != SCPathRootConfiguration.class) {
 
                 SCPathSetConfigurationError(
                     error,
@@ -598,7 +612,7 @@ static SCPathEvaluation *SCPathRequiresVerification(void)
         );
     }
 
-    NSString *rootSnapshot = [rootID copy];
+    NSString *rootSnapshot = SCPathCopyString(rootID);
 
     if (!SCPathIsKnownRootID(rootSnapshot)) {
         return SCPathDenied(
