@@ -29,7 +29,7 @@ static NSArray<SCMigrationFrame *> *MOpen(NSURL *url){
     NSString *path=url.path;if(![path hasPrefix:@"/"]||path.length>4096||[path rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location!=NSNotFound)return nil;
     NSArray *parts=[path componentsSeparatedByString:@"/"];if(parts.count>130)return nil;
     int fd=open("/",MDir);struct stat st;if(fd<0)return nil;if(fstat(fd,&st)!=0||!S_ISDIR(st.st_mode)||!MLocal(fd)){close(fd);return nil;}
-    NSMutableArray *chain=[NSMutableArray arrayWithObject:[[SCMigrationFrame alloc]initWithFD:fd leaf:@"/" state:st]];
+    NSMutableArray<SCMigrationFrame *> *chain=[NSMutableArray arrayWithObject:[[SCMigrationFrame alloc]initWithFD:fd leaf:@"/" state:st]];
     for(NSUInteger i=1;i<parts.count;i++){NSString *leaf=parts[i];if(!leaf.length&&i+1==parts.count)continue;if(!leaf.length||[leaf isEqual:@"."]||[leaf isEqual:@".."]||!MStable(chain))return nil;
         int parent=chain.lastObject.fd;struct stat before,after;const char *c=leaf.fileSystemRepresentation;if(!c||fstatat(parent,c,&before,AT_SYMLINK_NOFOLLOW)!=0||!S_ISDIR(before.st_mode))return nil;fd=openat(parent,c,MDir);if(fd<0)return nil;
         if(fstat(fd,&after)!=0||!MSame(before,after)||!MLocal(fd)){close(fd);return nil;}[chain addObject:[[SCMigrationFrame alloc]initWithFD:fd leaf:leaf state:after]];
