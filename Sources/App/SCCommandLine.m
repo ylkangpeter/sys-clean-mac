@@ -127,14 +127,14 @@ static NSDictionary *CLIParse(NSArray<NSString *> *args,NSString **error){
 
 static NSDictionary *CLIError(NSString *command,NSString *code,NSString *message,CLIExit status){
     return @{@"schemaVersion":@1,@"command":command?:@"unknown",@"readOnly":@YES,@"status":status==CLIExitCancelled?@"cancelled":@"error",
-        @"partial":@YES,@"cancelled":@(status==CLIExitCancelled),@"result":@{},@"diagnosticCount":@0,@"diagnostics":@[],
+        @"partial":@YES,@"cancelled":(status==CLIExitCancelled?@YES:@NO),@"result":@{},@"diagnosticCount":@0,@"diagnostics":@[],
         @"error":@{@"code":code,@"message":message?:@""}};
 }
 static NSDictionary *CLIEnvelope(NSString *command,NSDictionary *result,BOOL partial,BOOL cancelled,
     NSUInteger count,NSArray *diagnostics){
     return @{@"schemaVersion":@1,@"command":command,@"readOnly":@YES,
-        @"status":cancelled?@"cancelled":partial?@"partial":@"complete",@"partial":@(partial||cancelled),
-        @"cancelled":@(cancelled),@"result":result?:@{},@"diagnosticCount":@(count),@"diagnostics":diagnostics?:@[]};
+        @"status":cancelled?@"cancelled":partial?@"partial":@"complete",@"partial":(partial||cancelled?@YES:@NO),
+        @"cancelled":(cancelled?@YES:@NO),@"result":result?:@{},@"diagnosticCount":@(count),@"diagnostics":diagnostics?:@[]};
 }
 static int CLIWrite(NSDictionary *value,BOOL compact,int status){
     NSJSONWritingOptions options=NSJSONWritingSortedKeys|(compact?0:NSJSONWritingPrettyPrinted);
@@ -191,7 +191,7 @@ static NSDictionary *CLIProjectMetadata(NSDictionary *raw,BOOL verified,NSUInteg
         id value=raw[key];result[key]=[value isKindOfClass:NSNumber.class]?value:@0;
     }
     result[@"scope"]=[raw[@"scope"] isKindOfClass:NSString.class]?raw[@"scope"]:@"";
-    result[@"metadataOnly"]=@(!verified);
+    result[@"metadataOnly"]=verified?@NO:@YES;
     if(verified)result[@"verificationScope"]=@"eligible-user-owned-ordinary-files-only";
     result[@"rows"]=CLIProjectRows(raw[@"rows"],omitted);
     result[@"cliOmittedRows"]=@(*omitted);
@@ -383,7 +383,7 @@ static NSDictionary *CLIInspectResult(NSString *command,NSString *category,NSDic
     if(![rows isKindOfClass:NSArray.class]){rows=@[];*partial=YES;}
     if(token.cancelled)rows=@[];
     NSMutableDictionary *result=[@{@"scope":scope?:@"",@"rows":CLIProjectRows(rows,omitted),
-        @"cliOmittedRows":@(*omitted),@"scopeKind":@"fixed",@"metadataOnly":@([category isEqual:@"cleanup"]||[category isEqual:@"development"])} mutableCopy];
+        @"cliOmittedRows":@(*omitted),@"scopeKind":@"fixed",@"metadataOnly":([category isEqual:@"cleanup"]||[category isEqual:@"development"]?@YES:@NO)} mutableCopy];
     if([command isEqual:@"clean"]){
         NSMutableArray *candidates=[NSMutableArray array];uint64_t bytes=0;
         for(NSDictionary *r in rows)if([r[@"preview"] isEqual:@YES]){
