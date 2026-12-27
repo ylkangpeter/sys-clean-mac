@@ -1,6 +1,7 @@
 #import "SCLocalization.h"
 #import <AppKit/AppKit.h>
 #import "SCMainWindowController.h"
+#import "SCCommandLine.h"
 @interface SCAppDelegate : NSObject <NSApplicationDelegate>
 @property(nonatomic,strong) SCMainWindowController *controller;
 @end
@@ -41,8 +42,9 @@
 }
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)app{(void)app;return YES;}
 @end
-int main(void){
+int main(int argc,const char *argv[]){
     @autoreleasepool {
+        if(SCCommandLineRequested(argc,argv))return SCCommandLineRun(argc,argv);
         NSApplication *app=NSApplication.sharedApplication;[app setActivationPolicy:NSApplicationActivationPolicyRegular];
         __attribute__((objc_precise_lifetime)) SCAppDelegate *delegate=[SCAppDelegate new];
         app.delegate=delegate;[app run];

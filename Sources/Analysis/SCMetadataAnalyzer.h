@@ -22,6 +22,16 @@ typedef NS_ENUM(NSInteger, SCMetadataMode) {
 FOUNDATION_EXPORT NSDictionary *SCMetadataAnalyze(NSURL *rootURL, SCMetadataMode mode,
     SCCancellationToken *token, NSUInteger minimumMiB, SCIssueSink issue);
 
+// Space reports retain a bounded in-memory directory tree during the SAME
+// metadata walk. Get a previously observed branch by root-relative components;
+// never reads the filesystem. Empty components denotes the selected root.
+// Branch rows retain original reveal identities, never cleanup authority.
+// Missing branch means the retained tree limit/unobserved metadata, not empty
+// filesystem. "partial" describes the scan, "omitted" describes its displayed
+// child rows; the latter does not make complete root totals inaccurate.
+FOUNDATION_EXPORT NSDictionary *_Nullable SCMetadataSpaceBranch(NSDictionary *report,
+    NSArray<NSString *> *relativeComponents);
+
 // Directory-only or recursive ordinary-file metadata listing for custom rules.
 FOUNDATION_EXPORT NSDictionary *SCMetadataAnalyzeFiles(NSURL *rootURL,SCCancellationToken *token,
     NSUInteger minimumMiB,BOOL recursive,SCIssueSink issue);

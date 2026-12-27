@@ -18,5 +18,11 @@ FOUNDATION_EXPORT NSArray<NSDictionary *> *SCManagementNetworkRowsFromEvidence(
     NSData * _Nullable launchOverrides, NSData * _Nullable tcpTable,
     SCCancellationToken *token);
 FOUNDATION_EXPORT NSDictionary *SCManagementFirewallRowFromEvidence(NSData * _Nullable data);
+// Conservative freshness gate for ordinary user-authorized actions. Explicit
+// negative visible enrollment and empty parsed visible profiles required.
+FOUNDATION_EXPORT BOOL SCManagementAllowsOrdinaryMigration(SCCancellationToken *token);
+FOUNDATION_EXPORT BOOL SCManagementOrdinaryActionEvidence(NSData * _Nullable enrollment, NSData * _Nullable configuration);
+FOUNDATION_EXPORT NSArray<NSDictionary *> *SCManagementReceiptRows(NSData * _Nullable data);
+FOUNDATION_EXPORT NSArray<NSDictionary *> *SCInspectPackageReceipts(SCCancellationToken *token);
 NS_ASSUME_NONNULL_END
 #endif

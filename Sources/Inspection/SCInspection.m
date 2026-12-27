@@ -1,5 +1,6 @@
 #import "SCLocalization.h"
 #import "SCInspection.h"
+#import "SCManagementInspector.h"
 #import <AppKit/AppKit.h>
 #import <CoreServices/CoreServices.h>
 #import <SystemConfiguration/SystemConfiguration.h>
@@ -7,6 +8,7 @@
 #import <Security/SecTrustSettings.h>
 #import <OpenDirectory/OpenDirectory.h>
 #include <sys/stat.h>
+#include <sys/acl.h>
 #include <sys/mount.h>
 #include <sys/types.h>
 #include <sys/param.h>
@@ -717,17 +719,45 @@ static NSSet<NSString *> *SCILoginApprovedNames(NSString *home,NSArray<NSString 
         close(fd);
     }return [names copy];
 }
+static NSDictionary *SCIUserAppRow(NSString *path,NSString *home,NSArray<NSString *> *protect,SCCancellationToken *token){
+    NSString *root=[home stringByAppendingPathComponent:@"Applications"];
+    if(!SCIValidAbsolutePath(path)||![path.stringByDeletingLastPathComponent isEqual:root]||
+       ![path.pathExtension.lowercaseString isEqual:@"app"]||SCIProtected(path,protect))return nil;
+    int fd=SCIOpenRoot(root,protect,nil,NO);if(fd<0)return nil;
+    int app=SCIOpenDirectoryChild(fd,path.lastPathComponent,path,protect,YES,nil,NO);
+    NSMutableDictionary *row=nil;
+    if(app>=0){
+        struct stat st={0};
+        NSString *contentsPath=[path stringByAppendingPathComponent:@"Contents"];
+        int contents=SCIOpenDirectoryChild(app,@"Contents",contentsPath,protect,YES,nil,NO);
+        if(contents>=0){
+            NSDictionary *info=SCIPlist(contents,@"Info.plist",[contentsPath stringByAppendingPathComponent:@"Info.plist"],protect,token,nil,NULL);
+            NSString *bid=SCIRawText(info[@"CFBundleIdentifier"]);
+            if(bid.length&&![bid.lowercaseString hasPrefix:@"com.apple."]&&[info[@"CFBundlePackageType"] isEqual:@"APPL"]&&
+               (!info[@"LSBackgroundOnly"]||([info[@"LSBackgroundOnly"] isKindOfClass:NSNumber.class]&&![info[@"LSBackgroundOnly"] boolValue]))&& (!info[@"LSUIElement"]||([info[@"LSUIElement"] isKindOfClass:NSNumber.class]&&![info[@"LSUIElement"] boolValue]))&& !info[@"SMPrivilegedExecutables"]&&
+               !SCITokenProtected(@"bundle",bid,protect)&&fstat(app,&st)==0&&st.st_uid==geteuid()&&
+               SCIBinding(app,@"Contents",contents)&&SCIBinding(fd,path.lastPathComponent,app)&&SCIRootStable(fd,root,protect,nil)){
+                row=SCIRow(SCIText(info[@"CFBundleDisplayName"]?:info[@"CFBundleName"]?:path.lastPathComponent),path,SCCategoryApplication,@"",SCL(@"inspection.read.only"),SCL(@"inspection.unknown"));
+                row[@"bundleID"]=bid;SCIRecordIdentity(row,&st);
+            }
+            close(contents);
+        }
+        close(app);
+    }
+    close(fd);
+    return token.isCancelled?nil:[row copy];
+}
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
 static void SCILoginItems(NSMutableArray<NSDictionary *> *rows,NSString *home,NSArray<NSString *> *protect,SCCancellationToken *token,SCIIssue issue) {
-    // Catalina-compatible public, deprecated interface. Do not resolve target
-    // URLs: entries may be private documents, aliases or external disks.
-    // Report only display names matching approved visible app names, otherwise
-    // generic per-item rows. This is not identity proof or a complete list.
+    // Catalina public deprecated interface. Resolve only already visible app
+    // name matches; flags forbid interaction and mounting. Non-app targets are
+    // never shown. Snapshot alone does not authorize a mutation.
     if(token.isCancelled)return;
     LSSharedFileListRef list=LSSharedFileListCreate(kCFAllocatorDefault,kLSSharedFileListSessionLoginItems,NULL);
     if(!list){SCIReport(issue,SCL(@"inspection.the.system.did.not.provide.the.legacy"));[rows addObject:SCIRow(SCL(@"inspection.login.item"),@"",SCCategoryLogin,SCL(@"inspection.catalina.s.compatibility.interface.is.unavailable.check"),SCL(@"inspection.unknown"),SCL(@"inspection.unknown"))];return;}
-    CFArrayRef snap=LSSharedFileListCopySnapshot(list,NULL);
+    UInt32 seed=0;
+    CFArrayRef snap=LSSharedFileListCopySnapshot(list,&seed);
     CFRelease(list);
     if(!snap){SCIReport(issue,SCL(@"inspection.the.system.login.items.snapshot.is.unavailable"));[rows addObject:SCIRow(SCL(@"inspection.login.item"),@"",SCCategoryLogin,SCL(@"inspection.could.not.obtain.the.list.do.not"),SCL(@"inspection.unknown"),SCL(@"inspection.unknown"))];return;}
     CFIndex count=CFArrayGetCount(snap);
@@ -740,7 +770,20 @@ static void SCILoginItems(NSMutableArray<NSDictionary *> *rows,NSString *home,NS
         NSString *name=display?CFBridgingRelease(display):nil;
         BOOL matched=SCIComponent(name)&&[approvedNames containsObject:SCINormalizedName(name)];
         NSString *title=matched?SCIText(name):[NSString stringWithFormat:SCL(@"inspection.login.item.ld.target.not.verified"),(long)i+1];
-        [rows addObject:SCIRow(title,@"",SCCategoryLogin,matched?SCL(@"inspection.system.list.name.matches.a.visible.app"):SCL(@"inspection.the.name.or.target.scope.could.not"),SCL(@"inspection.partial.information.read.only"),SCL(@"inspection.unknown"))];
+        NSMutableDictionary *row=SCIRow(title,@"",SCCategoryLogin,matched?SCL(@"inspection.system.list.name.matches.a.visible.app"):SCL(@"inspection.the.name.or.target.scope.could.not"),SCL(@"inspection.partial.information.read.only"),SCL(@"inspection.unknown"));
+        // Resolve only a name matching an already visible app, without user
+        // interaction or volume mounts. Never return a document target.
+        if(matched&&item&&seed){
+            CFURLRef resolved=LSSharedFileListItemCopyResolvedURL(item,kLSSharedFileListNoUserInteraction|kLSSharedFileListDoNotMountVolumes,NULL);
+            NSURL *url=resolved?CFBridgingRelease(resolved):nil;
+            NSDictionary *candidate=url.isFileURL?SCIUserAppRow(url.path,home,protect,token):nil;
+            UInt32 itemID=LSSharedFileListItemGetID(item);
+            if(candidate&&itemID){
+                row[@"loginItemID"]=@(itemID);row[@"loginSeed"]=@(seed);row[@"loginTarget"]=candidate;
+                row[@"path"]=candidate[@"path"];row[@"detail"]=SCL(@"inspection.actions.login_candidate");
+            }
+        }
+        [rows addObject:[row copy]];
     }
     CFRelease(snap);
     if(count>(CFIndex)SCIMaxEntries)SCIReport(issue,SCL(@"inspection.login.items.reached.the.entry.limit"));
@@ -930,7 +973,7 @@ static NSArray<NSDictionary *> *SCISystem(NSString *home,NSArray<NSString *> *pr
         close(fd);
     }else [rows addObject:SCIRow(SCL(@"inspection.current.user.s.data.volume"),@"",SCCategoryDisk,SCL(@"inspection.could.not.verify.the.home.directory.the"),SCL(@"inspection.unknown"),SCL(@"inspection.unknown"))];
     [rows addObject:SCIRow(SCL(@"inspection.file.permissions"),@"",SCCategorySystem,SCL(@"inspection.access.is.limited.to.the.current.unprivileged"),SCL(@"inspection.limited.permissions.read.only"),SCL(@"inspection.unknown"))];
-    [rows addObject:SCIRow(@"SIP / TCC",@"",SCCategorySystem,SCL(@"inspection.protection.state.is.not.verified.no.sudo"),SCL(@"inspection.unknown"),SCL(@"inspection.unknown"))];
+    [rows addObject:SCIRow(@"TCC",@"",SCCategorySystem,SCL(@"inspection.actions.tcc_unknown"),SCL(@"inspection.unknown"),SCL(@"inspection.unknown"))];
     SCIAppendSecurity(rows,token);
     return token.isCancelled?@[]:[rows copy];
 }
@@ -999,3 +1042,168 @@ BOOL SCInspectionRowCanGuideUninstall(NSDictionary *row,NSArray<NSString *> *pro
     if(![bid isKindOfClass:NSString.class]||!bid.length||[bid.lowercaseString hasPrefix:@"com.apple."])return NO;
     return SCInspectionRowCanReveal(row,protections);
 }
+
+static BOOL SCIActionStatOK(const struct stat *st,BOOL directory){
+    if(st->st_uid!=geteuid()||(st->st_mode&(S_IWGRP|S_IWOTH|S_ISUID|S_ISGID))||
+       (st->st_flags&(UF_IMMUTABLE|SF_IMMUTABLE|UF_APPEND|SF_APPEND)))return NO;
+#ifdef SF_RESTRICTED
+    if(st->st_flags&SF_RESTRICTED)return NO;
+#endif
+    return directory?S_ISDIR(st->st_mode):(S_ISREG(st->st_mode)&&st->st_nlink==1);
+}
+static BOOL SCIActionNoACL(int fd){
+    errno=0;acl_t acl=acl_get_fd_np(fd,ACL_TYPE_EXTENDED);
+    if(!acl)return errno==ENOATTR;
+    acl_entry_t entry=NULL;errno=0;
+    int result=acl_get_entry(acl,ACL_FIRST_ENTRY,&entry),error=errno;
+    acl_free(acl);
+    // A valid freshly returned ACL with no valid first entry is empty.
+    // Any actual ACL entry or unexpected error is a refusal.
+    return result==-1&&error==EINVAL;
+}
+static NSArray *SCIActionStat(const struct stat *st){
+    return @[@((uint64_t)st->st_dev),@((uint64_t)st->st_ino),@((uint64_t)st->st_size),
+      @((uint64_t)st->st_mode),@((uint64_t)st->st_uid),@((uint64_t)st->st_nlink),@((uint64_t)st->st_flags),
+      @(st->st_mtimespec.tv_sec),@(st->st_mtimespec.tv_nsec),@(st->st_ctimespec.tv_sec),@(st->st_ctimespec.tv_nsec)];
+}
+static BOOL SCIActionTree(int fd,NSString *path,NSString *root,NSArray *protect,NSMutableDictionary *fingerprint,NSUInteger depth,SCCancellationToken *token){
+    if(token.isCancelled||depth>20||fingerprint.count>=10000)return NO;
+    struct stat parent;
+    if(fstat(fd,&parent)!=0||!SCIActionStatOK(&parent,YES)||!SCIActionNoACL(fd))return NO;
+    DIR *stream=SCIStream(fd,path,nil);if(!stream)return NO;
+    BOOL ok=YES;
+    while(ok&&!token.isCancelled){
+        errno=0;struct dirent *entry=readdir(stream);
+        if(!entry){if(errno)ok=NO;break;}
+        if(!strcmp(entry->d_name,".")||!strcmp(entry->d_name,".."))continue;
+        if(fingerprint.count>=10000){ok=NO;break;}
+        NSString *name=SCIName(entry);if(!name){ok=NO;break;}
+        NSString *childPath=[path stringByAppendingPathComponent:name];
+        if(SCIProtected(childPath,protect)||[@[@"app",@"appex",@"xpc",@"kext",@"systemextension"] containsObject:name.pathExtension.lowercaseString]||
+           [@[@"LoginItems",@"LaunchAgents",@"LaunchDaemons",@"PrivilegedHelperTools",@"SystemExtensions"] containsObject:name]){
+            ok=NO;break;
+        }
+        struct stat st,again;
+        if(fstatat(fd,name.fileSystemRepresentation,&st,AT_SYMLINK_NOFOLLOW)!=0||st.st_dev!=parent.st_dev||
+           !SCIActionStatOK(&st,S_ISDIR(st.st_mode))){ok=NO;break;}
+        NSString *relative=[childPath substringFromIndex:root.length+1];
+        fingerprint[relative]=SCIActionStat(&st);
+        if(S_ISDIR(st.st_mode)){
+            int child=SCIOpenDirectoryChild(fd,name,childPath,protect,YES,nil,NO);
+            if(child<0){ok=NO;break;}
+            ok=SCIActionTree(child,childPath,root,protect,fingerprint,depth+1,token)&&SCIBinding(fd,name,child);
+            if(close(child)!=0)ok=NO;
+        }else{
+            int child=openat(fd,name.fileSystemRepresentation,O_RDONLY|O_NONBLOCK|O_NOFOLLOW|O_CLOEXEC);
+            struct stat check;
+            if(child<0){ok=NO;break;}
+            ok=fstat(child,&check)==0&&SCISameSnapshot(&st,&check)&&SCIActionNoACL(child);
+            if(close(child)!=0)ok=NO;
+        }
+        if(fstatat(fd,name.fileSystemRepresentation,&again,AT_SYMLINK_NOFOLLOW)!=0||!SCISameSnapshot(&st,&again))ok=NO;
+    }
+    if(closedir(stream)!=0)ok=NO;
+    struct stat after;
+    return ok&&!token.isCancelled&&fstat(fd,&after)==0&&SCISameSnapshot(&parent,&after);
+}
+NSDictionary *SCInspectionUserAppFingerprint(NSDictionary *row,NSArray<NSString *> *protections,SCCancellationToken *token){
+    if(token.isCancelled||![row[@"category"] isEqual:SCCategoryApplication])return nil;
+    NSString *home=SCIHome(nil);if(!home)return nil;
+    NSArray *protect=SCIPolicy(protections,home,nil);if(!protect)return nil;
+    NSString *path=row[@"path"],*root=[home stringByAppendingPathComponent:@"Applications"];
+    NSDictionary *fresh=SCIUserAppRow(path,home,protect,token);
+    if(!fresh||![fresh[@"bundleID"] isEqual:row[@"bundleID"]]||
+       ![fresh[@"inspectionDevice"] isEqual:row[@"inspectionDevice"]]||
+       ![fresh[@"inspectionInode"] isEqual:row[@"inspectionInode"]]||
+       ![fresh[@"inspectionOwner"] isEqual:row[@"inspectionOwner"]])return nil;
+    int fd=SCIOpenRoot(root,protect,nil,NO);if(fd<0)return nil;
+    int app=SCIOpenDirectoryChild(fd,path.lastPathComponent,path,protect,YES,nil,NO);
+    NSMutableDictionary *fingerprint=[NSMutableDictionary dictionary];
+    BOOL ok=NO;struct stat st;
+    if(app>=0){
+        ok=fstat(app,&st)==0&&SCIRowIdentity(row,&st)&&SCIActionStatOK(&st,YES);
+        if(ok){fingerprint[@""]=SCIActionStat(&st);
+            ok=SCIActionTree(app,path,path,protect,fingerprint,0,token)&&SCIBinding(fd,path.lastPathComponent,app)&&SCIRootStable(fd,root,protect,nil);}
+        if(close(app)!=0)ok=NO;
+    }
+    if(close(fd)!=0)ok=NO;
+    return ok&&!token.isCancelled?[fingerprint copy]:nil;
+}
+NSString *SCInspectionMoveConfirmedAppToTrash(NSDictionary *row,NSArray<NSString *> *protections,NSDictionary *fingerprint,SCCancellationToken *token){
+    NSString *home=SCIHome(nil);if(!home||token.isCancelled||!SCManagementAllowsOrdinaryMigration(token))return @"inspection.actions.refused";
+    NSArray *protect=SCIPolicy(protections,home,nil);if(!protect)return @"inspection.actions.refused";
+    NSString *path=row[@"path"],*root=[home stringByAppendingPathComponent:@"Applications"];
+    if(![path isKindOfClass:NSString.class]||![path.stringByDeletingLastPathComponent isEqual:root]||
+       ![SCInspectionUserAppFingerprint(row,protections,token) isEqual:fingerprint])return @"inspection.actions.refused";
+    NSString *trash=[home stringByAppendingPathComponent:@".Trash"];
+    NSArray *trashPolicy=SCIFixedInventoryPolicy(protect,trash);
+    int parent=SCIOpenRoot(root,protect,nil,NO),destination=SCIOpenRoot(trash,trashPolicy,nil,NO);
+    int app=parent>=0?SCIOpenDirectoryChild(parent,path.lastPathComponent,path,protect,YES,nil,NO):-1;
+    NSString *outcome=@"inspection.actions.refused";
+    struct stat source={0},dest={0},post={0},gone={0};
+    if(parent>=0&&destination>=0&&app>=0&&fstat(app,&source)==0&&fstat(destination,&dest)==0&&
+       SCIRowIdentity(row,&source)&&SCIActionStatOK(&source,YES)&&dest.st_uid==geteuid()&&!(dest.st_mode&0077)&&
+       dest.st_dev==source.st_dev&&SCIActionNoACL(destination)&&SCIBinding(parent,path.lastPathComponent,app)&&
+       SCIRootStable(parent,root,protect,nil)&&SCIRootStable(destination,trash,trashPolicy,nil)&&
+       [SCInspectionUserAppFingerprint(row,protections,token) isEqual:fingerprint]&&!token.isCancelled){
+        NSURL *result=nil;
+        // Native Trash still resolves a pathname, not an atomic compare and
+        // move. Hold source and destination descriptors, verify final identity,
+        // stop on any uncertainty, absolutely never retry or unlink.
+        BOOL moved=[[NSFileManager defaultManager] trashItemAtURL:[NSURL fileURLWithPath:path] resultingItemURL:&result error:NULL];
+        outcome=@"inspection.actions.uncertain";
+        if(moved&&result.isFileURL&&[result.path.stringByDeletingLastPathComponent isEqual:trash]&&SCIComponent(result.path.lastPathComponent)&&
+           SCIRootStable(parent,root,protect,nil)&&SCIRootStable(destination,trash,trashPolicy,nil)&&
+           fstatat(parent,path.lastPathComponent.fileSystemRepresentation,&gone,AT_SYMLINK_NOFOLLOW)!=0&&errno==ENOENT&&
+           fstatat(destination,result.path.lastPathComponent.fileSystemRepresentation,&post,AT_SYMLINK_NOFOLLOW)==0&&
+           SCISameIdentity(&source,&post)&&fstat(app,&gone)==0&&SCISameIdentity(&source,&gone))
+            outcome=@"inspection.actions.trashed";
+    }
+    if(app>=0)close(app);if(destination>=0)close(destination);if(parent>=0)close(parent);
+    return outcome;
+}
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+BOOL SCInspectionRemoveConfirmedLoginItem(NSDictionary *row,NSArray<NSString *> *protections){
+    if(![row[@"category"] isEqual:SCCategoryLogin]||![row[@"loginItemID"] isKindOfClass:NSNumber.class]||
+       ![row[@"loginSeed"] isKindOfClass:NSNumber.class]||![row[@"loginTarget"] isKindOfClass:NSDictionary.class])return NO;
+    NSString *home=SCIHome(nil);if(!home)return NO;
+    NSArray *protect=SCIPolicy(protections,home,nil);if(!protect)return NO;
+    NSDictionary *target=row[@"loginTarget"];
+    SCCancellationToken *token=[SCCancellationToken new];
+    if(!SCManagementAllowsOrdinaryMigration(token)||!SCInspectionUserAppFingerprint(target,protections,token))return NO;
+    LSSharedFileListRef list=LSSharedFileListCreate(kCFAllocatorDefault,kLSSharedFileListSessionLoginItems,NULL);
+    if(!list)return NO;
+    UInt32 seed=0;CFArrayRef items=LSSharedFileListCopySnapshot(list,&seed);
+    BOOL ok=NO;
+    if(items&&seed==[row[@"loginSeed"] unsignedIntValue]&&CFArrayGetCount(items)<=(CFIndex)SCIMaxEntries){
+        LSSharedFileListItemRef match=NULL;
+        for(CFIndex i=0;i<CFArrayGetCount(items);i++){
+            LSSharedFileListItemRef item=(LSSharedFileListItemRef)CFArrayGetValueAtIndex(items,i);
+            if(LSSharedFileListItemGetID(item)==[row[@"loginItemID"] unsignedIntValue]){
+                if(match){match=NULL;break;}match=item;
+            }
+        }
+        if(match){
+            CFURLRef resolved=LSSharedFileListItemCopyResolvedURL(match,kLSSharedFileListNoUserInteraction|kLSSharedFileListDoNotMountVolumes,NULL);
+            NSURL *url=resolved?CFBridgingRelease(resolved):nil;
+            NSDictionary *fresh=url.isFileURL?SCIUserAppRow(url.path,home,protect,token):nil;
+            if(fresh&&[fresh[@"path"] isEqual:target[@"path"]]&&[fresh[@"bundleID"] isEqual:target[@"bundleID"]]&&
+               [fresh[@"inspectionInode"] isEqual:target[@"inspectionInode"]]&&[fresh[@"inspectionDevice"] isEqual:target[@"inspectionDevice"]]){
+                // Use exact retained item from fresh same-seed list. OS decides
+                // current user permission. Never change launchd or profiles.
+                ok=LSSharedFileListItemRemove(list,match)==noErr;
+                if(ok){
+                    CFArrayRef after=LSSharedFileListCopySnapshot(list,NULL);
+                    ok=after!=NULL;
+                    if(after){for(CFIndex i=0;i<CFArrayGetCount(after);i++){
+                            LSSharedFileListItemRef item=(LSSharedFileListItemRef)CFArrayGetValueAtIndex(after,i);
+                            if(LSSharedFileListItemGetID(item)==[row[@"loginItemID"] unsignedIntValue])ok=NO;
+                        }CFRelease(after);}
+                }
+            }
+        }
+    }
+    if(items)CFRelease(items);CFRelease(list);return ok;
+}
+#pragma clang diagnostic pop

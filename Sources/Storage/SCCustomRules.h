@@ -55,4 +55,12 @@ FOUNDATION_EXPORT NSDictionary *SCPreviewCustomRule(NSDictionary *rule,
     NSURL *explicitlySelectedRoot, SCCancellationToken *token,
     NSArray<NSString *> *protections, SCIssueSink issue);
 
+// Strict backup envelope, local protections and custom rules only. Import
+// merges and refuses conflicting definitions; existing settings never removed.
+// Caller must show counts and obtain explicit confirmation. Restore compares
+// expected snapshots before making a single combined preference update.
+FOUNDATION_EXPORT NSData * _Nullable SCPreferencesBackupData(NSArray *protections,NSArray *rules,NSString **error);
+FOUNDATION_EXPORT NSDictionary * _Nullable SCPreferencesBackupParse(NSData *data,NSString **error);
+FOUNDATION_EXPORT NSDictionary * _Nullable SCPreferencesBackupMerge(NSDictionary *incoming,NSArray *currentProtections,NSArray *currentRules,NSString **error);
+FOUNDATION_EXPORT BOOL SCPreferencesBackupRestore(NSDictionary *incoming,NSArray *expectedProtections,NSArray *expectedRules,NSString **error);
 NS_ASSUME_NONNULL_END

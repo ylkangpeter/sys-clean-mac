@@ -212,7 +212,7 @@ NSArray<NSDictionary *> *SCCustomRulesImportJSON(NSData *data,NSString **error) 
 }
 NSArray<NSDictionary *> *SCLoadCustomRules(NSString **error) {
     SCSetRuleError(error,nil);
-    id stored=[[NSUserDefaults standardUserDefaults] objectForKey:SCCustomRulesKey];
+    id stored=SCStoredPreferenceSection(@"rules",SCCustomRulesKey);
     if(!stored)return @[];
     NSArray *rules=SCReadEnvelope(stored,error);
     if(!rules||!SCCustomRulesExportJSON(rules,error))return nil;
@@ -221,7 +221,7 @@ NSArray<NSDictionary *> *SCLoadCustomRules(NSString **error) {
 BOOL SCSaveCustomRules(NSArray<NSDictionary *> *rules,NSString **error) {
     SCSetRuleError(error,nil);
     NSArray *normal=SCNormalizeRules(rules,error);if(!normal||!SCCustomRulesExportJSON(normal,error))return NO;
-    [[NSUserDefaults standardUserDefaults] setObject:@{@"version":@1,@"rules":normal} forKey:SCCustomRulesKey];
+    if(!SCSetPreferenceSection(@"rules",@{@"version":@1,@"rules":normal})){SCSetRuleError(error,SCL(@"prefs.invalid"));return NO;}
     SCTrashInvalidatePreview();
     return YES;
 }
@@ -321,4 +321,69 @@ NSDictionary *SCPreviewCustomRule(NSDictionary *rule,NSURL *selected,SCCancellat
     out[@"rows"]=[rows copy];
     if(issue&&issueCount)issue(SCL(@"custom.rule.scan_issues"));
     return [out copy];
+}
+
+// The backup includes only these two settings groups. No history, scan results,
+// account identifiers, telemetry or implicit retention/cleanup authorizations.
+static NSDictionary *SCValidatedBackup(id value){
+    if(![value isKindOfClass:NSDictionary.class]||![[NSSet setWithArray:[value allKeys]] isEqualToSet:[NSSet setWithArray:@[@"version",@"protections",@"rules"]]]||
+       ![value[@"version"] isKindOfClass:NSNumber.class]||CFGetTypeID((__bridge CFTypeRef)value[@"version"])==CFBooleanGetTypeID()||
+       CFNumberIsFloatType((__bridge CFNumberRef)value[@"version"])||![value[@"version"] isEqual:@1])return nil;
+    id p=value[@"protections"];if(![p isKindOfClass:NSArray.class]||[p count]>256)return nil;
+    NSMutableOrderedSet *protections=[NSMutableOrderedSet orderedSet];
+    for(id e in p){if(!SCValidProtection(e)||[protections containsObject:e])return nil;[protections addObject:[e copy]];}
+    NSArray *rules=SCNormalizeRules(value[@"rules"],NULL);if(!rules||!SCCustomRulesExportJSON(rules,NULL))return nil;
+    return @{@"version":@1,@"protections":protections.array,@"rules":rules};
+}
+NSData *SCPreferencesBackupData(NSArray *protections,NSArray *rules,NSString **error){
+    SCSetRuleError(error,nil);
+    NSDictionary *backup=SCValidatedBackup(@{@"version":@1,@"protections":protections?:NSNull.null,@"rules":rules?:NSNull.null});
+    NSData *data=backup?[NSJSONSerialization dataWithJSONObject:backup options:NSJSONWritingSortedKeys|NSJSONWritingPrettyPrinted error:NULL]:nil;
+    if(!data||data.length>1024*1024){SCSetRuleError(error,SCL(@"prefs.invalid"));return nil;}return data;
+}
+NSDictionary *SCPreferencesBackupParse(NSData *data,NSString **error){
+    SCSetRuleError(error,nil);
+    if(![data isKindOfClass:NSData.class]||!data.length||data.length>1024*1024){SCSetRuleError(error,SCL(@"prefs.invalid"));return nil;}
+    NSString *string=[[NSString alloc]initWithData:data encoding:NSUTF8StringEncoding];NSUInteger i=0;
+    if(!string||!SCJSONUnique(string,&i,0)){SCSetRuleError(error,SCL(@"prefs.invalid"));return nil;}
+    SCJSONSkipWS(string,&i);
+    NSDictionary *backup=i==string.length?SCValidatedBackup([NSJSONSerialization JSONObjectWithData:data options:0 error:NULL]):nil;
+    if(!backup)SCSetRuleError(error,SCL(@"prefs.invalid"));
+    return backup;
+}
+NSDictionary *SCPreferencesBackupMerge(NSDictionary *incoming,NSArray *currentProtections,NSArray *currentRules,NSString **error){
+    SCSetRuleError(error,nil);
+    NSDictionary *other=SCValidatedBackup(incoming);
+    NSDictionary *current=SCValidatedBackup(@{@"version":@1,@"protections":currentProtections?:NSNull.null,@"rules":currentRules?:NSNull.null});
+    if(!other||!current){SCSetRuleError(error,SCL(@"prefs.invalid"));return nil;}
+    NSMutableOrderedSet *p=[NSMutableOrderedSet orderedSetWithArray:current[@"protections"]];
+    [p addObjectsFromArray:other[@"protections"]];
+    NSMutableArray *rules=[current[@"rules"] mutableCopy];
+    NSMutableDictionary *names=[NSMutableDictionary dictionary];
+    for(NSDictionary *r in rules) names[SCFold(r[@"name"])]=r;
+    for(NSDictionary *r in other[@"rules"]){
+        NSDictionary *existing=names[SCFold(r[@"name"])];
+        if(existing){if(![existing isEqual:r]){SCSetRuleError(error,SCL(@"prefs.conflict"));return nil;}}
+        else{[rules addObject:r];names[SCFold(r[@"name"])]=r;}
+    }
+    NSDictionary *merged=SCValidatedBackup(@{@"version":@1,@"protections":p.array,@"rules":rules});
+    if(!merged||!SCPreferencesBackupData(merged[@"protections"],merged[@"rules"],NULL)){SCSetRuleError(error,SCL(@"prefs.invalid"));return nil;}
+    return merged;
+}
+BOOL SCPreferencesBackupRestore(NSDictionary *incoming,NSArray *expectedProtections,NSArray *expectedRules,NSString **error){
+    SCSetRuleError(error,nil);
+    @synchronized(NSUserDefaults.standardUserDefaults){
+        NSArray *saved=SCLoadSavedProtections(),*rules=SCLoadCustomRules(NULL);
+        if(!saved||!rules||![saved isEqual:expectedProtections]||![rules isEqual:expectedRules]){
+            SCSetRuleError(error,SCL(@"prefs.changed"));return NO;
+        }
+        NSDictionary *merged=SCPreferencesBackupMerge(incoming,saved,rules,error);
+        if(!merged)return NO;
+        NSMutableOrderedSet *effective=[NSMutableOrderedSet orderedSetWithArray:merged[@"protections"]];
+        [effective addObjectsFromArray:SCSessionIgnoredPaths()];
+        if(effective.count>256||!SCSetPreferencesBackupSections(merged[@"protections"],@{@"version":@1,@"rules":merged[@"rules"]})){
+            SCSetRuleError(error,SCL(@"prefs.invalid"));return NO;
+        }
+        SCTrashInvalidatePreview();return YES;
+    }
 }

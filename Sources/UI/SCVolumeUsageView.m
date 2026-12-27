@@ -180,12 +180,24 @@ static NSColor *ObservedColor(NSUInteger index){
 @interface SCObservedGraph : NSView
 @property(nonatomic,copy) NSArray<NSDictionary *> *segments;
 @property(nonatomic,copy) NSArray<NSDictionary *> *tiles;
+@property(nonatomic,copy) void (^directorySelected)(NSArray<NSString *> *);
 @end
 @implementation SCObservedGraph
 - (BOOL)isFlipped{return YES;}
 - (BOOL)isOpaque{return NO;}
 - (void)setSegments:(NSArray<NSDictionary *> *)segments{_segments=[segments copy];self.needsDisplay=YES;}
 - (void)setTiles:(NSArray<NSDictionary *> *)tiles{_tiles=[tiles copy];self.needsDisplay=YES;}
+- (void)mouseDown:(NSEvent *)event{
+    if(!self.directorySelected||!self.tiles.count)return;
+    NSPoint p=[self convertPoint:event.locationInWindow fromView:nil];NSRect bounds=self.bounds;
+    if(NSIsEmptyRect(bounds)||!NSPointInRect(p,bounds))return;
+    for(NSDictionary *tile in self.tiles){
+        NSRect r=NSMakeRect([tile[@"x"] doubleValue]*bounds.size.width,[tile[@"y"] doubleValue]*bounds.size.height,
+            [tile[@"width"] doubleValue]*bounds.size.width,[tile[@"height"] doubleValue]*bounds.size.height);
+        NSArray *parts=tile[@"relativeComponents"];
+        if(NSPointInRect(p,r)&&[parts isKindOfClass:NSArray.class]&&parts.count){self.directorySelected(parts);return;}
+    }
+}
 - (void)drawRect:(NSRect)dirtyRect{
     (void)dirtyRect;NSRect b=self.bounds;if(NSIsEmptyRect(b))return;
     if(self.tiles.count){
@@ -250,6 +262,9 @@ static NSColor *ObservedColor(NSUInteger index){
         bottom.priority=NSLayoutPriorityDefaultHigh;bottom.active=YES;
     }return self;
 }
+- (void)setDirectorySelected:(void (^)(NSArray<NSString *> *))directorySelected{
+    _directorySelected=[directorySelected copy];self.graph.directorySelected=_directorySelected;
+}
 - (BOOL)isOpaque{return NO;}
 - (void)drawRect:(NSRect)dirtyRect{
     (void)dirtyRect;NSBezierPath *box=[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(self.bounds,0.5,0.5) xRadius:7 yRadius:7];
@@ -290,5 +305,65 @@ static NSColor *ObservedColor(NSUInteger index){
     self.note.stringValue=SCL(@"parity.space_map_note");
     if([snapshot[@"partial"] boolValue])self.note.stringValue=[self.note.stringValue stringByAppendingFormat:@" %@",SCL(@"parity.space_map_partial")];
     self.note.toolTip=self.note.stringValue;
+}
+- (void)showSpaceBranch:(NSDictionary *)branch{
+    NSArray *tiles=SCVolumeBranchTreemap(branch);
+    self.heading.stringValue=SCL(@"parity.space_map_title");self.graph.tiles=tiles;self.graph.segments=@[];
+    NSMutableArray *speech=[NSMutableArray array];
+    for(NSDictionary *tile in tiles)[speech addObject:[NSString stringWithFormat:@"%@ · %@",tile[@"name"]?:@"",SCFormatBytes(tile[@"logicalBytes"])]];
+    self.graph.accessibilityLabel=[speech componentsJoinedByString:@", "];
+    self.graph.toolTip=[NSString stringWithFormat:@"%@\n%@",SCL(@"space.tree.tile_hint"),self.graph.accessibilityLabel];
+    self.legend.stringValue=[NSString stringWithFormat:SCL(@"volume.space_scope"),SCFormatBytes(branch[@"logicalBytes"]),branch[@"path"]?:@""];
+    self.legend.toolTip=self.legend.stringValue;
+    NSString *note=[NSString stringWithFormat:@"%@ %@",SCL(@"parity.space_map_note"),SCL(@"space.tree.tile_hint")];
+    if([branch[@"partial"] boolValue])note=[note stringByAppendingFormat:@" %@",SCL(@"parity.space_map_partial")];
+    if([branch[@"omitted"] unsignedIntegerValue])note=[note stringByAppendingFormat:@" %@",SCL(@"space.tree.display_limited")];
+    self.note.stringValue=note;self.note.toolTip=note;
+}
+@end
+
+@interface SCVolumeTrendView ()
+@property(nonatomic,copy) NSDictionary *trend;
+@end
+@implementation SCVolumeTrendView
+- (instancetype)initWithFrame:(NSRect)frame trend:(NSDictionary *)trend{
+    if((self=[super initWithFrame:frame])){
+        _trend=[trend copy];self.accessibilityElement=YES;self.accessibilityRole=NSAccessibilityGroupRole;
+        NSMutableArray *labels=[NSMutableArray array];
+        for(NSDictionary *p in trend[@"points"])[labels addObject:[NSString stringWithFormat:@"%@ · %@",SCVolumeSnapshotDateLabel(p[@"timestamp"]),SCFormatBytes(p[@"logicalBytes"])]];
+        self.accessibilityLabel=[labels componentsJoinedByString:@", "];self.toolTip=self.accessibilityLabel;
+    }return self;
+}
+- (BOOL)isFlipped{return YES;}
+- (void)drawRect:(NSRect)dirtyRect{
+    (void)dirtyRect;[NSColor.controlBackgroundColor setFill];NSRectFill(self.bounds);
+    NSArray *points=self.trend[@"points"];if(points.count<2)return;
+    NSRect graph=NSMakeRect(70,14,MAX(0,self.bounds.size.width-86),MAX(0,self.bounds.size.height-48));
+    if(graph.size.width<20||graph.size.height<20)return;
+    double start=[points.firstObject[@"seconds"] doubleValue],end=[points.lastObject[@"seconds"] doubleValue];
+    long double minimum=[self.trend[@"minBytes"] unsignedLongLongValue],maximum=[self.trend[@"maxBytes"] unsignedLongLongValue];
+    if(!(end>start)||maximum<minimum)return;
+    NSDictionary *attr=@{NSFontAttributeName:[NSFont systemFontOfSize:10],NSForegroundColorAttributeName:NSColor.secondaryLabelColor};
+    [SCFormatBytes(self.trend[@"maxBytes"]) drawInRect:NSMakeRect(5,NSMinY(graph),63,16) withAttributes:attr];
+    [SCFormatBytes(self.trend[@"minBytes"]) drawInRect:NSMakeRect(5,NSMaxY(graph)-13,63,16) withAttributes:attr];
+    [NSColor.separatorColor setStroke];NSBezierPath *axes=[NSBezierPath bezierPath];
+    [axes moveToPoint:NSMakePoint(NSMinX(graph),NSMinY(graph))];[axes lineToPoint:NSMakePoint(NSMinX(graph),NSMaxY(graph))];
+    [axes lineToPoint:NSMakePoint(NSMaxX(graph),NSMaxY(graph))];[axes stroke];
+    NSMutableArray<NSValue *> *coordinates=[NSMutableArray array];NSBezierPath *line=[NSBezierPath bezierPath];line.lineWidth=2.2;
+    for(NSDictionary *p in points){
+        double t=([p[@"seconds"] doubleValue]-start)/(end-start);
+        long double v=[p[@"logicalBytes"] unsignedLongLongValue];
+        CGFloat y=maximum==minimum?NSMidY(graph):NSMaxY(graph)-(CGFloat)((v-minimum)/(maximum-minimum))*graph.size.height;
+        NSPoint location=NSMakePoint(NSMinX(graph)+t*graph.size.width,y);
+        if(coordinates.count)[line lineToPoint:location];else[line moveToPoint:location];
+        [coordinates addObject:[NSValue valueWithPoint:location]];
+    }
+    [NSColor.systemBlueColor setStroke];[line stroke];[NSColor.systemBlueColor setFill];
+    for(NSValue *value in coordinates){NSPoint p=value.pointValue;[[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(p.x-3,p.y-3,6,6)] fill];}
+    NSString *first=SCVolumeSnapshotDateLabel(points.firstObject[@"timestamp"]),*last=SCVolumeSnapshotDateLabel(points.lastObject[@"timestamp"]);
+    [first drawInRect:NSMakeRect(NSMinX(graph),NSMaxY(graph)+7,graph.size.width/2,20) withAttributes:attr];
+    NSMutableParagraphStyle *right=[NSMutableParagraphStyle new];right.alignment=NSTextAlignmentRight;
+    NSMutableDictionary *rightAttrs=[attr mutableCopy];rightAttrs[NSParagraphStyleAttributeName]=right;
+    [last drawInRect:NSMakeRect(NSMidX(graph),NSMaxY(graph)+7,graph.size.width/2,20) withAttributes:rightAttrs];
 }
 @end

@@ -4,6 +4,8 @@ NS_ASSUME_NONNULL_BEGIN
 // All production scan roots are derived from the current real account.
 // Returned immutable dictionaries are display snapshots, NOT cleanup authorization.
 // path/name/category/status/detail/risk, optional bytes,allocated,modified.
+// SCPageCleanup: fixed and narrowly recognized user-cache file candidates.
+// SCPageDeveloper: independent developer-cache candidate preview (not inventory).
 typedef void (^SCIssueSink)(NSString *);
 FOUNDATION_EXPORT NSArray<NSDictionary *> *SCAnalyze(NSString *page,
   SCCancellationToken *token, NSArray<NSString *> *protections,

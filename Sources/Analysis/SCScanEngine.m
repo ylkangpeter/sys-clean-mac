@@ -8,6 +8,9 @@
 #import <AppKit/AppKit.h>
 #include <sys/stat.h>
 #include <sys/mount.h>
+#include <sys/sysctl.h>
+#include <sys/proc.h>
+#include <dirent.h>
 #include <unistd.h>
 #include <fcntl.h>
 #include <pwd.h>
@@ -217,7 +220,10 @@ static BOOL OpenObserved(NSDictionary *row,NSArray *protections,BOOL content,Ope
     *out=f; return YES;
 fail: ReleaseFile(f); return NO;
 }
+static NSDictionary *ExpandedRuleForRow(NSDictionary *row);
+static BOOL ExpandedReview(NSDictionary *row,NSArray *protections,BOOL eligible);
 BOOL SCScanRowCanReveal(NSDictionary *row,NSArray<NSString *> *protections) {
+    if(ExpandedRuleForRow(row))return ExpandedReview(row,protections,NO);
     OpenFile f; if(!OpenObserved(row,protections,NO,&f)) return NO;
     ReleaseFile(f); return YES;
 }
@@ -280,12 +286,301 @@ static BOOL FixedTrashCandidate(NSDictionary *r,NSString *name,SCFileIdentity *i
     // unobserved activity and requires closing the associated applications.
     return YES;
 }
+// Expanded registry: exact current-account cache roots and recognized leaf
+// layouts. No external paths, process arguments, file contents or delete calls.
+// Even if a cache is rebuildable, removing it may require network/rebuild work.
+static NSArray<NSDictionary *> *ExpandedRules(void) {
+    static NSArray *rules;static dispatch_once_t once;
+    dispatch_once(&once,^{
+        NSMutableArray *r=[NSMutableArray array];
+        void (^add)(NSString *,NSString *,NSString *,NSString *,NSArray *,BOOL)=
+        ^(NSString *key,NSString *relative,NSString *shape,NSString *bundle,NSArray *processes,BOOL developer){
+            [r addObject:@{@"id":[@"cache.expanded." stringByAppendingString:key],
+                @"relative":[relative componentsSeparatedByString:@"/"],@"shape":shape,
+                @"bundle":bundle,@"processes":processes,@"developer":@(developer),@"age":@30}];
+        };
+        add(@"npm",@".npm/_cacache/content-v2/sha512",@"npm",@"",@[@"node",@"npm",@"npx",@"yarn",@"pnpm",@"bun"],YES);
+        add(@"pip", @"Library/Caches/pip/wheels",@"pip",@"",@[@"python",@"pip",@"uv",@"conda",@"pypy"],YES);
+        add(@"yarn",@".yarn/berry/cache",@"zip",@"",@[@"node",@"npm",@"npx",@"yarn",@"pnpm",@"bun"],YES);
+        add(@"gradle",@".gradle/caches/modules-2/files-2.1",@"gradle",@"",@[@"java",@"gradle",@"kotlin",@"studio",@"idea"],YES);
+        add(@"go", @"Library/Caches/go-build",@"go",@"",@[@"go",@"compile",@"link",@"cgo",@"gopls"],YES);
+        for(NSString *profile in @[@"Default",@"Profile 1",@"Profile 2",@"Profile 3",@"Profile 4",@"Profile 5"]){
+            NSString *suffix=[profile stringByReplacingOccurrencesOfString:@" " withString:@"_"];
+            for(NSString *scope in @[@"Cache/Cache_Data",@"Code Cache/js",@"Code Cache/wasm"]){
+                NSString *kind=[scope stringByReplacingOccurrencesOfString:@"/" withString:@"_"];
+                kind=[kind stringByReplacingOccurrencesOfString:@" " withString:@"_"];
+                add([NSString stringWithFormat:@"chrome.%@.%@",suffix,kind],
+                    [NSString stringWithFormat:@"Library/Caches/Google/Chrome/%@/%@",profile,scope],
+                    @"simple",@"com.google.Chrome",@[@"chrome",@"google chrome",@"chromium",@"crashpad"],NO);
+                add([NSString stringWithFormat:@"edge.%@.%@",suffix,kind],
+                    [NSString stringWithFormat:@"Library/Caches/Microsoft Edge/%@/%@",profile,scope],
+                    @"simple",@"com.microsoft.edgemac",@[@"microsoft edge",@"msedge",@"edge",@"crashpad"],NO);
+            }
+        }
+        // Electron's simple cache files only; do not enumerate extensions,
+        // application workspace data, histories, storage or session databases.
+        for(NSString *scope in @[@"Cache/Cache_Data",@"Code Cache/js",@"Code Cache/wasm"]){
+            NSString *kind=[scope stringByReplacingOccurrencesOfString:@"/" withString:@"_"];
+            kind=[kind stringByReplacingOccurrencesOfString:@" " withString:@"_"];
+            add([@"vscode." stringByAppendingString:kind],
+                [@"Library/Application Support/Code/" stringByAppendingString:scope],
+                @"simple",@"com.microsoft.VSCode",@[@"code",@"visual studio",@"electron",@"node",@"crashpad"],YES);
+        }
+        rules=[r copy];
+    });return rules;
+}
+static NSDictionary *ExpandedRuleForRow(NSDictionary *row) {
+    for(NSDictionary *r in ExpandedRules())if([r[@"id"] isEqual:row[@"rule"]])return r;
+    return nil;
+}
+static BOOL CacheHex(NSString *s,NSUInteger n){
+    if(s.length!=n)return NO;
+    for(NSUInteger k=0;k<n;k++){
+        unichar c=[s characterAtIndex:k];
+        if(!((c>='0'&&c<='9')||(c>='a'&&c<='f')||(c>='A'&&c<='F')))return NO;
+    }return YES;
+}
+static BOOL CachePart(NSString *s){
+    if(!s.length||s.length>255||[s hasPrefix:@"."]||[s hasSuffix:@"."])return NO;
+    for(NSUInteger k=0;k<s.length;k++){
+        unichar c=[s characterAtIndex:k];
+        if(!((c>='0'&&c<='9')||(c>='a'&&c<='z')||(c>='A'&&c<='Z')||
+            c=='.'||c=='_'||c=='-'||c=='+'||c=='@'))return NO;
+    }return YES;
+}
+// Prefix test used before opening any descendant directory. Tail paths must
+// have exactly the recognized depth and filename shape to become candidates.
+static BOOL CacheTail(NSDictionary *rule,NSArray<NSString *> *tail,BOOL leaf){
+    NSString *shape=rule[@"shape"];NSUInteger count=tail.count;
+    NSUInteger depth=[shape isEqual:@"npm"]?2:[shape isEqual:@"pip"]?4:
+        [shape isEqual:@"gradle"]?4:[shape isEqual:@"go"]?1:0;
+    if(count>(leaf?depth+1:depth)||(leaf&&count!=depth+1))return NO;
+    for(NSUInteger k=0;k<count;k++){
+        NSString *s=tail[k];if(!CachePart(s))return NO;
+        if(k<depth){
+            if([shape isEqual:@"npm"]||[shape isEqual:@"go"]){if(!CacheHex(s,2))return NO;}
+            if([shape isEqual:@"pip"]&& !CacheHex(s,k<3?2:56))return NO;
+            if([shape isEqual:@"gradle"]&&k==3&&!CacheHex(s,40))return NO;
+            // Do not traverse any dot-prefixed, private, unrecognized filename.
+            continue;
+        }
+        if([shape isEqual:@"npm"])return CacheHex(s,124);
+        if([shape isEqual:@"pip"])return [s hasSuffix:@".whl"];
+        if([shape isEqual:@"zip"])return [s hasSuffix:@".zip"];
+        if([shape isEqual:@"gradle"])return [@[@"jar",@"aar",@"pom",@"module",@"zip"] containsObject:s.pathExtension.lowercaseString];
+        if([shape isEqual:@"go"])return s.length==66&&CacheHex([s substringToIndex:64],64)&&
+            ([s hasSuffix:@"-a"]||[s hasSuffix:@"-d"]);
+        if([shape isEqual:@"simple"])return s.length==18&&CacheHex([s substringToIndex:16],16)&&
+            ([s hasSuffix:@"_0"]||[s hasSuffix:@"_1"]||[s hasSuffix:@"_s"]);
+        return NO;
+    }return !leaf;
+}
+static BOOL ExpandedProtected(NSDictionary *rule,NSString *rootPath,NSArray *protections){
+    for(NSString *p in protections){
+        if([p caseInsensitiveCompare:[@"rule:" stringByAppendingString:rule[@"id"]]]==NSOrderedSame||
+            ([rule[@"bundle"] length]&&[p caseInsensitiveCompare:[@"bundle:" stringByAppendingString:rule[@"bundle"]]]==NSOrderedSame))return YES;
+    }return SCPathIsProtected(rootPath,protections);
+}
+#ifdef SC_SCAN_TESTING
+// Default synthetic coverage has a known empty process view. Tests can inject
+// an active process or unknown evidence; production has no override seam.
+static BOOL SCTestExpandedProcessUnknown=NO;
+static NSSet<NSString *> *SCTestExpandedProcesses;
+#endif
+// Use bounded process-name/UID metadata, not command-lines or process
+// contents. This catches CLIs and helpers that NSWorkspace cannot observe.
+static NSSet<NSString *> *ExpandedProcessNames(void){
+#ifdef SC_SCAN_TESTING
+    if(SCTestBase)return SCTestExpandedProcessUnknown?nil:SCTestExpandedProcesses?:[NSSet set];
+#endif
+    int mib[]={CTL_KERN,KERN_PROC,KERN_PROC_ALL,0};size_t cap=0;
+    if(sysctl(mib,4,NULL,&cap,NULL,0)!=0||!cap||cap>32*1024*1024)return nil;
+    // Process count may grow between the sizing and read calls.
+    if(cap>32*1024*1024-65536)return nil;cap+=65536;
+    struct kinfo_proc *list=malloc(cap);if(!list)return nil;
+    size_t size=cap;NSMutableSet *names=[NSMutableSet set];
+    if(sysctl(mib,4,list,&size,NULL,0)!=0||size>cap||size%sizeof(*list)||!size){free(list);return nil;}
+    for(size_t k=0;k<size/sizeof(*list);k++){
+        struct kinfo_proc *p=&list[k];
+        if(p->kp_eproc.e_pcred.p_ruid!=getuid()&&p->kp_eproc.e_ucred.cr_uid!=getuid())continue;
+        size_t n=strnlen(p->kp_proc.p_comm,sizeof p->kp_proc.p_comm);
+        NSString *name=n?[[NSString alloc]initWithBytes:p->kp_proc.p_comm length:n encoding:NSUTF8StringEncoding]:nil;
+        if(!name.length){free(list);return nil;}
+        [names addObject:name.lowercaseString];
+    }
+    free(list);return [names copy];
+}
+static BOOL ExpandedInactive(NSDictionary *rule,NSSet *running,NSSet *processes){
+    if(!running||!processes||AppReportedRunning(rule[@"bundle"],running))return NO;
+    for(NSString *name in processes)for(NSString *prefix in rule[@"processes"]){
+        // Darwin can truncate p_comm. Treat short matching prefixes,
+        // helper names and ambiguous matches conservatively.
+        if([name isEqual:prefix]||[name hasPrefix:prefix]||
+            (prefix.length>=4&&[name containsString:prefix])||([name length]>=4&&[prefix hasPrefix:name]))return NO;
+    }return YES;
+}
+@interface SCCacheFrame : NSObject
+@property(nonatomic) int fd;
+@property(nonatomic) struct stat identity;
+@property(nonatomic,copy) NSString *leaf;
+@end
+@implementation SCCacheFrame
+- (instancetype)init{if((self=[super init]))_fd=-1;return self;}
+- (void)dealloc{if(_fd>=0)close(_fd);}
+@end
+static BOOL CacheNodeSame(struct stat a,struct stat b){
+    return a.st_dev==b.st_dev&&a.st_ino==b.st_ino&&a.st_mode==b.st_mode&&
+        a.st_uid==b.st_uid&&a.st_gid==b.st_gid&&a.st_flags==b.st_flags&&a.st_gen==b.st_gen;
+}
+static BOOL CacheChainStable(NSArray<SCCacheFrame *> *chain){
+    if(chain.count<3)return NO;
+    for(NSUInteger n=0;n<chain.count;n++){
+        SCCacheFrame *f=chain[n];struct stat live;
+        uid_t owner=n<2?TrustedAncestorOwner():getuid();
+        if(fstat(f.fd,&live)!=0||!CacheNodeSame(f.identity,live)||!SafeDir(f.fd,owner))return NO;
+        if(n&&(!Bound(chain[n-1].fd,f.leaf.fileSystemRepresentation,f.fd)||
+            (n>2&&!SameFS(chain[2].fd,f.fd))))return NO;
+    }return YES;
+}
+static SCCacheFrame *CacheOpenFrame(int parent,NSString *name,uid_t owner){
+    SCCacheFrame *f=[SCCacheFrame new];struct stat before,after;
+    const char *s=name.fileSystemRepresentation;if(!s)return nil;
+    if(fstatat(parent,s,&before,AT_SYMLINK_NOFOLLOW)!=0)return nil;
+    if(!S_ISDIR(before.st_mode)||before.st_uid!=owner||(before.st_mode&0022)){errno=EPERM;return nil;}
+    f.fd=openat(parent,s,dirFlags);if(f.fd<0)return nil;
+    if(!SafeDir(f.fd,owner)||fstat(f.fd,&after)!=0||!CacheNodeSame(before,after)||!Bound(parent,s,f.fd)){errno=EPERM;return nil;}
+    f.identity=after;f.leaf=name;return f;
+}
+static NSMutableArray<SCCacheFrame *> *CacheOpenRoot(NSString *home,NSDictionary *rule,BOOL *missing){
+    *missing=NO;NSString *base=@"/";
+#ifdef SC_SCAN_TESTING
+    if(SCTestBase)base=SCTestBase;
+#endif
+    if(!home.length)return nil;
+    NSMutableArray *chain=[NSMutableArray array];NSArray *parts=[@[base,@"Users",home.lastPathComponent] arrayByAddingObjectsFromArray:rule[@"relative"]];
+    for(NSUInteger n=0;n<parts.count;n++){
+        SCCacheFrame *f=CacheOpenFrame(n?[(SCCacheFrame *)chain.lastObject fd]:AT_FDCWD,parts[n],n<2?TrustedAncestorOwner():getuid());
+        if(!f){if(n>=3&&errno==ENOENT)*missing=YES;return nil;}
+        [chain addObject:f];
+        if(n>=2&&!CacheChainStable(chain)){errno=EPERM;return nil;}
+    }
+#ifdef SC_SCAN_TESTING
+    if(!SCTestBase)
+#endif
+    {
+        NSNumber *internal=nil;
+        if(![[NSURL fileURLWithPath:home] getResourceValue:&internal forKey:NSURLVolumeIsInternalKey error:NULL]||!internal.boolValue||
+            !CacheChainStable(chain))return nil;
+    }
+    return chain;
+}
+static BOOL CacheReviewIdentity(NSArray<SCCacheFrame *> *chain,NSString *name,SCFileIdentity *i){
+    if(!CacheChainStable(chain))return NO;
+    int parent=chain.lastObject.fd;const char *s=name.fileSystemRepresentation;struct stat st;
+    if(!s||fstatat(parent,s,&st,AT_SYMLINK_NOFOLLOW)!=0||!EqualSnapshot(st,i))return NO;
+    int fd=openat(parent,s,O_EVTONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);if(fd<0)return NO;
+    BOOL ok=SameFS(parent,fd)&&Bound(parent,s,fd)&&fstat(fd,&st)==0&&EqualSnapshot(st,i)&&CacheChainStable(chain);
+    close(fd);return ok;
+}
+static BOOL ExpandedEligible(NSDictionary *rule,SCFileIdentity *i,NSSet *running,NSSet *processes){
+    if(!i||i.ownerUID!=getuid()||i.linkCount!=1||i.fileFlags||i.fileKind!=SCFileKindRegular||(i.mode&07133))return NO;
+    NSDate *date=SCDateFromFileTimestamp(i.modificationTime);
+    return date&&-date.timeIntervalSinceNow>=[rule[@"age"] doubleValue]*86400&&ExpandedInactive(rule,running,processes);
+}
+static BOOL ExpandedReview(NSDictionary *row,NSArray *protections,BOOL eligible){
+    NSDictionary *rule=ExpandedRuleForRow(row);NSString *home=SCCurrentHome();
+    if(!rule||!home||!ProtectionSnapshotMatches(protections))return NO;
+    NSString *root=[home stringByAppendingPathComponent:[rule[@"relative"] componentsJoinedByString:@"/"]];
+    NSArray *tail=row[@"cacheTail"];if(![tail isKindOfClass:NSArray.class])return NO;
+    for(id p in tail)if(![p isKindOfClass:NSString.class])return NO;
+    if(!CacheTail(rule,tail,YES)||![tail.lastObject isEqual:row[@"name"]])return NO;
+    NSString *path=[root stringByAppendingPathComponent:[tail componentsJoinedByString:@"/"]];
+    SCFileIdentity *identity=row[@"identity"];
+    if(![identity isMemberOfClass:SCFileIdentity.class]||![path isEqual:row[@"path"]]||
+        ExpandedProtected(rule,root,protections)||SCPathIsProtected(path,protections)||SCProtectionMatchesExtension(path,protections)||
+        (eligible&&!ExpandedEligible(rule,identity,ObservedRunningBundleIDs(),ExpandedProcessNames())))return NO;
+    BOOL missing=NO;NSMutableArray<SCCacheFrame *> *chain=CacheOpenRoot(home,rule,&missing);
+    if(!chain)return NO;
+    for(NSUInteger n=0;n+1<tail.count;n++){
+        SCCacheFrame *d=CacheOpenFrame(chain.lastObject.fd,tail[n],getuid());
+        if(!d)return NO;[chain addObject:d];
+        if(!CacheChainStable(chain))return NO;
+    }
+    return CacheReviewIdentity(chain,tail.lastObject,identity)&&ProtectionSnapshotMatches(protections);
+}
+typedef struct {NSUInteger entries,rows;BOOL capped;} SCCacheBudget;
+static void ExpandedWalk(NSDictionary *rule,NSString *root,NSMutableArray<SCCacheFrame *> *chain,NSArray<NSString *> *tail,
+    NSArray *protections,NSSet *running,NSSet *processes,SCCancellationToken *token,
+    NSMutableArray *rows,SCCacheBudget *budget,SCIssueSink issue){
+    if(token.cancelled||budget->capped)return;
+    if(!CacheChainStable(chain)||!ProtectionSnapshotMatches(protections)){
+        issue(SCIncompleteIssue(SCL(@"cache.expanded.changed")));return;
+    }
+    // Each opened directory stream owns an independent descriptor.
+    int fd=openat(chain.lastObject.fd,".",dirFlags);DIR *d=fd>=0?fdopendir(fd):NULL;
+    if(!d){if(fd>=0)close(fd);issue(SCIncompleteIssue(SCL(@"cache.expanded.changed")));return;}
+    while(!token.cancelled&&!budget->capped) @autoreleasepool {
+        errno=0;struct dirent *ent=readdir(d);
+        if(!ent){if(errno)issue(SCIncompleteIssue(SCL(@"cache.expanded.changed")));break;}
+        if(!strcmp(ent->d_name,".")||!strcmp(ent->d_name,".."))continue;
+        if(++budget->entries>100000||budget->rows>=10000){budget->capped=YES;issue(SCIncompleteIssue(SCL(@"cache.expanded.limit")));break;}
+        NSString *name=[[NSString alloc]initWithBytes:ent->d_name length:ent->d_namlen encoding:NSUTF8StringEncoding];
+        if(!name||!CachePart(name))continue;
+        NSArray *next=[tail arrayByAddingObject:name];
+        BOOL possibleDir=CacheTail(rule,next,NO),possibleFile=CacheTail(rule,next,YES);
+        if(!possibleDir&&!possibleFile)continue;
+        NSString *path=[root stringByAppendingPathComponent:[next componentsJoinedByString:@"/"]];
+        if(SCPathIsProtected(path,protections)||(!possibleDir&&SCProtectionMatchesExtension(path,protections)))continue;
+        if(!CacheChainStable(chain)){issue(SCIncompleteIssue(SCL(@"cache.expanded.changed")));break;}
+        struct stat st;if(fstatat(chain.lastObject.fd,ent->d_name,&st,AT_SYMLINK_NOFOLLOW)!=0){
+            issue(SCIncompleteIssue(SCL(@"cache.expanded.changed")));continue;}
+        if(S_ISDIR(st.st_mode)&&possibleDir){
+            SCCacheFrame *f=CacheOpenFrame(chain.lastObject.fd,name,getuid());
+            if(!f){issue(SCIncompleteIssue(SCL(@"cache.expanded.changed")));continue;}
+            [chain addObject:f];ExpandedWalk(rule,root,chain,next,protections,running,processes,token,rows,budget,issue);
+            [chain removeLastObject];continue;
+        }
+        if(!possibleFile||!S_ISREG(st.st_mode))continue;
+        SCFileIdentity *i=Snapshot(st);
+        if(!i||!CacheReviewIdentity(chain,name,i))continue;
+        if(SCProtectionMatchesExtension(path,protections))continue;
+        BOOL eligible=ExpandedEligible(rule,i,running,processes);
+        NSDate *date=SCDateFromFileTimestamp(i.modificationTime);
+        NSString *status=SCL(eligible?@"cache.expanded.eligible":@"cache.expanded.blocked");
+        NSMutableDictionary *row=[@{@"id":NSUUID.UUID.UUIDString,@"rule":rule[@"id"],@"name":name,
+            @"path":path,@"cacheTail":next,@"category":SCCategoryCache,@"status":status,
+            @"detail":SCL(eligible?@"cache.expanded.detail":@"cache.expanded.blocked_detail"),
+            @"risk":SCL(@"analysis.unknown"),@"preview":@(eligible),@"bytes":@(i.logicalBytes),@"identity":i} mutableCopy];
+        if(i.allocatedBytes)row[@"allocated"]=i.allocatedBytes;if(date)row[@"modified"]=date;
+        NSDictionary *frozen=[row copy];[rows addObject:frozen];budget->rows++;
+        if(eligible){NSMapTable *issued=IssuedCleanupRows();@synchronized(issued){[issued setObject:CleanupIdentityCopy(i) forKey:frozen];}}
+    }
+    if(closedir(d)!=0||!CacheChainStable(chain))issue(SCIncompleteIssue(SCL(@"cache.expanded.changed")));
+}
+static NSArray *CollectExpanded(BOOL developer,SCCancellationToken *token,NSArray *protections,SCIssueSink issue){
+    NSString *home=SCCurrentHome();if(!home)return @[];
+    NSSet *running=ObservedRunningBundleIDs(),*processes=ExpandedProcessNames();
+    NSMutableArray *rows=[NSMutableArray array];SCCacheBudget budget={0,0,NO};
+    for(NSDictionary *rule in ExpandedRules()) @autoreleasepool{
+        if(token.cancelled||budget.capped)break;
+        if(developer&&![rule[@"developer"] boolValue])continue;
+        if(!ProtectionSnapshotMatches(protections)){issue(SCIncompleteIssue(SCL(@"cache.expanded.changed")));break;}
+        NSString *root=[home stringByAppendingPathComponent:[rule[@"relative"] componentsJoinedByString:@"/"]];
+        if(ExpandedProtected(rule,root,protections))continue;
+        BOOL missing=NO;NSMutableArray *chain=CacheOpenRoot(home,rule,&missing);
+        if(!chain){if(!missing)issue(SCIncompleteIssue([NSString stringWithFormat:SCL(@"cache.expanded.root_unverified"),rule[@"id"]]));continue;}
+        ExpandedWalk(rule,root,chain,@[],protections,running,processes,token,rows,&budget,issue);
+    }
+    return [rows copy];
+}
+
 BOOL SCScanRowCanTrash(NSDictionary *row,NSArray<NSString *> *protections) {
     if(getuid()!=geteuid()||geteuid()==0||![row isKindOfClass:NSDictionary.class]||
         ![row[@"preview"] isEqual:@YES]||!ProtectionSnapshotMatches(protections))return NO;
     NSMapTable *issued=IssuedCleanupRows();SCFileIdentity *baseline=nil;
     @synchronized(issued){baseline=[issued objectForKey:row];}
     if(!baseline||![baseline matchesSnapshot:row[@"identity"]])return NO;
+    if(ExpandedRuleForRow(row))return ExpandedReview(row,protections,YES);
     NSDictionary *rule=RuleForRow(row);
     if(!FixedTrashCandidate(rule,row[@"name"],baseline,ObservedRunningBundleIDs()))return NO;
     return SCScanRowCanReveal(row,protections);
@@ -460,10 +755,13 @@ NSArray<NSDictionary *> *SCAnalyze(NSString *page,SCCancellationToken *token,NSA
     if(!ProtectionSnapshotMatches(protections)){issue(SCIncompleteIssue(SCL(@"analysis.the.protection.list.failed.the.current.registration")));return @[];}
     if(largeMB<1||largeMB>102400||dupMB<1||dupMB>102400){issue(SCIncompleteIssue(SCL(@"analysis.analysis.threshold.is.out.of.range")));return @[];}
 #ifndef SC_SCAN_TESTING
-    if(![page isEqual:SCPageCleanup])return @[];
+    if(![page isEqual:SCPageCleanup]&&![page isEqual:SCPageDeveloper])return @[];
 #endif
     __block BOOL incomplete=NO;
-    NSArray *rows=Collect(token,protections,^(NSString *m){if(SCIsIncompleteIssue(m))incomplete=YES;issue(m);});
+    SCIssueSink observe=^(NSString *m){if(SCIsIncompleteIssue(m))incomplete=YES;issue(m);};
+    BOOL developer=[page isEqual:SCPageDeveloper];
+    NSArray *rows=developer?@[]:Collect(token,protections,observe);
+    if([page isEqual:SCPageCleanup]||developer)rows=[rows arrayByAddingObjectsFromArray:CollectExpanded(developer,token,protections,observe)];
     if(incomplete||token.isCancelled||!ProtectionSnapshotMatches(protections)){
         NSMapTable *issued=IssuedCleanupRows();
         @synchronized(issued){for(NSDictionary *r in rows)[issued removeObjectForKey:r];}

@@ -31,6 +31,8 @@ jobs:
         run: bash build.sh
       - name: Run isolated synthetic tests
         run: bash test.sh
+      - name: Run native CLI fixture tests
+        run: python3 Tests/test-cli.py --binary build/SysCleanMac.app/Contents/MacOS/SysCleanMac
       - name: Verify application bundle
         run: |
           set -euo pipefail

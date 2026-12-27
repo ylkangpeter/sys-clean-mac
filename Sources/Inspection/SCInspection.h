@@ -22,5 +22,11 @@ FOUNDATION_EXPORT BOOL SCInspectionRowCanReveal(NSDictionary *row, NSArray<NSStr
 
 // User-owned ordinary app only; permits Finder guidance, not deletion. MDM absence not established.
 FOUNDATION_EXPORT BOOL SCInspectionRowCanGuideUninstall(NSDictionary *row, NSArray<NSString *> *protections);
+// Action candidate snapshots from verified local user application and legacy
+// session Login Items. Metadata only; never sufficient mutation authorization.
+FOUNDATION_EXPORT NSDictionary * _Nullable SCInspectionUserAppFingerprint(NSDictionary *row,NSArray<NSString *> *protections,SCCancellationToken *token);
+// Removes an exact current user Login Item only after caller confirmation and
+// separate fresh management-negative check. No launchd changes.
+FOUNDATION_EXPORT BOOL SCInspectionRemoveConfirmedLoginItem(NSDictionary *row,NSArray<NSString *> *protections);
 NS_ASSUME_NONNULL_END
 #endif

@@ -1,0 +1,9 @@
+"sysdiag.sip" = "System Integrity Protection";
+"sysdiag.gatekeeper" = "Gatekeeper assessments";
+"sysdiag.filevault" = "FileVault";
+"sysdiag.local_snapshots" = "Time Machine startup-volume snapshots";
+"sysdiag.enabled" = "Reported enabled by macOS";
+"sysdiag.disabled" = "Reported disabled by macOS";
+"sysdiag.unknown_detail" = "Status unavailable or unrecognized; verify in macOS settings. No settings modified.";
+"sysdiag.snapshot_count" = "%lu observed local Time Machine snapshots. Not a size estimate; macOS manages their space automatically. Other APFS snapshots are not counted.";
+"sysdiag.snapshot_unknown" = "Local snapshot list unavailable or contains unrecognized records. No size or count inferred. Use Time Machine settings to review backups.";

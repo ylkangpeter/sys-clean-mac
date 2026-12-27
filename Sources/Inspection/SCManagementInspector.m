@@ -156,7 +156,7 @@ NSArray<NSDictionary *> *SCManagementRowsFromEvidence(NSData *enrollment,NSData 
 // enrollment and show configuration with stdout-xml. The latter is limited
 // to profiles visible to the current unprivileged user. No shell, no -all,
 // no other users, no install/remove/renew/sync/validate, no raw-output files.
-typedef NS_ENUM(NSUInteger,SCMTool){SCMToolEnrollment,SCMToolConfiguration,SCMToolOverrides,SCMToolTCP,SCMToolFirewall};
+typedef NS_ENUM(NSUInteger,SCMTool){SCMToolEnrollment,SCMToolConfiguration,SCMToolOverrides,SCMToolTCP,SCMToolFirewall,SCMToolPackageIDs};
 static NSData *SCMReadTool(SCMTool tool,SCCancellationToken *token) {
     if(token.isCancelled||getuid()!=geteuid()||geteuid()==0)return nil;
     int descriptors[2];
@@ -182,6 +182,7 @@ static NSData *SCMReadTool(SCMTool tool,SCCancellationToken *token) {
     char *overrideArgs[]={"launchctl","print-disabled","system",NULL};
     char *tcpArgs[]={"netstat","-an","-p","tcp",NULL};
     char *firewallArgs[]={"socketfilterfw","--getglobalstate",NULL};
+    char *pkgArgs[]={"pkgutil","--pkgs",NULL};
     const char *path=NULL;
     char **args=NULL;
     switch(tool){
@@ -190,6 +191,7 @@ static NSData *SCMReadTool(SCMTool tool,SCCancellationToken *token) {
         case SCMToolOverrides:path="/bin/launchctl";args=overrideArgs;break;
         case SCMToolTCP:path="/usr/sbin/netstat";args=tcpArgs;break;
         case SCMToolFirewall:path="/usr/libexec/ApplicationFirewall/socketfilterfw";args=firewallArgs;break;
+        case SCMToolPackageIDs:path="/usr/sbin/pkgutil";args=pkgArgs;break;
     }
     if(!path||!args)fail=EINVAL;
     if(!fail)fail=posix_spawn(&pid,path,&actions,NULL,args,env);
@@ -284,6 +286,26 @@ NSDictionary *SCManagementFirewallRowFromEvidence(NSData *data){
     else if([state isEqual:@"Firewall is enabled. (State = 2)"]||[state isEqual:@"Firewall is set to block all incoming connections. (State = 2)"])key=@"inspection.parity.firewall_blockall";
     return SCMRow(SCL(@"inspection.parity.firewall"),SCL(key?:@"inspection.parity.firewall_unknown"),SCL(key?@"management.observed":@"management.unknown"));
 }
+BOOL SCManagementOrdinaryActionEvidence(NSData *enrollment,NSData *configuration){
+    if(!enrollment.length||enrollment.length>SCMLimit||!configuration.length||configuration.length>SCMLimit)return NO;
+    NSString *status=[[NSString alloc]initWithData:enrollment encoding:NSUTF8StringEncoding];
+    NSUInteger dep=0,mdm=0;
+    for(NSString *line in [status componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet]){
+        if([line isEqual:@"Enrolled via DEP: No"])dep++;
+        else if([line isEqual:@"MDM enrollment: No"])mdm++;
+        else if(line.length)return NO;
+    }
+    if(dep!=1||mdm!=1)return NO;
+    NSDictionary *profiles=SCMDict([NSPropertyListSerialization propertyListWithData:configuration options:NSPropertyListImmutable format:NULL error:NULL]);
+    if(!profiles)return NO;
+    for(id key in profiles){NSArray *entries=SCMArray(profiles[key]);if(!entries||entries.count)return NO;}
+    return YES;
+}
+BOOL SCManagementAllowsOrdinaryMigration(SCCancellationToken *token){
+    if(![token isMemberOfClass:SCCancellationToken.class]||token.isCancelled)return NO;
+    NSData *enrollment=SCMReadTool(SCMToolEnrollment,token),*configuration=SCMReadTool(SCMToolConfiguration,token);
+    return !token.isCancelled&&SCManagementOrdinaryActionEvidence(enrollment,configuration);
+}
 NSArray<NSDictionary *> *SCInspectManagement(SCCancellationToken *token) {
     if(![token isMemberOfClass:SCCancellationToken.class]||token.isCancelled)return @[];
     NSData *enrollment=SCMReadTool(SCMToolEnrollment,token);
@@ -294,4 +316,24 @@ NSArray<NSDictionary *> *SCInspectManagement(SCCancellationToken *token) {
     NSData *firewall=SCMReadTool(SCMToolFirewall,token);
     NSArray *network=SCManagementNetworkRowsFromEvidence(overrides,tcp,token);
     return token.isCancelled?@[]:[[management arrayByAddingObjectsFromArray:network] arrayByAddingObject:SCManagementFirewallRowFromEvidence(firewall)];
+}
+
+NSArray<NSDictionary *> *SCManagementReceiptRows(NSData *data) {
+    NSString *text=data.length<=SCMLimit?[[NSString alloc]initWithData:data encoding:NSUTF8StringEncoding]:nil;
+    NSMutableArray *rows=[NSMutableArray array];
+    NSCharacterSet *safe=[NSCharacterSet characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-"];
+    NSUInteger omitted=0,seen=0;
+    for(NSString *line in [text componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet]){
+        if(!line.length)continue;
+        if(++seen>4096||line.length>192||[line rangeOfCharacterFromSet:safe.invertedSet].location!=NSNotFound){omitted++;continue;}
+        [rows addObject:@{@"name":line,@"path":@"",@"category":SCCategoryApplication,@"detail":SCL(@"inspection.actions.pkg_detail"),
+            @"status":SCL(@"management.observed"),@"risk":SCL(@"management.readonly")}];
+    }
+    [rows addObject:@{@"name":SCL(@"inspection.actions.pkg_receipts"),@"path":@"",@"category":SCCategoryScope,
+        @"detail":text?[NSString stringWithFormat:SCL(@"inspection.actions.pkg_scope"),(unsigned long)seen,(unsigned long)omitted]:SCL(@"inspection.actions.pkg_unknown"),
+        @"status":SCL(text?@"management.observed":@"management.unknown"),@"risk":SCL(@"management.readonly")}];
+    return rows;
+}
+NSArray<NSDictionary *> *SCInspectPackageReceipts(SCCancellationToken *token){
+    return token.isCancelled?@[]:SCManagementReceiptRows(SCMReadTool(SCMToolPackageIDs,token));
 }

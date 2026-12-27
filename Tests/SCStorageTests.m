@@ -87,6 +87,20 @@ int main(void){
         assert(!SCExportHistoryCSV(rows,YES,[NSURL fileURLWithPath:link],&error)&&error);
         assert(lstat(link.fileSystemRepresentation,&st)==0&&S_ISLNK(st.st_mode));
 
+        NSData *backup=[@"{\"version\":1,\"protections\":[],\"rules\":[]}" dataUsingEncoding:NSUTF8StringEncoding];
+        NSURL *backupURL=[NSURL fileURLWithPath:[fixture stringByAppendingPathComponent:@"preferences.json"]];
+        BOOL backupPublished=SCExportPrivateJSON(backup,backupURL,&error);
+        assert(backupPublished==trusted);
+        if(backupPublished){
+            assert([SCImportPrivateJSON(backupURL,&error) isEqual:backup]&&error==nil);
+            assert(!SCExportPrivateJSON([NSData dataWithBytes:"invalid" length:7],backupURL,&error));
+            assert([SCImportPrivateJSON(backupURL,&error) isEqual:backup]);
+        }
+        NSString *backupLink=[fixture stringByAppendingPathComponent:@"link.json"];
+        assert(symlink("preferences.json",backupLink.fileSystemRepresentation)==0);
+        assert(!SCImportPrivateJSON([NSURL fileURLWithPath:backupLink],&error)&&error);
+        assert(!SCExportPrivateJSON(backup,[NSURL fileURLWithPath:backupLink],&error)&&error);
+        assert(!SCImportPrivateJSON([NSURL URLWithString:@"https://invalid.example/preferences.json"],&error)&&error);
         NSMutableData *jsonl=[NSMutableData data];
         for(NSDictionary *r in rows){
             [jsonl appendData:[NSJSONSerialization dataWithJSONObject:r options:0 error:NULL]];

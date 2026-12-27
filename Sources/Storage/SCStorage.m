@@ -43,20 +43,92 @@ BOOL SCProtectionMatchesExtension(NSString *path,NSArray<NSString *> *protection
     }
     return NO;
 }
-NSArray<NSString *> *SCLoadProtections(void){
-    id list=[[NSUserDefaults standardUserDefaults] objectForKey:ProtectionKey];
+static NSString * const SCCombinedKey=@"SCPreferencesCombinedV1";
+static NSString * const SCRetentionKey=@"SCHistoryAutoRetentionV1";
+static NSArray<NSString *> *sessionPaths;
+id SCStoredPreferenceSection(NSString *section,NSString *legacyKey){
+    NSUserDefaults *d=NSUserDefaults.standardUserDefaults;
+    @synchronized(d){
+        id combined=[d objectForKey:SCCombinedKey];
+        if(!combined)return [d objectForKey:legacyKey];
+        if(![combined isKindOfClass:NSDictionary.class])return NSNull.null;
+        return combined[section]?:[d objectForKey:legacyKey];
+    }
+}
+BOOL SCSetPreferenceSection(NSString *section,id value){
+    NSUserDefaults *d=NSUserDefaults.standardUserDefaults;
+    @synchronized(d){
+        id combined=[d objectForKey:SCCombinedKey];
+        if(combined&&![combined isKindOfClass:NSDictionary.class])return NO;
+        NSMutableDictionary *next=combined?[combined mutableCopy]:[NSMutableDictionary dictionary];
+        next[section]=value;
+        [d setObject:[next copy] forKey:SCCombinedKey];
+        // The migrated section supersedes its legacy key. Remove that copy
+        // only once the combined store reports the complete new value.
+        BOOL ok=[[d objectForKey:SCCombinedKey] isEqual:next];
+        if(ok&&[section isEqual:@"protections"])[d removeObjectForKey:ProtectionKey];
+        if(ok&&[section isEqual:@"rules"])[d removeObjectForKey:@"SCCustomRulesV1"];
+        return ok;
+    }
+}
+BOOL SCSetPreferencesBackupSections(NSArray *protections,NSDictionary *ruleEnvelope){
+    NSUserDefaults *d=NSUserDefaults.standardUserDefaults;
+    @synchronized(d){
+        id combined=[d objectForKey:SCCombinedKey];
+        if(combined&&![combined isKindOfClass:NSDictionary.class])return NO;
+        NSMutableDictionary *next=combined?[combined mutableCopy]:[NSMutableDictionary dictionary];
+        next[@"protections"]=protections;next[@"rules"]=ruleEnvelope;
+        [d setObject:[next copy] forKey:SCCombinedKey];
+        BOOL ok=[[d objectForKey:SCCombinedKey] isEqual:next];
+        if(ok){[d removeObjectForKey:ProtectionKey];[d removeObjectForKey:@"SCCustomRulesV1"];}
+        return ok;
+    }
+}
+NSArray<NSString *> *SCLoadSavedProtections(void){
+    id list=SCStoredPreferenceSection(@"protections",ProtectionKey);
     if(!list)return @[];
     if(![list isKindOfClass:NSArray.class] || [list count]>256)return nil;
     NSMutableArray *snapshot=[NSMutableArray array];
     for(id entry in list){if(!SCValidProtection(entry))return nil;[snapshot addObject:[entry copy]];}
     return [snapshot copy];
 }
+NSArray<NSString *> *SCSessionIgnoredPaths(void){
+    @synchronized(NSUserDefaults.standardUserDefaults){return sessionPaths?:@[];}
+}
+NSArray<NSString *> *SCLoadProtections(void){
+    @synchronized(NSUserDefaults.standardUserDefaults){
+        NSArray *saved=SCLoadSavedProtections();if(!saved)return nil;
+        NSMutableOrderedSet *combined=[NSMutableOrderedSet orderedSetWithArray:saved];
+        [combined addObjectsFromArray:SCSessionIgnoredPaths()];
+        if(combined.count>256)return nil;
+        return combined.array;
+    }
+}
 BOOL SCSaveProtections(NSArray<NSString *> *entries){
     if(![entries isKindOfClass:NSArray.class]||entries.count>256)return NO;
     NSMutableArray *snapshot=[NSMutableArray array];
     for(id e in entries){if(!SCValidProtection(e))return NO;[snapshot addObject:[e copy]];}
-    [[NSUserDefaults standardUserDefaults] setObject:[snapshot copy] forKey:ProtectionKey];
-    return YES;
+    @synchronized(NSUserDefaults.standardUserDefaults){
+        NSMutableOrderedSet *effective=[NSMutableOrderedSet orderedSetWithArray:snapshot];
+        [effective addObjectsFromArray:SCSessionIgnoredPaths()];
+        if(effective.count>256)return NO;
+        return SCSetPreferenceSection(@"protections",[snapshot copy]);
+    }
+}
+BOOL SCAddProtectedPath(NSString *path,BOOL sessionOnly){
+    if(!SCValidProtection(path)||![path hasPrefix:@"/"]||[path isEqual:@"/"])return NO;
+    @synchronized(NSUserDefaults.standardUserDefaults){
+        NSArray *saved=SCLoadSavedProtections(),*effective=SCLoadProtections();
+        if(!saved||!effective||(![effective containsObject:path]&&effective.count>=256))return NO;
+        if(sessionOnly){if(![effective containsObject:path])sessionPaths=[SCSessionIgnoredPaths() arrayByAddingObject:[path copy]];return YES;}
+        return [saved containsObject:path]||SCSaveProtections([saved arrayByAddingObject:path]);
+    }
+}
+BOOL SCHistoryAutoRetentionEnabled(void){
+    return [NSUserDefaults.standardUserDefaults boolForKey:SCRetentionKey];
+}
+void SCSetHistoryAutoRetentionEnabled(BOOL enabled){
+    [NSUserDefaults.standardUserDefaults setBool:enabled forKey:SCRetentionKey];
 }
 static const int flags=O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK;
 static BOOL DirOK(int fd,uid_t owner,BOOL isPrivate){
@@ -116,6 +188,7 @@ BOOL SCAppendHistory(NSDictionary *entry,NSString **error){
     NSData *data=[NSJSONSerialization dataWithJSONObject:entry options:0 error:NULL];
     if(!data||data.length>4096){if(error)*error=SCL(@"storage.invalid.history.summary.format");return NO;}
     NSMutableData *line=[data mutableCopy];[line appendBytes:"\n" length:1];
+    if(SCHistoryAutoRetentionEnabled()&&!SCPruneHistory90Days([NSDate date],NULL,error))return NO;
     Store f; if(!OpenHistory(YES,YES,&f,error))return NO;
     struct stat s;BOOL ok=FileOK(f)&&ChainOK(f,SCCurrentHome())&&fstat(f.file,&s)==0&&s.st_size>=0&&(uint64_t)s.st_size<=SCHistoryLimit-line.length &&
         write(f.file,line.bytes,line.length)==(ssize_t)line.length && fsync(f.file)==0 && FileOK(f)&&ChainOK(f,SCCurrentHome());
@@ -165,6 +238,7 @@ static NSDictionary *HistoryLine(NSString *line){
 }
 NSArray<NSDictionary *> *SCReadHistory(NSString **error){
     if(error)*error=nil;
+    if(SCHistoryAutoRetentionEnabled()&&!SCPruneHistory90Days([NSDate date],NULL,error))return @[];
     Store f;if(!OpenHistory(NO,NO,&f,error))return @[];
     NSData *data=ReadHistoryData(f,NULL,error);Close(f);
     if(!data)return @[];
@@ -286,15 +360,15 @@ static BOOL ExportChainStable(ExportChain *chain,NSArray<NSString *> *parts){
     }
     return chain->count>0;
 }
-BOOL SCExportHistoryCSV(NSArray<NSDictionary *> *records,BOOL includePaths,NSURL *destination,NSString **error){
+static BOOL ExportPrivateFile(NSData *bytes,NSString *extension,NSURL *destination,NSString **error){
     if(error)*error=nil;
-    NSData *bytes=SCHistoryCSVData(records,includePaths,error);if(!bytes)return NO;
+    if(!bytes)return NO;
     ExportChain chain={.count=0};int fd=-1;BOOL created=NO,ok=NO;
     NSString *path=[destination isKindOfClass:NSURL.class]&&destination.isFileURL?destination.path:nil;
     NSArray<NSString *> *parts=path.length&&[path hasPrefix:@"/"]?[[path substringFromIndex:1] componentsSeparatedByString:@"/"]:nil;
     if(!parts.count||parts.count>65||path.length>16384)goto finish;
     for(NSString *part in parts)if(!ExportComponent(part))goto finish;
-    if(![parts.lastObject.pathExtension.lowercaseString isEqual:@"csv"])goto finish;
+    if(![parts.lastObject.pathExtension.lowercaseString isEqual:extension])goto finish;
     chain.fds[chain.count++]=open("/",flags);
     for(NSUInteger i=0;i+1<parts.count;i++){
         if(!ExportChainStable(&chain,parts))goto finish;
@@ -321,6 +395,44 @@ finish:
     // pathname; report the uncertainty so the user can inspect it.
     if(!ok&&error)*error=created?SCL(@"history.export_partial"):SCL(@"history.export_destination");
     return ok;
+}
+
+BOOL SCExportHistoryCSV(NSArray<NSDictionary *> *records,BOOL includePaths,NSURL *destination,NSString **error){
+    NSData *bytes=SCHistoryCSVData(records,includePaths,error);return bytes&&ExportPrivateFile(bytes,@"csv",destination,error);
+}
+BOOL SCExportPrivateJSON(NSData *data,NSURL *destination,NSString **error){
+    if(![data isKindOfClass:NSData.class]||!data.length||data.length>1024*1024){if(error)*error=SCL(@"prefs.invalid");return NO;}
+    return ExportPrivateFile(data,@"json",destination,error);
+}
+NSData *SCImportPrivateJSON(NSURL *source,NSString **error){
+    if(error)*error=nil;
+    ExportChain chain={.count=0};int fd=-1;NSData *result=nil;NSMutableData *data=nil;
+    NSString *path=[source isKindOfClass:NSURL.class]&&source.isFileURL?source.path:nil;
+    NSArray<NSString *> *parts=path.length&&[path hasPrefix:@"/"]?[[path substringFromIndex:1] componentsSeparatedByString:@"/"]:nil;
+    if(!parts.count||parts.count>65||path.length>16384)goto finish;
+    for(NSString *part in parts)if(!ExportComponent(part))goto finish;
+    if(![parts.lastObject.pathExtension.lowercaseString isEqual:@"json"])goto finish;
+    chain.fds[chain.count++]=open("/",flags);
+    for(NSUInteger i=0;i+1<parts.count;i++){
+        if(!ExportChainStable(&chain,parts))goto finish;
+        chain.fds[chain.count]=openat(chain.fds[chain.count-1],parts[i].fileSystemRepresentation,flags);
+        chain.count++;
+    }
+    if(!ExportChainStable(&chain,parts))goto finish;
+    int parent=chain.fds[chain.count-1];const char *name=parts.lastObject.fileSystemRepresentation;
+    fd=openat(parent,name,O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC);
+    struct stat before,after;
+    if(fd<0||fstat(fd,&before)!=0||!S_ISREG(before.st_mode)||before.st_uid!=getuid()||before.st_nlink!=1||
+        (before.st_mode&0022)||before.st_size<=0||before.st_size>1024*1024||!Same(parent,name,fd)||!SameFS(parent,fd))goto finish;
+    data=[NSMutableData dataWithLength:(NSUInteger)before.st_size];NSUInteger offset=0;
+    while(offset<data.length){ssize_t n=pread(fd,(unsigned char *)data.mutableBytes+offset,data.length-offset,(off_t)offset);
+        if(n<0&&errno==EINTR)continue;if(n<=0)goto finish;offset+=(NSUInteger)n;}
+    if(fstat(fd,&after)==0&&HistoryStatMatches(before,after)&&Same(parent,name,fd)&&ExportChainStable(&chain,parts))result=[data copy];
+finish:
+    if(fd>=0)close(fd);
+    for(NSUInteger i=chain.count;i>0;i--)if(chain.fds[i-1]>=0)close(chain.fds[i-1]);
+    if(!result&&error)*error=SCL(@"prefs.import_unreadable");
+    return result;
 }
 
 static NSData *PruneHistoryData(NSData *data,NSDate *now,NSUInteger *removed){

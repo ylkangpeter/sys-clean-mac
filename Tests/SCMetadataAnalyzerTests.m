@@ -111,10 +111,40 @@ static void Run(void) {
     CHECK([space[@"skipped"] unsignedIntegerValue]>=3); // hardlink alias, symlink, denied dir
     CHECK(issues.count>=3);
     CheckReadOnly(space);
+    NSDictionary *rootBranch=SCMetadataSpaceBranch(space,@[]),*systemBranch=SCMetadataSpaceBranch(space,@[@"System"]),
+        *videoBranch=SCMetadataSpaceBranch(space,@[@"System",@"Videos"]);
+    CHECK(rootBranch&&systemBranch&&videoBranch);
+    CHECK([rootBranch[@"logicalBytes"] unsignedLongLongValue]==known);
+    CHECK([systemBranch[@"logicalBytes"] unsignedLongLongValue]==4*M);
+    CHECK([videoBranch[@"logicalBytes"] unsignedLongLongValue]==4*M);
+    CHECK(SumRows(systemBranch,@"bytes")==4*M&&SumRows(videoBranch,@"bytes")==4*M);
+    NSDictionary *nestedBig=Find(videoBranch,@"largest.bin");CHECK(nestedBig!=nil);
+    CheckReadOnly(videoBranch);CHECK(SCMetadataRowCanReveal(nestedBig));
+    CHECK(!SCMetadataRowCanReview(nestedBig,@[]));
+    CHECK(!SCMetadataSpaceBranch(space,@[@"..",@"outside"]));
+    CHECK(!SCMetadataSpaceBranch(space,@[@"escape-link"]));
+    CHECK(!SCMetadataSpaceBranch(space,@[@"System",@"Videos",@"largest.bin"]));
+    CHECK([space[@"contentReadBytes"] unsignedLongLongValue]==0);
+
+    // A tree display cap must not falsify a complete root's observed totals.
+    // This unrelated fixture has one root child but five nested child files.
+    int treeRoot=Dir(fixture,"TreeBound");NEED(treeRoot>=0);
+    int treeChild=Dir(treeRoot,"Child");NEED(treeChild>=0);
+    for(int i=1;i<=5;i++){char name[24];snprintf(name,sizeof name,"file%d.bin",i);int fd=File(treeChild,name,i*128,(unsigned char)i);NEED(fd>=0);close(fd);}
+    NSString *treePath=[[base stringByDeletingLastPathComponent] stringByAppendingPathComponent:@"TreeBound"];
+    NSURL *treeURL=[NSURL fileURLWithPath:treePath isDirectory:YES];
+    NSDictionary *treeReport=SCMetadataTestAnalyze(treeURL,SCMetadataModeSpace,[SCCancellationToken new],0,issue,1000,64,2,200);
+    NSDictionary *childTree=SCMetadataSpaceBranch(treeReport,@[@"Child"]);
+    CHECK(![treeReport[@"partial"] boolValue]);CHECK([treeReport[@"logicalBytes"] unsignedLongLongValue]==15*128);
+    CHECK([treeReport[@"rows"] count]==1&&[treeReport[@"treeOmittedRows"] unsignedIntegerValue]==3);
+    CHECK(childTree&&[childTree[@"omitted"] unsignedIntegerValue]==3&&![childTree[@"partial"] boolValue]);
+    CHECK([childTree[@"rows"] count]==2&&[childTree[@"rows"][0][@"name"] isEqual:@"file5.bin"]);
+    CHECK([childTree[@"logicalBytes"] unsignedLongLongValue]==15*128&&[treeReport[@"contentReadBytes"] unsignedLongLongValue]==0);
+    close(treeChild);close(treeRoot);
 
     NSDictionary *large=SCMetadataAnalyze(url,SCMetadataModeLargeFiles,token,1,issue);
     CHECK([large[@"logicalBytes"] unsignedLongLongValue]==known);
-    CHECK([large[@"rows"] count]==3);
+    CHECK([large[@"rows"] count]==3);CHECK(!SCMetadataSpaceBranch(large,@[]));
     CHECK([large[@"rows"][0][@"name"] isEqual:@"largest.bin"]);
     CHECK(Find(large,@"outside-secret.bin")==nil&&Find(large,@"inaccessible.bin")==nil);
     CHECK(Find(large,@"small.bin")==nil);
@@ -154,7 +184,7 @@ static void Run(void) {
     CHECK(big!=nil);CHECK(SCMetadataRowCanReveal(big));CHECK(SCBroadRowCanReveal(big));
     NSMutableDictionary *forged=[big mutableCopy];forged[@"path"]=[base stringByAppendingPathComponent:@"../outside/outside-secret.bin"];
     CHECK(!SCMetadataRowCanReveal(forged));CHECK(!SCMetadataRowCanReveal([big mutableCopy]));
-    NEED(ftruncate(biggest,5*M)==0);CHECK(!SCMetadataRowCanReveal(big));
+    NEED(ftruncate(biggest,5*M)==0);CHECK(!SCMetadataRowCanReveal(big));CHECK(!SCMetadataRowCanReveal(nestedBig));
     NEED(ftruncate(biggest,4*M)==0); // only the fixture file; original data untouched
 
     // Lowered bounds are available only to this test binary.

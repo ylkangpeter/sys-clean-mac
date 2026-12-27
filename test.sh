@@ -30,13 +30,16 @@ run_test SCCoreTests "$core" Tests/SCCoreTests.m
 run_test SCPathPolicyTests "$core" "$policy" Tests/SCPathPolicyTests.m
 run_test SCReadOnlyWalkerTests -DSC_WALKER_SYNTHETIC_TEST "$core" "$policy" "$walker" Tests/SCReadOnlyWalkerTests.m
 run_test SCScanEngineTests "$core" "$policy" "$walker" "$storage" Tests/SCScanEngineTests.m
-run_test SCInspectionTests "$core" Tests/SCInspectionTests.m
+run_test SCInspectionTests "$core" "$management" Tests/SCInspectionTests.m
 run_test SCMetadataAnalyzerTests -DSC_METADATA_TESTING "$core" "$policy" "$walker" "$engine" "$storage" "$metadata" Tests/SCMetadataAnalyzerTests.m
 run_test SCManagementInspectorTests "$core" "$management" Tests/SCManagementInspectorTests.m
+run_test SCAppActionsTests "$core" "$management" Sources/Inspection/SCInspection.m Sources/Inspection/SCAppActions.m Tests/SCAppActionsTests.m
+run_test SCSystemStorageDiagnosticsTests "$core" Sources/Inspection/SCSystemStorageDiagnostics.m Tests/SCSystemStorageDiagnosticsTests.m
 run_test SCStorageTests -DSC_STORAGE_TESTING "$storage" Tests/SCStorageTests.m
 run_test SCVolumeSnapshotsTests "$core" Sources/Analysis/SCVolumeSnapshots.m Tests/SCVolumeSnapshotsTests.m
 run_test SCDeveloperInventoryTests -DSC_METADATA_TESTING "$core" "$metadata" Sources/Analysis/SCDeveloperInventory.m Tests/SCDeveloperInventoryTests.m
 run_test SCMigrationPlanTests -DSC_METADATA_TESTING "$core" "$metadata" Sources/Analysis/SCMigrationPlan.m Tests/SCMigrationPlanTests.m
+run_test SCMigrationCopyTests -DSC_MIGRATION_COPY_TESTING "$core" Sources/Analysis/SCMigrationCopy.m Tests/SCMigrationCopyTests.m
 run_test SCVolumeUsageTests Sources/Analysis/SCVolumeUsage.m Tests/SCVolumeUsageTests.m
 xcrun --sdk macosx clang -std=c11 -Wall -Wextra -Werror -I Sources/Analysis Tests/SCVolumeMathTests.c -o build/tests/SCVolumeMathTests
 build/tests/SCVolumeMathTests

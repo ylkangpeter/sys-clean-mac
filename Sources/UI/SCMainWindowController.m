@@ -6,10 +6,15 @@
 #import "SCVolumeSnapshots.h"
 #import "SCDeveloperInventory.h"
 #import "SCMigrationPlan.h"
+#import "SCMigrationCopyPanel.h"
 #import "SCCustomRules.h"
 #import "SCInspection.h"
+#import "SCPackageInventory.h"
+#import "SCUserAppActionController.h"
 #import "SCManagementInspector.h"
+#import "SCSystemStorageDiagnostics.h"
 #import "SCStorage.h"
+#import "SCPreferencesOperations.h"
 #import "SCTrashPlan.h"
 #import <sys/mount.h>
 #import <QuartzCore/QuartzCore.h>
@@ -24,9 +29,13 @@ static NSArray<NSString *> *Pages(void){
     return @[SCPageOverview,SCPageCleanup,SCPageSpace,SCPageLarge,SCPageDuplicates,SCPageApplications,SCPageStartup,SCPageSystem,SCPageHistory,SCPageSettings,SCPageDeveloper,SCPageMigration,SCPageCustomRules];
 }
 static BOOL BroadPage(NSString *p){return [@[SCPageSpace,SCPageLarge,SCPageDuplicates] containsObject:p?:@""];}
-static BOOL ReviewPage(NSString *p){return [@[SCPageCleanup,SCPageLarge,SCPageDuplicates,SCPageCustomRules] containsObject:p?:@""];}
+static BOOL ReviewPage(NSString *p){return [@[SCPageCleanup,SCPageLarge,SCPageDuplicates,SCPageCustomRules,SCPageDeveloper] containsObject:p?:@""];}
 static NSString *SizeText(NSNumber *num){
     return SCFormatBytes(num);
+}
+static NSString *SignedSize(NSNumber *number){
+    long long d=number.longLongValue;uint64_t n=d<0?(uint64_t)(-(d+1))+1:(uint64_t)d;
+    return [NSString stringWithFormat:@"%@%@",d<0?@"−":@"+",SizeText(@(n))];
 }
 static NSString *DateText(id obj){
     return SCFormatDate(obj);
@@ -147,6 +156,10 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
 @property(nonatomic,strong) NSButton *add;
 @property(nonatomic,strong) NSButton *remove;
 @property(nonatomic,strong) NSButton *options;
+@property(nonatomic,strong) NSButton *preferencesOperations;
+@property(nonatomic,strong) NSButton *protectSelectedPath;
+@property(nonatomic,strong) NSButton *developerCacheScan;
+@property(nonatomic) BOOL developerCacheMode;
 @property(nonatomic,strong) NSButton *scopeButton;
 @property(nonatomic,strong) NSButton *volumeButton;
 @property(nonatomic,strong) NSButton *accessButton;
@@ -156,6 +169,7 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
 @property(nonatomic,strong) NSButton *migrationSourceButton;
 @property(nonatomic,strong) NSButton *migrationDestinationButton;
 @property(nonatomic,strong) NSButton *migrationGuideButton;
+@property(nonatomic,strong) NSButton *migrationCopyButton;
 @property(nonatomic,strong) NSButton *osGuideButton;
 @property(nonatomic,strong) NSButton *customAdd;
 @property(nonatomic,strong) NSButton *customEdit;
@@ -170,6 +184,13 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
 @property(nonatomic,strong) NSStackView *scopeToolbar;
 @property(nonatomic,strong) NSStackView *extraToolbar;
 @property(nonatomic,copy) NSDictionary *spaceSnapshot;
+@property(nonatomic,copy) NSArray<NSString *> *spaceParts;
+@property(nonatomic,copy) NSDictionary *spaceBranch;
+@property(nonatomic,strong) NSButton *spaceOpen;
+@property(nonatomic,strong) NSButton *spaceUp;
+@property(nonatomic,strong) NSButton *spaceTrend;
+@property(nonatomic,strong) NSPopUpButton *spaceBreadcrumb;
+@property(nonatomic,strong) NSStackView *spaceNavigationToolbar;
 @property(nonatomic,copy) NSURL *migrationSource;
 @property(nonatomic,copy) NSURL *migrationDestination;
 @property(nonatomic,copy) NSArray<NSString *> *migrationGuide;
@@ -255,6 +276,11 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
     self.volumeUsage=[[SCVolumeUsageView alloc]initWithFrame:NSZeroRect];
     self.volumeUsage.hidden=YES;
     self.observedUsage=[[SCObservedUsageView alloc]initWithFrame:NSZeroRect];self.observedUsage.hidden=YES;
+    self.preferencesOperations=Button(SCL(@"prefs.title"),self,@selector(showPreferencesOperations:));
+    self.protectSelectedPath=Button(SCL(@"prefs.protect_path"),self,@selector(protectSelectedPath:));
+    self.developerCacheScan=Button(SCL(@"cache.expanded.scan"),self,@selector(scanDeveloperCaches:));
+    __weak SCMainWindowController *weakSelf=self;
+    self.observedUsage.directorySelected=^(NSArray<NSString *> *parts){[weakSelf drillSpaceFolder:parts];};
     self.scan=Button(SCL(@"ui.scan"),self,@selector(startScan:));self.cancel=Button(SCL(@"ui.cancel"),self,@selector(cancel:));
     self.locate=Button(SCL(@"ui.reveal.in.finder"),self,@selector(reveal:));self.preview=Button(SCL(@"ui.preview.selection"),self,@selector(preview:));
     self.trash=Button(SCL(@"ui.trash.disabled"),self,NULL);self.trash.enabled=NO;self.trash.hidden=YES;
@@ -266,9 +292,18 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
     self.verifyDuplicates=Button(SCL(@"parity.verify_duplicates"),self,@selector(verifyDuplicateContents:));
     self.saveSnapshot=Button(SCL(@"parity.save_snapshot"),self,@selector(saveSpaceSnapshot:));
     self.compareSnapshot=Button(SCL(@"parity.compare_snapshot"),self,@selector(compareSpaceSnapshot:));
+    self.spaceTrend=Button(SCL(@"space.trend.action"),self,@selector(showSpaceTrend:));
+    self.spaceOpen=Button(SCL(@"space.tree.open"),self,@selector(openSpaceFolder:));
+    self.spaceUp=Button(SCL(@"space.tree.up"),self,@selector(upSpaceFolder:));
+    self.spaceBreadcrumb=[[NSPopUpButton alloc]initWithFrame:NSZeroRect pullsDown:NO];
+    self.spaceBreadcrumb.target=self;self.spaceBreadcrumb.action=@selector(spaceBreadcrumbChanged:);
+    self.spaceBreadcrumb.accessibilityLabel=SCL(@"space.tree.breadcrumb");
+    self.spaceBreadcrumb.cell.lineBreakMode=NSLineBreakByTruncatingMiddle;
+    [self.spaceBreadcrumb.widthAnchor constraintLessThanOrEqualToConstant:400].active=YES;
     self.migrationSourceButton=Button(SCL(@"parity.choose_source"),self,@selector(chooseMigrationSource:));
     self.migrationDestinationButton=Button(SCL(@"parity.choose_destination"),self,@selector(chooseMigrationDestination:));
     self.migrationGuideButton=Button(SCL(@"parity.show_guide"),self,@selector(showMigrationGuide:));
+    self.migrationCopyButton=Button(SCL(@"migration.copy.panel_start"),self,@selector(showMigrationCopy:));
     self.osGuideButton=Button(SCL(@"parity.manage_in_macos"),self,@selector(showOSGuidance:));
     self.customAdd=Button(SCL(@"parity.custom_add"),self,@selector(addCustomRule:));
     self.customEdit=Button(SCL(@"parity.custom_edit"),self,@selector(editCustomRule:));
@@ -296,19 +331,20 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
     self.search.delegate=self;self.search.target=self;self.search.action=@selector(filter:);
     self.spinner=[NSProgressIndicator new];self.spinner.style=NSProgressIndicatorStyleSpinning;self.spinner.controlSize=NSControlSizeSmall;
     self.spinner.displayedWhenStopped=NO;
-    NSStackView *primary=[NSStackView stackViewWithViews:@[self.scan,self.cancel,self.locate,self.preview,self.add,self.remove,self.options,self.osGuideButton,self.customBack,self.spinner]];
-    self.scopeToolbar=[NSStackView stackViewWithViews:@[self.scopeButton,self.volumeButton,self.accessButton,self.verifyDuplicates,self.migrationSourceButton,self.migrationDestinationButton,self.migrationGuideButton,self.languageLabel,self.languagePopup,self.historyPeriod]];
-    self.extraToolbar=[NSStackView stackViewWithViews:@[self.saveSnapshot,self.compareSnapshot,self.customAdd,self.customEdit,self.customRemove,self.customImport,self.customExport,self.historyExport,self.historyPrune,self.historyClear]];
-    for(NSStackView *row in @[primary,self.scopeToolbar,self.extraToolbar]){
+    NSStackView *primary=[NSStackView stackViewWithViews:@[self.scan,self.cancel,self.locate,self.preview,self.add,self.remove,self.options,self.osGuideButton,self.customBack,self.protectSelectedPath,self.developerCacheScan,self.spinner]];
+    self.scopeToolbar=[NSStackView stackViewWithViews:@[self.scopeButton,self.volumeButton,self.accessButton,self.verifyDuplicates,self.migrationSourceButton,self.migrationDestinationButton,self.migrationGuideButton,self.migrationCopyButton,self.languageLabel,self.languagePopup,self.historyPeriod]];
+    self.extraToolbar=[NSStackView stackViewWithViews:@[self.saveSnapshot,self.compareSnapshot,self.spaceTrend,self.customAdd,self.customEdit,self.customRemove,self.customImport,self.customExport,self.historyExport,self.historyPrune,self.historyClear,self.preferencesOperations]];
+    self.spaceNavigationToolbar=[NSStackView stackViewWithViews:@[self.spaceUp,self.spaceBreadcrumb,self.spaceOpen]];
+    for(NSStackView *row in @[primary,self.scopeToolbar,self.extraToolbar,self.spaceNavigationToolbar]){
         row.detachesHiddenViews=YES;row.orientation=NSUserInterfaceLayoutOrientationHorizontal;
         row.spacing=5;row.alignment=NSLayoutAttributeCenterY;
         row.distribution=NSStackViewDistributionGravityAreas;
     }
-    NSStackView *toolbar=[NSStackView stackViewWithViews:@[primary,self.scopeToolbar,self.extraToolbar]];
+    NSStackView *toolbar=[NSStackView stackViewWithViews:@[primary,self.scopeToolbar,self.spaceNavigationToolbar,self.extraToolbar]];
     toolbar.orientation=NSUserInterfaceLayoutOrientationVertical;toolbar.alignment=NSLayoutAttributeLeading;
     toolbar.spacing=3;toolbar.detachesHiddenViews=YES;
     self.table=[NSTableView new];self.table.backgroundColor=NSColor.controlBackgroundColor;self.table.delegate=self;self.table.dataSource=self;self.table.rowHeight=28;
-    self.table.target=self;self.table.doubleAction=@selector(reveal:);self.table.usesAlternatingRowBackgroundColors=YES;
+    self.table.target=self;self.table.doubleAction=@selector(tableDoubleClicked:);self.table.usesAlternatingRowBackgroundColors=YES;
     self.table.allowsColumnReordering=NO;self.table.allowsMultipleSelection=NO;self.table.columnAutoresizingStyle=NSTableViewNoColumnAutoresizing;
     NSTableColumn *pick=Column(@"pick",SCL(@"ui.select"),64);
     NSButtonCell *checkbox=[[NSButtonCell alloc]init];[checkbox setButtonType:NSButtonTypeSwitch];checkbox.title=@"";
@@ -385,6 +421,7 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
        ![row[@"id"] isKindOfClass:NSString.class]||![row[@"id"] length])return NO;
     if([self.page isEqual:SCPageDuplicates]&&(!self.verifiedScan||![row[@"duplicateVerified"] boolValue]))return NO;
     if([self.page isEqual:SCPageCustomRules]&&!self.customResults)return NO;
+    if([self.page isEqual:SCPageDeveloper]&&!self.developerCacheMode)return NO;
     return YES;
 }
 - (void)tableView:(NSTableView *)tv willDisplayCell:(id)cell forTableColumn:(NSTableColumn *)col row:(NSInteger)row{
@@ -443,11 +480,13 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
     BOOL cleanup=[self.page isEqual:SCPageCleanup],settings=[self.page isEqual:SCPageSettings],broad=BroadPage(self.page);
     BOOL space=[self.page isEqual:SCPageSpace],dup=[self.page isEqual:SCPageDuplicates],history=[self.page isEqual:SCPageHistory];
     BOOL overview=[self.page isEqual:SCPageOverview],custom=[self.page isEqual:SCPageCustomRules],migration=[self.page isEqual:SCPageMigration];
-    BOOL customList=custom&&!self.customResults,review=ReviewPage(self.page)&&!customList&&(!dup||self.verifiedScan);
+    BOOL developer=[self.page isEqual:SCPageDeveloper];
+    BOOL customList=custom&&!self.customResults,review=ReviewPage(self.page)&&!customList&&(!dup||self.verifiedScan)&&(!developer||self.developerCacheMode);
     BOOL app=[self.page isEqual:SCPageApplications],startup=[self.page isEqual:SCPageStartup],system=[self.page isEqual:SCPageSystem];
     BOOL selected=self.table.selectedRow>=0&&self.table.selectedRow<(NSInteger)self.visible.count;
     self.scan.hidden=settings||history||(custom&&self.customResults);
-    self.scan.title=overview?SCL(@"ui.refresh"):(customList?SCL(@"parity.custom_preview"):SCL(@"ui.scan"));
+    self.scan.title=developer?SCL(@"cache.expanded.inventory"):(overview?SCL(@"ui.refresh"):(customList?SCL(@"parity.custom_preview"):SCL(@"ui.scan")));
+    self.developerCacheScan.hidden=!developer;self.developerCacheScan.enabled=!self.busy;
     self.scan.enabled=!self.busy&&(!broad||self.broadRoot!=nil)&&
         (!migration||(self.migrationSource&&self.migrationDestination))&&
         (!customList||(self.customValid&&selected&&[self.visible[self.table.selectedRow][@"rule"][@"enabled"] boolValue]));
@@ -457,14 +496,24 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
     self.preview.hidden=!review;self.preview.title=SCL(@"parity.review_trash");
     self.preview.enabled=!self.busy&&!self.partial&&self.selection.count>0;self.trash.hidden=YES;
     self.add.hidden=!settings;self.remove.hidden=!settings;self.options.hidden=!settings;
-    self.add.enabled=!self.busy;self.remove.enabled=!self.busy&&selected;self.options.enabled=!self.busy;
+    self.add.enabled=!self.busy;self.remove.enabled=!self.busy&&selected&&self.visible[self.table.selectedRow][@"protection"]!=nil;self.options.enabled=!self.busy;
+    self.preferencesOperations.hidden=!settings;self.preferencesOperations.enabled=!self.busy;
+    self.protectSelectedPath.hidden=!(broad||review||app||startup);
+    self.protectSelectedPath.enabled=!self.busy&&selected&&[self.visible[self.table.selectedRow][@"path"] hasPrefix:@"/"];
     self.scopeButton.hidden=!broad;self.volumeButton.hidden=!broad;self.accessButton.hidden=!broad;
     self.scopeButton.enabled=!self.busy;self.volumeButton.enabled=!self.busy;self.accessButton.enabled=!self.busy;
     self.verifyDuplicates.hidden=!dup;self.verifyDuplicates.enabled=!self.busy&&self.broadRoot!=nil;
-    self.saveSnapshot.hidden=!space;self.compareSnapshot.hidden=!space;
-    self.saveSnapshot.enabled=!self.busy&&self.spaceSnapshot!=nil;self.compareSnapshot.enabled=!self.busy&&self.spaceSnapshot!=nil;
+    self.saveSnapshot.hidden=!space;self.compareSnapshot.hidden=!space;self.spaceTrend.hidden=!space;
+    BOOL completeSnapshot=self.spaceSnapshot!=nil&&![self.spaceSnapshot[@"partial"] boolValue]&&[self.spaceSnapshot[@"hasBirthTime"] boolValue];
+    self.saveSnapshot.enabled=!self.busy&&self.spaceSnapshot!=nil;
+    self.compareSnapshot.enabled=!self.busy&&completeSnapshot;self.spaceTrend.enabled=!self.busy&&completeSnapshot;
+    self.spaceNavigationToolbar.hidden=!space||self.spaceBranch==nil;
+    self.spaceBreadcrumb.enabled=!self.busy&&self.spaceBranch!=nil;
+    self.spaceUp.enabled=!self.busy&&self.spaceParts.count>0;
+    self.spaceOpen.enabled=!self.busy&&space&&self.spaceBranch&&selected&&[self.visible[self.table.selectedRow][@"category"] isEqual:SCCategoryDirectory];
     self.migrationSourceButton.hidden=!migration;self.migrationDestinationButton.hidden=!migration;self.migrationGuideButton.hidden=!migration;
     self.migrationSourceButton.enabled=!self.busy;self.migrationDestinationButton.enabled=!self.busy;self.migrationGuideButton.enabled=!self.busy&&self.migrationGuide.count>0;
+    self.migrationCopyButton.hidden=!migration;self.migrationCopyButton.enabled=!self.busy&&self.migrationSource!=nil&&self.migrationDestination!=nil;
     self.osGuideButton.hidden=!(app||startup||system);self.osGuideButton.enabled=!self.busy;
     self.languagePopup.hidden=!settings;self.languageLabel.hidden=!settings;self.languagePopup.enabled=!self.busy;
     self.customAdd.hidden=!customList;self.customEdit.hidden=!customList;self.customRemove.hidden=!customList;
@@ -476,7 +525,7 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
     self.historyPeriod.enabled=self.historyValid;self.historyExport.enabled=self.historyValid&&self.filteredHistory.count>0;
     self.historyPrune.enabled=self.historyValid&&self.historyRecords.count>0;self.historyClear.enabled=self.historyValid&&self.historyRecords.count>0;
     self.scopeToolbar.hidden=!(broad||migration||settings||history);
-    self.extraToolbar.hidden=!(space||customList||history);
+    self.extraToolbar.hidden=!(space||customList||history||settings);
     [self.table tableColumnWithIdentifier:@"pick"].hidden=!review;
     if(self.busy)self.summary.stringValue=SCL(@"ui.reading.in.the.background.cancel.at.any");
     else if(cleanup&&self.rows.count)self.summary.stringValue=[NSString stringWithFormat:SCL(@"ui.observed.lu.skips.errors.lu.selected.lu"),
@@ -490,7 +539,7 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
          r[@"name"]?:@"",r[@"path"]?:@"",r[@"detail"]?:@"",r[@"status"]?:@""];
     }else {
         NSString *base=SCL(@"ui.read.only.tool.unknown.areas.are.not");
-        if([self.page isEqual:SCPageDeveloper])base=SCL(@"parity.developer_note");
+        if([self.page isEqual:SCPageDeveloper])base=SCL(self.developerCacheMode?@"cache.expanded.mode_note":@"parity.developer_note");
         else if([self.page isEqual:SCPageMigration]&&self.migrationGuide.count)base=[self.migrationGuide componentsJoinedByString:@"\n"];
         else if([self.page isEqual:SCPageCustomRules])base=self.customResults?SCL(@"parity.custom_results_note"):SCL(@"parity.custom_note");
         if(BroadPage(self.page)){
@@ -507,7 +556,7 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
 }
 - (void)loadPage{
     SCTrashInvalidatePreview();[self.selection removeAllObjects];self.rows=@[];self.broadSummary=nil;self.diagnostics=@[];self.issueCount=0;self.partial=NO;
-    self.verifiedScan=NO;self.spaceSnapshot=nil;self.customResults=NO;self.activeCustomRule=nil;self.activeCustomRoot=nil;
+    self.verifiedScan=NO;[self resetSpaceView];self.developerCacheMode=NO;self.customResults=NO;self.activeCustomRule=nil;self.activeCustomRoot=nil;
     self.migrationGuide=nil;
     self.heading.stringValue=SCPageLabel(self.page);self.search.stringValue=@"";[self updateSearchPrompt];
     BOOL showUsage=[self.page isEqual:SCPageLarge];
@@ -519,9 +568,12 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
 #endif
     self.summary.stringValue=SCL(@"ui.click.scan.to.inspect.the.permitted.scope");
     if([self.page isEqual:SCPageSettings]){
-        NSArray *p=SCLoadProtections();NSMutableArray *rows=[NSMutableArray array];
+        NSArray *p=SCLoadSavedProtections();NSMutableArray *rows=[NSMutableArray array];
         for(NSString *s in p){[rows addObject:@{@"name":s,@"path":[s hasPrefix:@"/"]?s:@"",
             @"category":SCCategoryProtection,@"status":SCL(@"ui.protected"), @"detail":SCL(@"ui.protection.takes.precedence.protected.paths.and.intersecting"),@"protection":s}];}
+        for(NSString *s in SCSessionIgnoredPaths()){
+            [rows addObject:@{@"name":s,@"path":s,@"category":SCCategoryProtection,@"status":SCL(@"prefs.ignore_session"),@"detail":SCL(@"prefs.path_added")}];
+        }
         if(!p)self.summary.stringValue=SCL(@"ui.protection.settings.are.damaged.scanning.stopped.restore");
         else self.summary.stringValue=[NSString stringWithFormat:SCL(@"ui.user.protections.lu.large.files.lu.mib"),(unsigned long)p.count,(unsigned long)self.largeMB,(unsigned long)self.dupMB];
         self.rows=rows;
@@ -591,7 +643,12 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
 - (void)startScan:(id)sender{
     (void)sender;if(self.busy)return;
     if([self.page isEqual:SCPageCustomRules]&&!self.customResults){[self previewCustomRule:nil];return;}
+    if([self.page isEqual:SCPageDeveloper])self.developerCacheMode=NO;
     [self startScanWithVerifiedDuplicates:NO];
+}
+- (void)scanDeveloperCaches:(id)sender{
+    (void)sender;if(self.busy||![self.page isEqual:SCPageDeveloper])return;
+    self.developerCacheMode=YES;[self startScanWithVerifiedDuplicates:NO];
 }
 - (void)verifyDuplicateContents:(id)sender{
     (void)sender;if(self.busy||![self.page isEqual:SCPageDuplicates]||!self.broadRoot)return;
@@ -605,11 +662,12 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
     if([self.page isEqual:SCPageOverview]){[self loadPage];return;}
     NSString *page=self.page;BOOL broad=BroadPage(page);
     BOOL migration=[page isEqual:SCPageMigration],developer=[page isEqual:SCPageDeveloper],custom=[page isEqual:SCPageCustomRules]&&self.customResults;
+    BOOL developerCache=developer&&self.developerCacheMode;
     NSURL *migrationSource=self.migrationSource,*migrationDestination=self.migrationDestination;
     NSDictionary *rule=self.activeCustomRule;NSURL *customRoot=self.activeCustomRoot;
     if(migration&&(!migrationSource||!migrationDestination))return;
     if(custom&&(!rule||!customRoot))return;
-    self.verifiedScan=verify&&[page isEqual:SCPageDuplicates];self.spaceSnapshot=nil;self.migrationGuide=nil;
+    self.verifiedScan=verify&&[page isEqual:SCPageDuplicates];[self resetSpaceView];self.migrationGuide=nil;
     [self hideObservedUsage];
     BOOL verified=self.verifiedScan;
     NSURL *scope=[self.broadRoot copy];
@@ -638,14 +696,16 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
                     NSUInteger minimum=mode==SCMetadataModeLargeFiles?large:(mode==SCMetadataModeSuspectedDuplicates?dup:0);
                     metadata=verified?SCMetadataAnalyzeVerifiedDuplicates(scope,token,minimum,YES,issue):SCMetadataAnalyze(scope,mode,token,minimum,issue);result=metadata[@"rows"];
                     if(!metadata||[metadata[@"partial"] boolValue])incomplete=YES;
-                }else if(developer){result=SCDeveloperInventory(token,issue);}
+                }else if(developer){result=developerCache?SCAnalyze(page,token,p,large,dup,issue):SCDeveloperInventory(token,issue);}
                 else if(migration){migrationPlan=SCMigrationPlan(migrationSource,migrationDestination,token,issue);result=migrationPlan[@"rows"];}
                 else if(custom){rulePlan=SCPreviewCustomRule(rule,customRoot,token,p,issue);result=rulePlan[@"rows"];
                     if(!rulePlan||[rulePlan[@"partial"] boolValue])incomplete=YES;}
                 else if([@[SCPageApplications,SCPageStartup,SCPageSystem] containsObject:page]){
                     result=SCInspect(page,token,p,issue);
+                    if([page isEqual:SCPageApplications]&&!token.isCancelled)
+                        result=[(result?:@[]) arrayByAddingObjectsFromArray:SCInspectPackageInventory(token,p)];
                     if([page isEqual:SCPageSystem]&&!token.isCancelled)
-                        result=[(result?:@[]) arrayByAddingObjectsFromArray:SCInspectManagement(token)];
+                        result=[[(result?:@[]) arrayByAddingObjectsFromArray:SCInspectManagement(token)] arrayByAddingObjectsFromArray:SCSystemStorageDiagnostics(token)];
                 }
                 else if([page isEqual:SCPageCleanup])result=SCAnalyze(page,token,p,large,dup,issue);
             }@catch(NSException *e){(void)e;issue(SCIncompleteIssue(SCL(@"ui.internal.task.exception.results.were.not.published")));result=@[];}
@@ -663,14 +723,16 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
             dispatch_async(dispatch_get_main_queue(),^{
                 if(![self.taskID isEqual:taskID])return;
                 self.busy=NO;self.token=nil;[self.spinner stopAnimation:nil];
-                BOOL stale=!broad&&!migration&&!developer&&![SCLoadProtections() isEqual:p];
+                BOOL stale=!broad&&!migration&&(!developer||developerCache)&&![SCLoadProtections() isEqual:p];
                 self.partial=cancelled||token.isCancelled||stale||incomplete;
                 self.rows=stale?@[]:finished;self.diagnostics=notes;self.issueCount=count;
                 if(broad){
                     self.broadSummary=metadata;
-                    if([page isEqual:SCPageSpace]&&!cancelled){
-                        self.spaceSnapshot=SCVolumeSnapshotFromReport(metadata?:@{});
-                        if(self.spaceSnapshot)[self showSpaceUsage:self.spaceSnapshot];
+                    if([page isEqual:SCPageSpace]){
+                        self.spaceSnapshot=(!cancelled&&!token.isCancelled)?SCVolumeSnapshotFromReport(metadata?:@{}):nil;
+                        // A cancellation or partial observation is still useful
+                        // read-only; do not save/compare it as a complete baseline.
+                        [self displaySpaceBranch:@[]];
                     }else if([page isEqual:SCPageLarge]&&[metadata[@"categoryLogicalBytes"] isKindOfClass:NSDictionary.class]){
                         [self showObservedCategories:metadata];
                     }
@@ -678,6 +740,9 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
                         cancelled||token.isCancelled?SCL(@"ui.canceled.partial.results"):(self.partial?SCL(@"ui.scope.finish_partial"):SCL(@"ui.scope.finish_complete")),
                         scope.path?:@"",(unsigned long)observed,(unsigned long)[metadata[@"visited"] unsignedIntegerValue],
                         (unsigned long)count,SizeText(metadata[@"logicalBytes"]),SizeText(metadata[@"allocatedBytes"])];
+                    if([page isEqual:SCPageSpace]&&self.spaceBranch){
+                        self.summary.stringValue=[self spaceBranchSummary:self.spaceBranch];
+                    }
                 }else if(migration){
                     self.migrationGuide=[migrationPlan[@"guide"] isKindOfClass:NSArray.class]?migrationPlan[@"guide"]:@[];
                     self.summary.stringValue=[NSString stringWithFormat:SCL(@"parity.migration_report"),migrationPlan[@"reason"]?:SCL(@"parity.operation_failed"),SizeText(migrationPlan[@"sourceBytes"]),SizeText(migrationPlan[@"destinationFreeBytes"])];
@@ -714,7 +779,7 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
     NSAlert *a=[NSAlert new];a.messageText=title;a.informativeText=info;[a addButtonWithTitle:SCL(@"ui.ok")];[a beginSheetModalForWindow:self.window completionHandler:nil];
 }
 - (void)preview:(id)sender{
-    (void)sender;if(self.busy||self.partial||!self.selection.count||!ReviewPage(self.page))return;
+    (void)sender;if(self.busy||self.partial||!self.selection.count||!ReviewPage(self.page)||([self.page isEqual:SCPageDeveloper]&&!self.developerCacheMode))return;
     if([self.page isEqual:SCPageCustomRules]&&![SCLoadCustomRules(NULL) isEqual:self.customRules]){
         SCTrashInvalidatePreview();[self loadPage];[self alert:SCL(@"parity.custom_preview") info:SCL(@"parity.rules_changed")];return;
     }
@@ -815,6 +880,78 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
     [self.observedUsage showSpaceSnapshot:snapshot];self.observedUsage.hidden=NO;
     self.observedHeight.constant=150;self.observedGap.constant=6;
 }
+- (void)resetSpaceView{
+    self.spaceSnapshot=nil;self.spaceBranch=nil;self.spaceParts=@[];
+    [self.spaceBreadcrumb removeAllItems];
+}
+- (NSString *)spaceBranchSummary:(NSDictionary *)branch{
+    NSString *summary=[NSString stringWithFormat:SCL(@"space.tree.summary"),branch[@"path"]?:@"",
+        SizeText(branch[@"logicalBytes"]),SizeText(branch[@"allocatedBytes"]),branch[@"fileCount"]?:@0];
+    summary=[summary stringByAppendingFormat:@" · %@",[NSString stringWithFormat:SCL(@"space.tree.coverage"),branch[@"visited"]?:@0,branch[@"skipped"]?:@0]];
+    if([branch[@"partial"] boolValue])summary=[summary stringByAppendingFormat:@" · %@",SCL(@"space.tree.incomplete")];
+    NSUInteger omitted=[branch[@"omitted"] unsignedIntegerValue];
+    if(omitted)summary=[summary stringByAppendingFormat:@" · %@",[NSString stringWithFormat:SCL(@"space.tree.omitted"),(unsigned long)omitted]];
+    if(![branch[@"relativeComponents"] count]&&
+       ([self.broadSummary[@"treeOmittedRows"] unsignedIntegerValue]||[self.broadSummary[@"treeOmittedBranches"] unsignedIntegerValue]))
+        summary=[summary stringByAppendingFormat:@" · %@",SCL(@"space.tree.display_limited")];
+    return summary;
+}
+- (BOOL)displaySpaceBranch:(NSArray<NSString *> *)parts{
+    if(self.busy||![self.page isEqual:SCPageSpace])return NO;
+    NSDictionary *branch=SCMetadataSpaceBranch(self.broadSummary,parts);
+    if(!branch)return NO;
+    self.spaceBranch=branch;self.spaceParts=[parts copy];self.rows=branch[@"rows"]?:@[];
+    self.search.stringValue=@"";
+    [self.spaceBreadcrumb removeAllItems];
+    NSString *base=self.broadSummary[@"scope"]?:@"";
+    for(NSUInteger i=0;i<=parts.count;i++){
+        NSArray *prefix=[parts subarrayWithRange:NSMakeRange(0,i)];
+        NSString *path=base;
+        for(NSString *piece in prefix)path=[path stringByAppendingPathComponent:piece];
+        NSMenuItem *item=[[NSMenuItem alloc]initWithTitle:path action:NULL keyEquivalent:@""];
+        item.representedObject=prefix;[self.spaceBreadcrumb.menu addItem:item];
+    }
+    [self.spaceBreadcrumb selectItemAtIndex:self.spaceBreadcrumb.numberOfItems-1];
+    self.spaceBreadcrumb.toolTip=branch[@"path"];
+    [self.observedUsage showSpaceBranch:branch];self.observedUsage.hidden=NO;
+    self.observedHeight.constant=150;self.observedGap.constant=6;
+    self.summary.stringValue=[self spaceBranchSummary:branch];
+    [self filter:nil];return YES;
+}
+- (void)drillSpaceFolder:(NSArray<NSString *> *)parts{
+    if(self.busy||![self.page isEqual:SCPageSpace]||!self.spaceBranch)return;
+    // Drill only into a displayed child directory from this immutable report.
+    // No user-typed path, outside-scope traversal or new scan is involved.
+    for(NSDictionary *row in self.spaceBranch[@"rows"]){
+        if([row[@"category"] isEqual:SCCategoryDirectory]&&[row[@"relativeComponents"] isEqual:parts]){
+            if(![self displaySpaceBranch:parts])[self alert:SCL(@"space.tree.open") info:SCL(@"space.tree.branch_unavailable")];
+            return;
+        }
+    }
+}
+- (void)openSpaceFolder:(id)sender{
+    (void)sender;NSInteger idx=self.table.selectedRow;
+    if(idx<0||idx>=(NSInteger)self.visible.count)return;
+    NSDictionary *row=self.visible[idx];
+    if([row[@"category"] isEqual:SCCategoryDirectory])[self drillSpaceFolder:row[@"relativeComponents"]];
+}
+- (void)upSpaceFolder:(id)sender{
+    (void)sender;if(self.busy||!self.spaceParts.count)return;
+    [self displaySpaceBranch:[self.spaceParts subarrayWithRange:NSMakeRange(0,self.spaceParts.count-1)]];
+}
+- (void)spaceBreadcrumbChanged:(NSPopUpButton *)sender{
+    if(self.busy||![self.page isEqual:SCPageSpace]||!self.spaceBranch)return;
+    NSArray *parts=sender.selectedItem.representedObject;
+    if(![parts isKindOfClass:NSArray.class]||parts.count>self.spaceParts.count)return;
+    if(![parts isEqual:[self.spaceParts subarrayWithRange:NSMakeRange(0,parts.count)]])return;
+    [self displaySpaceBranch:parts];
+}
+- (void)tableDoubleClicked:(id)sender{
+    NSInteger idx=self.table.selectedRow;
+    if([self.page isEqual:SCPageSpace]&&idx>=0&&idx<(NSInteger)self.visible.count&&
+       [self.visible[idx][@"category"] isEqual:SCCategoryDirectory]){[self openSpaceFolder:sender];return;}
+    [self reveal:sender];
+}
 - (void)showTextSheet:(NSString *)title info:(NSString *)info text:(NSString *)text{
     NSAlert *a=[NSAlert new];a.messageText=title;a.informativeText=info?:@"";
     NSTextView *content=[[NSTextView alloc]initWithFrame:NSMakeRect(0,0,560,240)];
@@ -844,12 +981,22 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
         self.migrationDestination=url;[self loadPage];
     }];
 }
+- (void)showMigrationCopy:(id)sender{
+    (void)sender;if(self.busy||![self.page isEqual:SCPageMigration]||!self.migrationSource||!self.migrationDestination)return;
+    SCShowMigrationCopyPanel(self.window,self.migrationSource,self.migrationDestination);
+}
 - (void)showMigrationGuide:(id)sender{
     (void)sender;if(self.busy||![self.page isEqual:SCPageMigration]||!self.migrationGuide.count)return;
     [self showTextSheet:SCL(@"parity.migration_guide") info:[NSString stringWithFormat:SCL(@"parity.migration_setup"),self.migrationSource.path?:SCL(@"parity.unknown_value"),self.migrationDestination.path?:SCL(@"parity.unknown_value")] text:[self.migrationGuide componentsJoinedByString:@"\n\n"]];
 }
 - (void)showOSGuidance:(id)sender{
     (void)sender;if(self.busy)return;
+    if(self.table.selectedRow>=0&&self.table.selectedRow<(NSInteger)self.visible.count){
+        NSDictionary *selected=self.visible[self.table.selectedRow];NSString *page=[self.page copy];
+        if(SCShowUserAppAction(self.window,selected,page,^BOOL{
+            NSInteger i=self.table.selectedRow;return !self.busy&&[self.page isEqual:page]&&i>=0&&i<(NSInteger)self.visible.count&&self.visible[i]==selected;
+        },^{if(!self.busy&&[self.page isEqual:page])[self loadPage];}))return;
+    }
     NSString *key=[self.page isEqual:SCPageApplications]?@"parity.apps_guidance":
        ([self.page isEqual:SCPageStartup]?@"parity.startup_guidance":@"parity.system_guidance");
     if([self.page isEqual:SCPageApplications]&&self.table.selectedRow>=0&&self.table.selectedRow<(NSInteger)self.visible.count){
@@ -876,38 +1023,76 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
         [self alert:SCL(@"parity.save_snapshot") info:saved?SCL(@"parity.save_snapshot_done"):(error?:SCL(@"parity.operation_failed"))];
     }];
 }
+- (void)presentSpaceComparison:(NSDictionary *)baseline current:(NSDictionary *)current selection:(NSDictionary *)selection{
+    NSDictionary *result=SCCompareVolumeSnapshots(baseline,current);
+    NSMutableArray *lines=[NSMutableArray array];
+    NSString *info=result[@"reason"]?:SCL(@"parity.compare_message");
+    if([result[@"comparable"] boolValue]){
+        NSString *span=[NSString stringWithFormat:SCL(@"space.compare.dates"),SCVolumeSnapshotDateLabel(baseline[@"timestamp"]),
+            SCVolumeSnapshotDateLabel(current[@"timestamp"])];
+        if(selection){
+            span=[span stringByAppendingFormat:@"\n%@",[NSString stringWithFormat:SCL(@"space.compare.span"),
+                [selection[@"actualSpanSeconds"] doubleValue]/86400.0,[selection[@"targetOffsetSeconds"] doubleValue]/86400.0]];
+        }
+        info=[NSString stringWithFormat:@"%@\n%@",info,span];
+        [lines addObject:[NSString stringWithFormat:SCL(@"parity.compare_line"),SCL(@"parity.total_logical"),SignedSize(result[@"deltaBytes"])]];
+    }
+    for(NSDictionary *row in result[@"rows"]){
+        NSString *line=[NSString stringWithFormat:SCL(@"parity.compare_line"),row[@"name"]?:@"",SignedSize(row[@"deltaBytes"])];
+        if([row[@"hotspot"] boolValue])line=[line stringByAppendingFormat:@" · %@",SCL(@"space.compare.hotspot")];
+        [lines addObject:line];
+    }
+    [self showTextSheet:SCL(@"parity.compare_results") info:info text:[lines componentsJoinedByString:@"\n"]];
+}
 - (void)compareSpaceSnapshot:(id)sender{
     (void)sender;if(self.busy||![self.page isEqual:SCPageSpace]||!self.spaceSnapshot)return;
-    NSDictionary *current=self.spaceSnapshot;NSString *error=nil;NSArray *snapshots=SCLoadVolumeSnapshots(&error);
-    if(!snapshots.count){[self alert:SCL(@"parity.compare_title") info:error?:SCL(@"parity.no_snapshots")];return;}
-    NSAlert *a=[NSAlert new];a.messageText=SCL(@"parity.compare_title");a.informativeText=SCL(@"parity.compare_message");
-    NSPopUpButton *picker=[[NSPopUpButton alloc]initWithFrame:NSMakeRect(0,0,520,30) pullsDown:NO];
-    for(NSDictionary *snapshot in snapshots){
-        NSString *title=[NSString stringWithFormat:@"%@ · %@",SCHistoryDateLabel(snapshot[@"timestamp"]),snapshot[@"scope"]?:@""];
-        // Entries may have the same title; use a distinct menu item rather
-        // than silently replacing another saved timestamp.
+    NSDictionary *current=self.spaceSnapshot;NSString *error=nil;NSArray *saved=SCLoadVolumeSnapshots(&error);
+    NSArray *eligible=SCVolumeEligibleBaselines(saved?:@[],current);
+    if(!eligible.count){[self alert:SCL(@"parity.compare_title") info:error?:SCL(@"space.compare.no_baseline")];return;}
+    NSAlert *a=[NSAlert new];a.messageText=SCL(@"parity.compare_title");a.informativeText=SCL(@"space.compare.choose");
+    NSPopUpButton *picker=[[NSPopUpButton alloc]initWithFrame:NSMakeRect(0,0,540,30) pullsDown:NO];
+    NSArray *labels=@[SCL(@"space.compare.prior"),SCL(@"space.compare.days7"),SCL(@"space.compare.days30")];
+    NSArray *days=@[@0,@7,@30];
+    for(NSUInteger i=0;i<days.count;i++){
+        NSDictionary *selection=SCVolumeChooseBaseline(eligible,current,[days[i] unsignedIntegerValue]);
+        if(!selection)continue;
+        NSString *title=[NSString stringWithFormat:@"%@ · %@",labels[i],SCVolumeSnapshotDateLabel(selection[@"baseline"][@"timestamp"])];
         NSMenuItem *item=[[NSMenuItem alloc]initWithTitle:title action:NULL keyEquivalent:@""];
-        item.representedObject=snapshot;[picker.menu addItem:item];
+        item.representedObject=selection;[picker.menu addItem:item];
+    }
+    [picker.menu addItem:[NSMenuItem separatorItem]];
+    for(NSDictionary *snapshot in eligible){
+        NSString *title=[NSString stringWithFormat:SCL(@"space.compare.custom"),SCVolumeSnapshotDateLabel(snapshot[@"timestamp"])];
+        NSMenuItem *item=[[NSMenuItem alloc]initWithTitle:title action:NULL keyEquivalent:@""];
+        item.representedObject=@{@"baseline":snapshot};[picker.menu addItem:item];
     }
     [picker selectItemAtIndex:0];a.accessoryView=picker;
     [a addButtonWithTitle:SCL(@"parity.compare_action")];[a addButtonWithTitle:SCL(@"ui.cancel")];
     [a beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response){
         if(response!=NSAlertFirstButtonReturn||self.spaceSnapshot!=current)return;
-        NSDictionary *baseline=picker.selectedItem.representedObject;
-        NSDictionary *result=SCCompareVolumeSnapshots(baseline?:@{},current);
-        NSMutableArray *lines=[NSMutableArray array];
-        if([result[@"comparable"] boolValue]){
-            long long d=[result[@"deltaBytes"] longLongValue];uint64_t magnitude=d<0?(uint64_t)(-(d+1))+1:(uint64_t)d;
-            [lines addObject:[NSString stringWithFormat:SCL(@"parity.compare_line"),SCL(@"parity.total_logical"),[NSString stringWithFormat:@"%@%@",d<0?@"−":@"+",SizeText(@(magnitude))]]];
-        }
-        for(NSDictionary *row in result[@"rows"]){
-            NSNumber *delta=row[@"deltaBytes"];long long d=delta.longLongValue;
-            uint64_t magnitude=d<0?(uint64_t)(-(d+1))+1:(uint64_t)d;
-            NSString *change=[NSString stringWithFormat:@"%@%@",d<0?@"−":@"+",SizeText(@(magnitude))];
-            [lines addObject:[NSString stringWithFormat:SCL(@"parity.compare_line"),row[@"name"]?:@"",change]];
-        }
-        [self showTextSheet:SCL(@"parity.compare_results") info:result[@"reason"]?:SCL(@"parity.compare_message") text:[lines componentsJoinedByString:@"\n"]];
+        NSDictionary *selection=picker.selectedItem.representedObject;
+        if(selection[@"baseline"])[self presentSpaceComparison:selection[@"baseline"] current:current
+            selection:selection[@"actualSpanSeconds"]?selection:nil];
     }];
+}
+- (void)showSpaceTrend:(id)sender{
+    (void)sender;if(self.busy||![self.page isEqual:SCPageSpace]||!self.spaceSnapshot)return;
+    NSString *error=nil;NSArray *saved=SCLoadVolumeSnapshots(&error);
+    NSDictionary *trend=SCVolumeTrend(saved?:@[],self.spaceSnapshot);NSArray *points=trend[@"points"];
+    if(![trend[@"available"] boolValue]){[self alert:SCL(@"space.trend.action") info:error?:SCL(@"space.compare.no_baseline")];return;}
+    NSAlert *a=[NSAlert new];a.messageText=SCL(@"space.trend.action");
+    a.informativeText=[NSString stringWithFormat:SCL(@"space.trend.summary"),(unsigned long)points.count,
+        [trend[@"spanSeconds"] doubleValue]/86400.0,SignedSize(trend[@"deltaBytes"]),SignedSize(trend[@"averageBytesPerDay"])];
+    NSView *container=[[NSView alloc]initWithFrame:NSMakeRect(0,0,580,340)];
+    SCVolumeTrendView *graph=[[SCVolumeTrendView alloc]initWithFrame:NSMakeRect(0,130,580,210) trend:trend];
+    [container addSubview:graph];
+    NSMutableArray *lines=[NSMutableArray array];
+    for(NSDictionary *point in points)[lines addObject:[NSString stringWithFormat:@"%@ · %@",SCVolumeSnapshotDateLabel(point[@"timestamp"]),SizeText(point[@"logicalBytes"])]];
+    NSTextView *list=[[NSTextView alloc]initWithFrame:NSMakeRect(0,0,560,110)];list.editable=NO;
+    list.string=[lines componentsJoinedByString:@"\n"];list.font=[NSFont systemFontOfSize:12];
+    NSScrollView *sc=Scroll(list,NO);sc.frame=NSMakeRect(0,0,580,120);[container addSubview:sc];
+    a.accessoryView=container;[a addButtonWithTitle:SCL(@"ui.close")];
+    [a beginSheetModalForWindow:self.window completionHandler:nil];
 }
 
 - (NSArray<NSDictionary *> *)historyDisplayRows:(NSArray<NSDictionary *> *)entries{
@@ -1125,8 +1310,17 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
         [self alert:SCL(@"parity.custom_export") info:ok?SCL(@"parity.custom_export_done"):SCL(@"parity.operation_failed")];
     }];
 }
+- (void)showPreferencesOperations:(id)sender{
+    (void)sender;if(!self.busy&&[self.page isEqual:SCPageSettings])SCShowPreferencesOperations(self.window, ^{[self loadPage];});
+}
+- (void)protectSelectedPath:(id)sender{
+    (void)sender;if(self.busy)return;NSInteger i=self.table.selectedRow;
+    if(i<0||i>=(NSInteger)self.visible.count)return;
+    NSString *path=self.visible[i][@"path"];
+    if([path hasPrefix:@"/"])SCShowPathProtectionOperations(self.window,path,^{[self loadPage];});
+}
 - (void)addProtection:(id)sender{
-    (void)sender;NSArray *current=SCLoadProtections();if(!current){[self alert:SCL(@"ui.protection.list.unreadable") info:SCL(@"ui.damaged.protection.settings.cannot.be.overwritten")];return;}
+    (void)sender;NSArray *current=SCLoadSavedProtections();if(!current){[self alert:SCL(@"ui.protection.list.unreadable") info:SCL(@"ui.damaged.protection.settings.cannot.be.overwritten")];return;}
     NSAlert *a=[NSAlert new];a.messageText=SCL(@"ui.add.protection");
     a.informativeText=[NSString stringWithFormat:@"%@\n%@",SCL(@"ui.enter.an.absolute.file.or.directory.path"),SCL(@"history.parity.protection.ext_help")];
     NSTextField *input=[[NSTextField alloc]initWithFrame:NSMakeRect(0,0,470,26)];input.placeholderString=SCL(@"history.parity.protection.ext_example");a.accessoryView=input;
@@ -1136,13 +1330,25 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
         NSString *s=[input.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
         if([s hasPrefix:@"/"])s=s.stringByStandardizingPath;
         if(!SCValidProtection(s)||current.count>=256){[self alert:SCL(@"ui.invalid.protection.entry") info:SCL(@"ui.enter.a.valid.absolute.path.or.bundle")];return;}
-        if(![current containsObject:s])SCSaveProtections([current arrayByAddingObject:s]);[self loadPage];
+        if(![current isEqual:SCLoadSavedProtections()]||(![current containsObject:s]&&!SCSaveProtections([current arrayByAddingObject:s]))){
+            [self alert:SCL(@"ui.invalid.protection.entry") info:SCL(@"prefs.invalid")];return;
+        }
+        [self loadPage];
     }];
 }
 - (void)removeProtection:(id)sender{
     (void)sender;NSInteger idx=self.table.selectedRow;if(idx<0||idx>=(NSInteger)self.visible.count)return;
-    NSString *value=self.visible[idx][@"protection"];NSArray *all=SCLoadProtections();if(!value||!all)return;
-    NSMutableArray *p=[all mutableCopy];[p removeObject:value];SCSaveProtections(p);[self loadPage];
+    NSString *value=self.visible[idx][@"protection"];NSArray *all=SCLoadSavedProtections();if(!value||!all)return;
+    NSAlert *a=[NSAlert new];a.messageText=SCL(@"ui.remove.protection");a.informativeText=SCL(@"prefs.remove_warning");
+    [a addButtonWithTitle:SCL(@"ui.remove.protection")];[a addButtonWithTitle:SCL(@"ui.cancel")];
+    [a beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response){
+        if(response!=NSAlertFirstButtonReturn)return;
+        NSMutableArray *p=[all mutableCopy];[p removeObject:value];
+        if(![all isEqual:SCLoadSavedProtections()]||!SCSaveProtections(p)){
+            [self alert:SCL(@"ui.invalid.protection.entry") info:SCL(@"prefs.invalid")];return;
+        }
+        [self loadPage];
+    }];
 }
 - (void)options:(id)sender{
     (void)sender;NSAlert *a=[NSAlert new];a.messageText=SCL(@"ui.analysis.parameters");

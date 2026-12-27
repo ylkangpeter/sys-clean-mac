@@ -52,6 +52,16 @@ int main(void){@autoreleasepool{
     CHECK([firewall[@"detail"] isEqual:SCL(@"inspection.parity.firewall_enabled")]);
     firewall=SCManagementFirewallRowFromEvidence([@"PRIVATE_MARKER State = 1" dataUsingEncoding:NSUTF8StringEncoding]);
     CHECK([firewall[@"detail"] isEqual:SCL(@"inspection.parity.firewall_unknown")]);CHECK(![[firewall description] containsString:@"PRIVATE_MARKER"]);
+    NSData *empty=[NSPropertyListSerialization dataWithPropertyList:@{@"_computerLevel":@[],@"fixture":@[]} format:NSPropertyListXMLFormat_v1_0 options:0 error:NULL];
+    NSData *negative=[@"Enrolled via DEP: No\nMDM enrollment: No\n" dataUsingEncoding:NSUTF8StringEncoding];
+    CHECK(SCManagementOrdinaryActionEvidence(negative,empty));
+    CHECK(!SCManagementOrdinaryActionEvidence(nil,empty));CHECK(!SCManagementOrdinaryActionEvidence(negative,nil));
+    CHECK(!SCManagementOrdinaryActionEvidence([@"Enrolled via DEP: No\nMDM enrollment: Yes (User Approved)\n" dataUsingEncoding:NSUTF8StringEncoding],empty));
+    NSData *profile=[NSPropertyListSerialization dataWithPropertyList:@{@"fixture":@[@{@"ProfileOrganization":@"synthetic"}]} format:NSPropertyListXMLFormat_v1_0 options:0 error:NULL];
+    CHECK(!SCManagementOrdinaryActionEvidence(negative,profile));
+    NSArray *receipts=SCManagementReceiptRows([@"com.example.synthetic\nPRIVATE_MARKER@invalid\n" dataUsingEncoding:NSUTF8StringEncoding]);
+    // @ is not an allowed installer ID character. No raw malformed identifiers.
+    CHECK(Contains(receipts,@"com.example.synthetic"));CHECK(!Contains(receipts,@"PRIVATE_MARKER"));
     [token cancel];CHECK(Rows(nil,nil,token).count==0);CHECK(SCManagementNetworkRowsFromEvidence(overrides,tcp,token).count==0);
     return failures?1:0;
 }}

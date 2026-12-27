@@ -10,8 +10,18 @@
 #include <errno.h>
 #include <stdint.h>
 #include <string.h>
+#include <math.h>
+#include <float.h>
 
 static const NSUInteger SCVSRowLimit=512,SCVSTileLimit=64,SCVSFileLimit=8*1024*1024,SCVSRecordLimit=512*1024;
+static NSDate *SCVSDate(NSString *text){
+    if(![text isKindOfClass:NSString.class]||text.length>64)return nil;
+    NSISO8601DateFormatter *formatter=[NSISO8601DateFormatter new];
+    NSDate *date=[formatter dateFromString:text];
+    if(!date){formatter.formatOptions=NSISO8601DateFormatWithInternetDateTime|NSISO8601DateFormatWithFractionalSeconds;
+        date=[formatter dateFromString:text];}
+    return date;
+}
 static BOOL SCVSNumber(id v) {
     if(![v isKindOfClass:NSNumber.class])return NO;
     double d=[v doubleValue];return d>=0 && d<9223372036854775808.0 && [v unsignedLongLongValue]<=(uint64_t)INT64_MAX && d==(double)[v unsignedLongLongValue];
@@ -26,7 +36,14 @@ static BOOL SCVSPath(id v) {
     for(NSUInteger i=1;i<parts.count;i++)if(!SCVSName(parts[i]))return NO;
     return YES;
 }
-static NSString *SCVSDatetime(void){return SCHistoryTimestampNow();}
+static NSString *SCVSDatetime(void){
+    NSISO8601DateFormatter *f=[NSISO8601DateFormatter new];
+    f.formatOptions=NSISO8601DateFormatWithInternetDateTime|NSISO8601DateFormatWithFractionalSeconds;
+    return [f stringFromDate:NSDate.date];
+}
+NSString *SCVolumeSnapshotDateLabel(NSString *timestamp){
+    NSDate *date=SCVSDate(timestamp);return date?SCFormatDate(date):SCL(@"common.unknown");
+}
 static BOOL SCVSSafeAdd(uint64_t *sum,uint64_t value){if(value>(uint64_t)INT64_MAX-*sum)return NO;*sum+=value;return YES;}
 // Return a strict, whitelisted copy, never persist arbitrary keys/identity objects.
 static NSDictionary *SCVSSanitize(id s){
@@ -40,10 +57,7 @@ static NSDictionary *SCVSSanitize(id s){
        ![s[@"timestamp"] isKindOfClass:NSString.class]||[s[@"timestamp"] length]>64||
        ![s[@"rows"] isKindOfClass:NSArray.class]||[s[@"rows"] count]>SCVSRowLimit)return nil;
     NSData *fsid=[[NSData alloc]initWithBase64EncodedString:s[@"filesystemID"] options:0];if(fsid.length!=sizeof(fsid_t))return nil;
-    NSISO8601DateFormatter *date=[NSISO8601DateFormatter new];if(![date dateFromString:s[@"timestamp"]]){
-        date.formatOptions=NSISO8601DateFormatWithInternetDateTime|NSISO8601DateFormatWithFractionalSeconds;
-        if(![date dateFromString:s[@"timestamp"]])return nil;
-    }
+    if(!SCVSDate(s[@"timestamp"]))return nil;
     NSMutableArray *rows=[NSMutableArray array];NSMutableSet *seen=[NSMutableSet set];uint64_t logical=0,allocated=0,count=0;
     for(id r in s[@"rows"]){
         if(![r isKindOfClass:NSDictionary.class]||!SCVSName(r[@"name"])||[seen containsObject:r[@"name"]]||
@@ -87,12 +101,95 @@ NSArray<NSDictionary *> *SCVolumeTreemap(NSDictionary *snapshot){
     if(total>represented)[chosen addObject:@{@"name":SCL(@"snapshot.other"),@"logicalBytes":@(total-represented),@"other":@YES}];
     NSMutableArray *tiles=[NSMutableArray array];SCVSTiles(chosen,0,chosen.count,0,0,1,1,tiles);return [tiles copy];
 }
+NSArray<NSDictionary *> *SCVolumeBranchTreemap(NSDictionary *branch){
+    if(![branch isKindOfClass:NSDictionary.class]||!SCVSNumber(branch[@"logicalBytes"])||
+       ![branch[@"rows"] isKindOfClass:NSArray.class]||[branch[@"rows"] count]>20000)return @[];
+    uint64_t total=[branch[@"logicalBytes"] unsignedLongLongValue];if(!total)return @[];
+    NSMutableArray *positive=[NSMutableArray array];uint64_t observed=0;
+    for(NSDictionary *row in branch[@"rows"]){
+        if(![row isKindOfClass:NSDictionary.class]||!SCVSName(row[@"name"])||!SCVSNumber(row[@"bytes"]))return @[];
+        uint64_t n=[row[@"bytes"] unsignedLongLongValue];if(!SCVSSafeAdd(&observed,n)||observed>total)return @[];
+        if(!n)continue;
+        NSMutableDictionary *tile=[@{@"name":row[@"name"],@"logicalBytes":@(n)} mutableCopy];
+        if([row[@"category"] isEqual:SCCategoryDirectory]&&[row[@"relativeComponents"] isKindOfClass:NSArray.class])
+            tile[@"relativeComponents"]=row[@"relativeComponents"];
+        [positive addObject:tile];
+    }
+    [positive sortUsingComparator:^NSComparisonResult(NSDictionary *a,NSDictionary *b){
+        NSComparisonResult c=[b[@"logicalBytes"] compare:a[@"logicalBytes"]];return c==NSOrderedSame?[a[@"name"] compare:b[@"name"]]:c;}];
+    NSMutableArray *chosen=[NSMutableArray array];uint64_t represented=0;
+    for(NSDictionary *tile in positive){if(chosen.count>=SCVSTileLimit-1)break;[chosen addObject:tile];represented+=[tile[@"logicalBytes"] unsignedLongLongValue];}
+    if(total>represented)[chosen addObject:@{@"name":SCL(@"snapshot.other"),@"logicalBytes":@(total-represented),@"other":@YES}];
+    NSMutableArray *tiles=[NSMutableArray array];SCVSTiles(chosen,0,chosen.count,0,0,1,1,tiles);return [tiles copy];
+}
+static BOOL SCVSSameScope(NSDictionary *a,NSDictionary *b){
+    if(!a||!b||![a[@"hasBirthTime"] boolValue]||![b[@"hasBirthTime"] boolValue])return NO;
+    for(NSString *key in @[@"scope",@"rootDevice",@"rootInode",@"filesystemID",@"birthSeconds",@"birthNanoseconds"])
+        if(![a[key] isEqual:b[key]])return NO;
+    return YES;
+}
+static NSArray<NSDictionary *> *SCVSEligible(NSArray *saved,NSDictionary *current){
+    if(![saved isKindOfClass:NSArray.class]||saved.count>10000||!current||[current[@"partial"] boolValue]||![current[@"hasBirthTime"] boolValue])return @[];
+    NSDate *date=SCVSDate(current[@"timestamp"]);if(!date)return @[];
+    NSMutableDictionary<NSDate *,NSDictionary *> *byDate=[NSMutableDictionary dictionary];NSMutableSet *conflicts=[NSMutableSet set];
+    for(id record in saved) @autoreleasepool {
+        NSDictionary *item=SCVSSanitize(record);
+        if(!SCVSSameScope(item,current)||[item[@"partial"] boolValue])continue;
+        NSDate *when=SCVSDate(item[@"timestamp"]);
+        if(!when||[when compare:date]!=NSOrderedAscending||[conflicts containsObject:when])continue;
+        NSDictionary *old=byDate[when];
+        if(old&&![old isEqual:item]){[byDate removeObjectForKey:when];[conflicts addObject:when];}
+        else byDate[when]=item;
+    }
+    NSMutableArray *out=[NSMutableArray array];
+    for(NSDate *when in [[byDate allKeys] sortedArrayUsingComparator:^NSComparisonResult(NSDate *a,NSDate *b){return [b compare:a];}])
+        [out addObject:byDate[when]];
+    return [out copy];
+}
+NSArray<NSDictionary *> *SCVolumeEligibleBaselines(NSArray<NSDictionary *> *saved,NSDictionary *current){
+    return SCVSEligible(saved,SCVSSanitize(current));
+}
+NSDictionary *SCVolumeChooseBaseline(NSArray<NSDictionary *> *saved,NSDictionary *current,NSUInteger days){
+    if(days!=0&&days!=7&&days!=30)return nil;
+    NSDictionary *now=SCVSSanitize(current);NSArray *eligible=SCVSEligible(saved,now);
+    if(!eligible.count)return nil;
+    NSDate *end=SCVSDate(now[@"timestamp"]),*target=days?[end dateByAddingTimeInterval:-(NSTimeInterval)days*86400.0]:SCVSDate(eligible.firstObject[@"timestamp"]);
+    NSDictionary *best=nil;NSTimeInterval bestDistance=DBL_MAX;
+    for(NSDictionary *item in eligible){
+        NSDate *when=SCVSDate(item[@"timestamp"]);NSTimeInterval distance=fabs([when timeIntervalSinceDate:target]);
+        // Ties use the earlier observation, avoiding a silently shorter span.
+        if(!best||distance<=bestDistance){best=item;bestDistance=distance;}
+    }
+    NSDate *start=SCVSDate(best[@"timestamp"]);
+    return @{@"baseline":best,@"days":@(days),@"actualSpanSeconds":@([end timeIntervalSinceDate:start]),
+        @"targetOffsetSeconds":@([start timeIntervalSinceDate:target])};
+}
+NSDictionary *SCVolumeTrend(NSArray<NSDictionary *> *saved,NSDictionary *current){
+    NSDictionary *now=SCVSSanitize(current);
+    if(!now||[now[@"partial"] boolValue]||![now[@"hasBirthTime"] boolValue])return @{@"available":@NO,@"points":@[]};
+    NSArray *earlier=SCVSEligible(saved,now);NSMutableArray *ordered=[NSMutableArray array];
+    for(NSDictionary *item in earlier.reverseObjectEnumerator)[ordered addObject:item];
+    [ordered addObject:now];
+    NSMutableArray *points=[NSMutableArray array];uint64_t min=UINT64_MAX,max=0;
+    NSDate *first=nil,*last=nil;uint64_t firstBytes=0,lastBytes=0;
+    for(NSDictionary *item in ordered){
+        NSDate *when=SCVSDate(item[@"timestamp"]);uint64_t bytes=[item[@"logicalBytes"] unsignedLongLongValue];
+        if(!first){first=when;firstBytes=bytes;}last=when;lastBytes=bytes;
+        min=MIN(min,bytes);max=MAX(max,bytes);
+        [points addObject:@{@"timestamp":item[@"timestamp"],@"seconds":@([when timeIntervalSince1970]),@"logicalBytes":@(bytes)}];
+    }
+    NSTimeInterval span=[last timeIntervalSinceDate:first];int64_t delta=(int64_t)lastBytes-(int64_t)firstBytes;
+    long double raw=span>0?(long double)delta*86400.0L/span:0;
+    int64_t average=raw>=INT64_MAX?INT64_MAX:(raw<=INT64_MIN?INT64_MIN:(int64_t)raw);
+    return @{@"available":@(points.count>1&&span>0),@"points":[points copy],@"scope":now[@"scope"],
+        @"minBytes":@(min),@"maxBytes":@(max),@"deltaBytes":@(delta),@"averageBytesPerDay":@(average),@"spanSeconds":@(span)};
+}
 static NSDictionary *SCVSCompareFailure(NSString *key){return @{@"comparable":@NO,@"partial":@YES,@"reason":SCL(key),@"rows":@[]};}
 NSDictionary *SCCompareVolumeSnapshots(NSDictionary *baseline,NSDictionary *current){
     NSDictionary *a=SCVSSanitize(baseline),*b=SCVSSanitize(current);if(!a||!b)return SCVSCompareFailure(@"snapshot.compare.invalid");
-    for(NSString *k in @[@"scope",@"rootDevice",@"rootInode",@"filesystemID",@"birthSeconds",@"birthNanoseconds"])if(![a[k] isEqual:b[k]])return SCVSCompareFailure(@"snapshot.compare.scope");
-    if(![a[@"hasBirthTime"] boolValue]||![b[@"hasBirthTime"] boolValue])return SCVSCompareFailure(@"snapshot.compare.scope");
+    if(!SCVSSameScope(a,b))return SCVSCompareFailure(@"snapshot.compare.scope");
     if([a[@"partial"] boolValue]||[b[@"partial"] boolValue])return SCVSCompareFailure(@"snapshot.compare.partial");
+    if([SCVSDate(a[@"timestamp"]) compare:SCVSDate(b[@"timestamp"])]!=NSOrderedAscending)return SCVSCompareFailure(@"space.compare.time_order");
     NSMutableDictionary *old=[NSMutableDictionary dictionary],*now=[NSMutableDictionary dictionary];for(NSDictionary *r in a[@"rows"])old[r[@"name"]]=r;for(NSDictionary *r in b[@"rows"])now[r[@"name"]]=r;
     NSMutableSet *names=[NSMutableSet setWithArray:old.allKeys];[names addObjectsFromArray:now.allKeys];NSMutableArray *out=[NSMutableArray array];
     for(NSString *name in names){uint64_t x=[old[name][@"logicalBytes"] unsignedLongLongValue],y=[now[name][@"logicalBytes"] unsignedLongLongValue];int64_t delta=(int64_t)y-(int64_t)x;NSString *key=!old[name]?@"snapshot.change.added":!now[name]?@"snapshot.change.removed":delta>0?@"snapshot.change.grew":delta<0?@"snapshot.change.shrank":@"snapshot.change.same";

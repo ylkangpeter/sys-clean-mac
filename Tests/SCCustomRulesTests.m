@@ -106,6 +106,20 @@ int main(void){
         CHECK(SCNormalizeCustomRule(escapedName,NULL)!=nil);
         CHECK([SCCustomRulesImportJSON(SCCustomRulesExportJSON(@[escapedName],NULL),NULL).firstObject[@"name"] isEqual:escapedName[@"name"]]);
 
+        NSData *backupData=SCPreferencesBackupData(@[@"/synthetic/private", @"ext:pdf"],@[r],&error);
+        CHECK(backupData&&error==nil);
+        NSDictionary *backup=SCPreferencesBackupParse(backupData,&error);
+        CHECK(backup&&error==nil);
+        NSDictionary *merged=SCPreferencesBackupMerge(backup,@[@"/synthetic/existing"],@[],&error);
+        CHECK(merged&&[merged[@"protections"] count]==3&&[merged[@"rules"] count]==1);
+        CHECK([merged[@"protections"] containsObject:@"/synthetic/existing"]);
+        CHECK(SCPreferencesBackupMerge(backup,merged[@"protections"],merged[@"rules"],NULL)!=nil);
+        CHECK(!SCPreferencesBackupMerge(backup,@[],@[Change(r,@"days",@999)],&error)&&error);
+        CHECK(!SCPreferencesBackupParse([@"{\"version\":1,\"protections\":[],\"rules\":[],\"protections\":[]}" dataUsingEncoding:NSUTF8StringEncoding],NULL));
+        CHECK(!SCPreferencesBackupParse([@"{\"version\":true,\"protections\":[],\"rules\":[]}" dataUsingEncoding:NSUTF8StringEncoding],NULL));
+        CHECK(!SCPreferencesBackupParse([@"{\"version\":1,\"protections\":[\"ext:PDF\"],\"rules\":[]}" dataUsingEncoding:NSUTF8StringEncoding],NULL));
+        CHECK(!SCPreferencesBackupParse([NSMutableData dataWithLength:1024*1024+1],NULL));
+        CHECK((!SCPreferencesBackupData(@[@"ext:pdf",@"ext:pdf"],@[],NULL)));
         __block NSUInteger issues=0;SCCancellationToken *token=[SCCancellationToken new];
         SCIssueSink sink=^(NSString *message){(void)message;issues++;};
         NSDictionary *preview=SCPreviewCustomRule(r,[NSURL fileURLWithPath:@"/tmp/SysCleanSyntheticNonMatchingRulePath"],token,@[],sink);

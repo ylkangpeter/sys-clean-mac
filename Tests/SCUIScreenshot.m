@@ -208,17 +208,45 @@ static BOOL Capture(SCMainWindowController *c,NSUInteger index,NSArray *rows,NSS
         [c showObservedCategories:@{@"scope":@"/",@"logicalBytes":@120000000000ULL,@"partial":@YES,@"categoryLogicalBytes":@{@"images":@15000000000ULL,@"video":@50000000000ULL,@"audio":@5000000000ULL,@"documents":@23000000000ULL,@"apps":@13000000000ULL,@"archive":@10000000000ULL,@"other":@4000000000ULL}}];
     }
     if([c.page isEqual:SCPageSpace]){
-        NSArray *items=@[
-            @{@"name":@"Pictures",@"logicalBytes":@40000000000ULL,@"allocatedBytes":@40000000000ULL,@"fileCount":@300,@"directory":@YES},
-            @{@"name":@"Movies",@"logicalBytes":@32000000000ULL,@"allocatedBytes":@32000000000ULL,@"fileCount":@20,@"directory":@YES},
-            @{@"name":@"Downloads",@"logicalBytes":@18000000000ULL,@"allocatedBytes":@18000000000ULL,@"fileCount":@60,@"directory":@YES},
-            @{@"name":@"Documents",@"logicalBytes":@10000000000ULL,@"allocatedBytes":@10000000000ULL,@"fileCount":@120,@"directory":@YES}];
-        c.spaceSnapshot=@{@"schema":@1,@"scope":@"/",@"timestamp":SCHistoryTimestampNow(),@"rootDevice":@1,@"rootInode":@2,
-            @"birthSeconds":@1,@"birthNanoseconds":@0,@"hasBirthTime":@YES,@"filesystemID":@"AAAAAAAAAAA=",
-            @"logicalBytes":@100000000000ULL,@"allocatedBytes":@100000000000ULL,@"uniqueFiles":@500,@"visited":@504,@"skipped":@0,
-            @"omitted":@0,@"partial":@NO,@"rows":items};
-        if(!SCVolumeTreemap(c.spaceSnapshot).count)return NO;
-        [c showSpaceUsage:c.spaceSnapshot];
+        // Synthetic immutable, already-observed tree. Exercise the actual
+        // controller's root -> child -> up -> breadcrumb path without opening
+        // a real file or calling the scanner.
+        NSMutableArray *rootRows=[NSMutableArray array];
+        NSArray *names=@[@"Pictures",@"Movies",@"Downloads",@"Documents"];
+        NSArray *sizes=@[@40000000000ULL,@32000000000ULL,@18000000000ULL,@10000000000ULL];
+        NSArray *counts=@[@300,@20,@60,@120];
+        for(NSUInteger i=0;i<names.count;i++){
+            NSString *name=names[i];NSNumber *n=sizes[i];
+            NSMutableDictionary *row=[DemoRow(name,SCCategoryDirectory,n.unsignedLongLongValue,
+                [@"/" stringByAppendingPathComponent:name],DemoText(@"Synthetic observed folder.",@"合成观察目录。"),i+1) mutableCopy];
+            row[@"relativeComponents"]=@[name];row[@"fileCount"]=counts[i];[rootRows addObject:[row copy]];
+        }
+        NSMutableArray *children=[NSMutableArray array];
+        for(NSUInteger i=0;i<2;i++){
+            NSString *name=i?@"2025":@"2024";uint64_t size=i?23000000000ULL:17000000000ULL;
+            NSMutableDictionary *row=[DemoRow(name,SCCategoryDirectory,size,[NSString stringWithFormat:@"/Pictures/%@",name],
+                DemoText(@"Synthetic child aggregate.",@"合成子目录汇总。"),i+10) mutableCopy];
+            row[@"relativeComponents"]=@[@"Pictures",name];row[@"fileCount"]=@(150);[children addObject:[row copy]];
+        }
+        SCFileIdentity *identity=[[SCFileIdentity alloc]initWithDeviceID:1 inode:2 ownerUID:501 mode:040700 linkCount:1
+            logicalBytes:0 allocatedBytes:@0 modificationTime:SCFileTimestampMake(1,1) changeTime:SCFileTimestampMake(1,1)
+            birthTime:SCFileTimestampMake(1,1) hasBirthTime:YES fileFlags:0 fileKind:SCFileKindDirectory];
+        fsid_t fsid={0};NSData *filesystem=[NSData dataWithBytes:&fsid length:sizeof fsid];
+        NSDictionary *child=@{@"rows":[children copy],@"path":@"/Pictures",@"relativeComponents":@[@"Pictures"],
+            @"logicalBytes":@40000000000ULL,@"allocatedBytes":@40000000000ULL,@"fileCount":@300,
+            @"partial":@NO,@"omitted":@0,@"visited":@302,@"skipped":@0};
+        c.broadSummary=@{@"mode":@(SCMetadataModeSpace),@"scope":@"/",@"rootIdentity":identity,@"rootFilesystemID":filesystem,
+            @"rows":[rootRows copy],@"logicalBytes":@100000000000ULL,@"allocatedBytes":@100000000000ULL,@"uniqueFiles":@500,
+            @"visited":@504,@"skipped":@0,@"omitted":@0,@"partial":@NO,@"cancelled":@NO,@"spaceTree":@{@[@"Pictures"]:child}};
+        c.spaceSnapshot=SCVolumeSnapshotFromReport(c.broadSummary);
+        if(!c.spaceSnapshot||![c displaySpaceBranch:@[]]||c.spaceBreadcrumb.numberOfItems!=1)return NO;
+        [c drillSpaceFolder:@[@"Pictures"]];
+        if(![c.spaceParts isEqual:@[@"Pictures"]]||c.rows.count!=2||c.spaceBreadcrumb.numberOfItems!=2||!c.spaceUp.enabled)return NO;
+        [c upSpaceFolder:nil];if(c.spaceParts.count||c.rows.count!=4)return NO;
+        [c drillSpaceFolder:@[@"Pictures"]];
+        [c.spaceBreadcrumb selectItemAtIndex:0];[c spaceBreadcrumbChanged:c.spaceBreadcrumb];
+        if(c.spaceParts.count||c.rows.count!=4||!c.spaceTrend.enabled)return NO;
+        rows=c.rows;
     }
     c.rows=rows; c.diagnostics=@[]; c.summary.stringValue=DemoText(@"Synthetic sample data · UI preview",@"合成示例数据 · 界面预览");
     c.selection=[NSMutableSet set]; c.issueCount=0;
@@ -248,6 +276,9 @@ static BOOL Capture(SCMainWindowController *c,NSUInteger index,NSArray *rows,NSS
             !NSContainsRect(c.sidebar.bounds,button.frame)||![button.attributedTitle.string isEqual:SCPageLabel(Pages()[i])]||
             button.pageSelected!=(i==index))return NO;
     }
+    if([c.page isEqual:SCPageSpace]&&(c.spaceNavigationToolbar.hidden||
+       !NSContainsRect(c.rightPane.bounds,[c.spaceNavigationToolbar convertRect:c.spaceNavigationToolbar.bounds toView:c.rightPane])||
+       c.spaceBreadcrumb.numberOfItems!=1))return NO;
     if([@[SCPageLarge,SCPageSpace] containsObject:c.page]){
         if(c.observedUsage.hidden||!NSContainsRect(c.rightPane.bounds,c.observedUsage.frame)||c.observedUsage.frame.size.height<85){
             fprintf(stderr,"Observed chart geometry invalid: %s\n",name.UTF8String);return NO;

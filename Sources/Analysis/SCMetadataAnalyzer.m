@@ -21,6 +21,13 @@ static const NSUInteger SCMetaEntryLimit=1000000;
 static const NSUInteger SCMetaDepthLimit=64;
 static const NSUInteger SCMetaRowLimit=20000;
 static const NSUInteger SCMetaCandidateLimit=50000;
+// The directory index is bounded independently of the existing root row heap.
+// At most 4,096 directory branches, 12,000 deep child rows, 256 rows per
+// branch, and 4 million UTF-16 path units (conservative duplicated-path cost).
+static const NSUInteger SCMetaTreeBranchLimit=4096;
+static const NSUInteger SCMetaTreeRowLimit=12000;
+static const NSUInteger SCMetaTreeChildrenLimit=256;
+static const NSUInteger SCMetaTreePathBudget=4000000;
 
 typedef struct { NSUInteger entries,depth,rows,candidates; } MetaLimits;
 typedef struct { uint64_t logical,allocated,files; } MetaTotals;
@@ -55,6 +62,17 @@ typedef struct { uint64_t logical,allocated,files; } MetaTotals;
 @implementation SCMetaScope
 @end
 
+@interface SCMetaTreeBranch : NSObject
+@property(nonatomic,strong) NSMutableArray<NSDictionary *> *heap;
+@property(nonatomic) MetaTotals totals;
+@property(nonatomic) NSUInteger omitted;
+@property(nonatomic) NSUInteger visited;
+@property(nonatomic) NSUInteger skipped;
+@property(nonatomic) BOOL partial;
+@end
+@implementation SCMetaTreeBranch
+@end
+
 @interface SCMetaState : NSObject
 @property(nonatomic,strong) SCCancellationToken *token;
 @property(nonatomic,copy) SCIssueSink issue;
@@ -82,6 +100,11 @@ typedef struct { uint64_t logical,allocated,files; } MetaTotals;
 @property(nonatomic) uint64_t readBytes;
 @property(nonatomic) BOOL recursive;
 @property(nonatomic,strong) NSMutableDictionary<NSString *,NSNumber *> *categoryLogicalBytes;
+@property(nonatomic,strong) NSMutableDictionary<NSArray<NSString *> *,SCMetaTreeBranch *> *treeBranches;
+@property(nonatomic) NSUInteger treeRowCount;
+@property(nonatomic) NSUInteger treePathUnits;
+@property(nonatomic) NSUInteger treeOmittedBranches;
+@property(nonatomic) NSUInteger treeOmittedRows;
 @end
 @implementation SCMetaState
 @end
@@ -487,6 +510,76 @@ static void SCIPushLargest(SCMetaState *s,NSDictionary *row) {
         SCSwap(heap,a,i);i=a;}
 }
 
+static NSUInteger SCTreePathCost(NSString *path){
+    // Estimate duplicate components, joined path, and dictionary keys. Bound
+    // the total independently of row count and individual path-length limits.
+    return MIN(SCMetaTreePathBudget,64+4*path.length);
+}
+static SCMetaTreeBranch *SCTreeBegin(SCMetaState *s,NSArray<NSString *> *parts,NSString *path){
+    if(s.mode!=SCMetadataModeSpace)return nil;
+    NSUInteger cost=SCTreePathCost(path);
+    if(parts.count&&(!s.treeBranches[[parts subarrayWithRange:NSMakeRange(0,parts.count-1)]]||
+       s.treeBranches.count>=MIN(SCMetaTreeBranchLimit,MAX((NSUInteger)1,s.limits.rows))||
+       cost>SCMetaTreePathBudget-s.treePathUnits)){
+        s.treeOmittedBranches++;return nil;
+    }
+    SCMetaTreeBranch *branch=[SCMetaTreeBranch new];branch.heap=[NSMutableArray array];
+    s.treeBranches[[parts copy]]=branch;s.treePathUnits+=cost;
+    return branch;
+}
+static void SCTreePush(SCMetaState *s,SCMetaTreeBranch *branch,NSDictionary *row){
+    if(!branch)return;
+    NSMutableArray *heap=branch.heap;NSUInteger cost=SCTreePathCost(row[@"path"]);
+    NSUInteger countLimit=MIN(SCMetaTreeRowLimit,MAX((NSUInteger)1,s.limits.rows));
+    NSUInteger branchLimit=MIN(SCMetaTreeChildrenLimit,MAX((NSUInteger)1,s.limits.rows));
+    if(heap.count<branchLimit&&s.treeRowCount<countLimit&&cost<=SCMetaTreePathBudget-s.treePathUnits){
+        s.treeRowCount++;s.treePathUnits+=cost;
+        NSUInteger i=heap.count;[heap addObject:row];
+        while(i){NSUInteger p=(i-1)/2;if(SCRowSizeCompare(heap[i],heap[p])!=NSOrderedAscending)break;SCSwap(heap,p,i);i=p;}
+        return;
+    }
+    branch.omitted++;s.treeOmittedRows++;
+    if(!heap.count||SCRowSizeCompare(row,heap[0])!=NSOrderedDescending)return;
+    NSUInteger old=SCTreePathCost(heap[0][@"path"]);
+    if(cost>SCMetaTreePathBudget-(s.treePathUnits-old))return;
+    s.treePathUnits=s.treePathUnits-old+cost;
+    heap[0]=row;NSUInteger i=0;
+    for(;;){NSUInteger a=i*2+1;if(a>=heap.count)break;NSUInteger b=a+1;
+        if(b<heap.count&&SCRowSizeCompare(heap[b],heap[a])==NSOrderedAscending)a=b;
+        if(SCRowSizeCompare(heap[a],heap[i])!=NSOrderedAscending)break;
+        SCSwap(heap,a,i);i=a;}
+}
+static void SCTreeRegisterRows(SCMetaScope *permit,NSArray<NSDictionary *> *rows){
+    @synchronized(permit){
+        for(NSDictionary *row in rows){[permit.issued addObject:row];
+            SCFileIdentity *snapshot=SCMetaIdentityCopy(row[@"identity"]);
+            if(snapshot)[permit.baseline setObject:snapshot forKey:row];
+        }
+    }
+}
+// Keep reachable branches only. A branch whose parent row fell below a top-N
+// display cap is not offered via a hidden path. No second scan is involved.
+static NSDictionary *SCTreePublish(SCMetaState *s,NSArray<NSDictionary *> *rootRows){
+    if(s.mode!=SCMetadataModeSpace||s.unsafe||!s.scope)return @{};
+    NSMutableDictionary *published=[NSMutableDictionary dictionary];NSMutableArray *queue=[rootRows mutableCopy];
+    NSUInteger cursor=0;
+    while(cursor<queue.count) @autoreleasepool {
+        NSDictionary *row=queue[cursor++];
+        if(![row[@"category"] isEqual:SCCategoryDirectory])continue;
+        NSArray *parts=row[@"relativeComponents"];SCMetaTreeBranch *branch=s.treeBranches[parts];
+        if(!branch||published[parts])continue;
+        NSArray *children=[branch.heap sortedArrayUsingComparator:^NSComparisonResult(NSDictionary *a,NSDictionary *b){return -SCRowSizeCompare(a,b);}];
+        published[parts]=@{@"rows":[children copy],@"path":SCJoin(s.scope.path,parts),
+            @"relativeComponents":parts,@"logicalBytes":@(branch.totals.logical),
+            @"allocatedBytes":@(branch.totals.allocated),@"fileCount":@(branch.totals.files),
+            @"partial":@(branch.partial),@"omitted":@(branch.omitted),@"visited":@(branch.visited),@"skipped":@(branch.skipped)};
+        SCTreeRegisterRows(s.scope,children);[queue addObjectsFromArray:children];
+    }
+    NSUInteger built=s.treeBranches.count?s.treeBranches.count-1:0;
+    if(built>published.count)s.treeOmittedBranches+=built-published.count;
+    return [published copy];
+}
+
 static NSDictionary *SCMetaRow(SCMetaState *s,SCFileIdentity *i,NSArray<NSString *> *parts,
     MetaTotals totals,BOOL directory,BOOL branchPartial) {
     NSString *path=SCJoin(s.scope.path,parts);
@@ -547,16 +640,18 @@ static MetaTotals SCWalk(SCMetaState *s,NSMutableArray<SCMetaFrame *> *chain,
     MetaTotals total={0,0,0};
     if(s.stopped||s.token.isCancelled)return total;
     NSString *directory=SCJoin(s.scope.path,parts);
-    if(!SCChainStable(chain)){SCUnsafe(s,directory);return total;}
+    NSUInteger beforeBranchIssues=s.partialIssues,beforeVisited=s.visited,beforeSkipped=s.skipped;
+    SCMetaTreeBranch *branch=SCTreeBegin(s,parts,directory);
+    if(!SCChainStable(chain)){SCUnsafe(s,directory);branch.partial=YES;return total;}
     SCMetaFrame *parent=chain.lastObject;
     int streamFD=openat(parent.fd,".",SCDirectoryFlags);
-    if(streamFD<0){SCReport(s,@"broad.issue.enumerate",directory,errno,YES);return total;}
+    if(streamFD<0){SCReport(s,@"broad.issue.enumerate",directory,errno,YES);branch.partial=YES;return total;}
     struct stat streamStat;
     if(fstat(streamFD,&streamStat)!=0||!SCStatObjectSame(streamStat,parent.identity)){
-        close(streamFD);SCUnsafe(s,directory);return total;
+        close(streamFD);SCUnsafe(s,directory);branch.partial=YES;return total;
     }
     DIR *stream=fdopendir(streamFD);
-    if(!stream){int e=errno;close(streamFD);SCReport(s,@"broad.issue.enumerate",directory,e,YES);return total;}
+    if(!stream){int e=errno;close(streamFD);SCReport(s,@"broad.issue.enumerate",directory,e,YES);branch.partial=YES;return total;}
     while(!s.stopped&&!s.token.isCancelled) @autoreleasepool {
         if(!SCChainStable(chain)){SCUnsafe(s,directory);break;}
         errno=0;struct dirent *entry=readdir(stream);
@@ -623,12 +718,16 @@ static MetaTotals SCWalk(SCMetaState *s,NSMutableArray<SCMetaFrame *> *chain,
         SCAddTotals(s,&total,item);
         // Space view partitions total by each immediate child subtree and
         // direct regular file. Hard links counted once across all partitions.
-        if(s.mode==SCMetadataModeSpace&&depth==0)
-            SCIPushLargest(s,SCMetaRow(s,identity,childParts,item,isDirectory,
-                beforeIssues!=s.partialIssues||s.stopped||s.token.isCancelled));
+        if(s.mode==SCMetadataModeSpace&&(depth==0||branch)){
+            NSDictionary *row=SCMetaRow(s,identity,childParts,item,isDirectory,
+                beforeIssues!=s.partialIssues||s.stopped||s.token.isCancelled);
+            if(depth==0)SCIPushLargest(s,row);
+            else SCTreePush(s,branch,row);
+        }
     }
     int closeResult=closedir(stream);if(closeResult!=0)SCReport(s,@"broad.issue.enumerate",directory,errno,YES);
     if(!SCChainStable(chain))SCUnsafe(s,directory);
+    if(branch){branch.totals=total;branch.visited=s.visited-beforeVisited;branch.skipped=s.skipped-beforeSkipped;branch.partial=beforeBranchIssues!=s.partialIssues||s.unsafe||s.stopped||s.token.isCancelled;}
     return total;
 }
 
@@ -708,7 +807,7 @@ static NSDictionary *SCMetadataRun(NSURL *rootURL,SCMetadataMode mode,SCCancella
     SCMetaState *s=[SCMetaState new];s.token=token;s.issue=issue;s.mode=mode;s.limits=limits;
     s.seenFiles=[NSMutableSet set];s.seenDirectories=[NSMutableSet set];
     s.heap=[NSMutableArray array];s.groups=[NSMutableDictionary dictionary];s.recursive=recursive;
-    s.categoryLogicalBytes=[NSMutableDictionary dictionary];
+    s.categoryLogicalBytes=[NSMutableDictionary dictionary];s.treeBranches=[NSMutableDictionary dictionary];
     MetaTotals totals={0,0,0};NSArray *rows=@[];
     NSString *selected=[rootURL isKindOfClass:NSURL.class]&&rootURL.isFileURL?rootURL.path:nil;
     NSArray *parts=SCPathParts(selected);
@@ -750,9 +849,7 @@ static NSDictionary *SCMetadataRun(NSURL *rootURL,SCMetadataMode mode,SCCancella
                 else{
                     rows=SCComposeRows(s);
                     if(!SCChainStable(chain)){SCUnsafe(s,scope);rows=@[];totals=(MetaTotals){0,0,0};}
-                    @synchronized(permit){for(NSDictionary *row in rows){[permit.issued addObject:row];
-                        SCFileIdentity *snapshot=SCMetaIdentityCopy(row[@"identity"]);
-                        if(snapshot)[permit.baseline setObject:snapshot forKey:row];}}
+                    SCTreeRegisterRows(permit,rows);
                 }
             }
         }
@@ -765,8 +862,28 @@ static NSDictionary *SCMetadataRun(NSURL *rootURL,SCMetadataMode mode,SCCancella
     NSMutableDictionary *report=[@{@"rows":rows,@"mode":@(mode),@"contentReadBytes":@(s.readBytes),@"categoryLogicalBytes":s.unsafe?@{}:[s.categoryLogicalBytes copy],@"logicalBytes":@(totals.logical),@"allocatedBytes":@(totals.allocated),
         @"uniqueFiles":@(totals.files),@"visited":@(s.visited),@"skipped":@(s.skipped),
         @"partial":@(s.partial),@"cancelled":@(cancelled),@"omitted":@(s.omitted),@"scope":scope} mutableCopy];
-    if(s.scope&&!s.unsafe){report[@"rootIdentity"]=s.scope.identity;report[@"rootFilesystemID"]=s.scope.fsid;}
+    if(s.scope&&!s.unsafe){
+        report[@"rootIdentity"]=s.scope.identity;report[@"rootFilesystemID"]=s.scope.fsid;
+        if(mode==SCMetadataModeSpace){
+            report[@"spaceTree"]=SCTreePublish(s,rows);
+            report[@"treeOmittedRows"]=@(s.treeOmittedRows);
+            report[@"treeOmittedBranches"]=@(s.treeOmittedBranches);
+        }
+    }
     return [report copy];
+}
+
+NSDictionary *SCMetadataSpaceBranch(NSDictionary *report,NSArray<NSString *> *relativeComponents){
+    if(![report isKindOfClass:NSDictionary.class]||![report[@"mode"] isEqual:@(SCMetadataModeSpace)]||
+       ![report[@"rootIdentity"] isMemberOfClass:SCFileIdentity.class]||
+       ![report[@"spaceTree"] isKindOfClass:NSDictionary.class]||
+       ![relativeComponents isKindOfClass:NSArray.class]||relativeComponents.count>SCMetaDepthLimit)return nil;
+    for(id part in relativeComponents)if(!SCSafeComponent(part))return nil;
+    if(relativeComponents.count)return report[@"spaceTree"][relativeComponents];
+    if(![report[@"rows"] isKindOfClass:NSArray.class])return nil;
+    return @{@"rows":report[@"rows"],@"path":report[@"scope"]?:@"",@"relativeComponents":@[],
+        @"logicalBytes":report[@"logicalBytes"]?:@0,@"allocatedBytes":report[@"allocatedBytes"]?:@0,
+        @"fileCount":report[@"uniqueFiles"]?:@0,@"partial":report[@"partial"]?:@YES,@"omitted":report[@"omitted"]?:@0,@"visited":report[@"visited"]?:@0,@"skipped":report[@"skipped"]?:@0};
 }
 
 NSDictionary *SCMetadataAnalyze(NSURL *rootURL,SCMetadataMode mode,SCCancellationToken *token,

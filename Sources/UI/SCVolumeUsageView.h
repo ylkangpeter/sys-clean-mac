@@ -13,8 +13,16 @@ NS_ASSUME_NONNULL_BEGIN
 // A separate visualization of observed logical file sizes, not a competing
 // interpretation of filesystem used/available capacity.
 @interface SCObservedUsageView : NSView
+@property(nonatomic,copy,nullable) void (^directorySelected)(NSArray<NSString *> *relativeComponents);
 - (void)showCategoryReport:(NSDictionary *)report;
 - (void)showSpaceSnapshot:(NSDictionary *)snapshot;
+- (void)showSpaceBranch:(NSDictionary *)branch;
+@end
+
+// Read-only historical logical-size graph drawn from saved observations and
+// current scan. Never reads files or fabricates intermediate samples.
+@interface SCVolumeTrendView : NSView
+- (instancetype)initWithFrame:(NSRect)frame trend:(NSDictionary *)trend;
 @end
 NS_ASSUME_NONNULL_END
 #endif

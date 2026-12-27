@@ -8,6 +8,13 @@ static unsigned failures;
 #define CHECK(e) do{if(!(e)){fprintf(stderr,"FAIL line %d: %s\n",__LINE__,#e);++failures;}}while(0)
 static void PutBE32(unsigned char *p,uint32_t n){p[0]=(unsigned char)(n>>24);p[1]=(unsigned char)(n>>16);p[2]=(unsigned char)(n>>8);p[3]=(unsigned char)n;}
 static void TestPure(void){
+    struct stat ordinary={0};ordinary.st_uid=geteuid();ordinary.st_mode=S_IFREG|0600;ordinary.st_nlink=1;
+    CHECK(SCIActionStatOK(&ordinary,NO));
+    ordinary.st_nlink=2;CHECK(!SCIActionStatOK(&ordinary,NO));
+    ordinary.st_nlink=1;ordinary.st_mode=S_IFREG|0666;CHECK(!SCIActionStatOK(&ordinary,NO));
+    ordinary.st_mode=S_IFREG|0600;ordinary.st_flags=UF_IMMUTABLE;CHECK(!SCIActionStatOK(&ordinary,NO));
+    CHECK(SCInspectionUserAppFingerprint(@{},@[],[[SCCancellationToken alloc]init])==nil);
+    CHECK(!SCInspectionRemoveConfirmedLoginItem(@{},@[])); // malformed row returns before any OS API
     CHECK(SCIVersionParts(@"2.1.0")!=nil);CHECK(SCIVersionParts(@"2.1-beta")==nil);
     CHECK(SCIVersionCompare(SCIVersionParts(@"2.10"),SCIVersionParts(@"2.9"))==NSOrderedDescending);
     CHECK(SCIVersionCompare(SCIVersionParts(@"1.2"),SCIVersionParts(@"1.2.0"))==NSOrderedSame);

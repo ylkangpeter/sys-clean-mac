@@ -1,0 +1,10 @@
+"cache.expanded.changed" = "已登记缓存目录变化或无法验证；请重新扫描后清理。";
+"cache.expanded.limit" = "已登记缓存扫描达到条目或文件上限；本次不完整扫描不得用于清理。";
+"cache.expanded.eligible" = "可复核的旧可重建缓存文件";
+"cache.expanded.blocked" = "只读：文件年龄、权限或应用活动未验证";
+"cache.expanded.detail" = "匹配已登记的缓存文件布局，至少 30 天未修改。移入废纸篓前关闭相关应用、命令行工具及构建进程；可能需要重新下载或构建。进程名称不能证明所有辅助进程均未运行。";
+"cache.expanded.blocked_detail" = "文件修改时间较近，或当前权限、进程证据不满足缓存清理规则。不提供移入废纸篓。";
+"cache.expanded.root_unverified" = "无法验证已登记缓存范围 %@；此范围内的文件均不可清理。";
+"cache.expanded.scan" = "预览旧开发缓存";
+"cache.expanded.inventory" = "扫描开发环境";
+"cache.expanded.mode_note" = "已登记的旧开发缓存预览。审核前请关闭相关工具，默认不会选中文件。";
