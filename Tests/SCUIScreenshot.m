@@ -288,6 +288,13 @@ static BOOL Capture(SCMainWindowController *c,NSUInteger index,NSArray *rows,NSS
     }
     LogPane(view,"root");LogPane(c.sidebar,"navigation");LogPane(c.rightPane,"content");
     for(NSView *child in view.subviews)LogPane(child,"root child (back to front)");
+    if([name containsString:@"-dark-small-"]&&rows.count){
+        NSRect visibleRows=c.tableScroll.documentVisibleRect;
+        if(visibleRows.size.height<c.table.rowHeight){
+            fprintf(stderr,"Compact results do not fit even one complete table row: %s %s\n",
+                name.UTF8String,NSStringFromRect(visibleRows).UTF8String);return NO;
+        }
+    }
     if(c.sidebar.superview!=view||c.rightPane.superview!=view||
        view.subviews.lastObject!=c.sidebar||NSIntersectsRect(c.sidebar.frame,c.rightPane.frame)||
        !NSContainsRect(rect,c.sidebar.frame)||!NSContainsRect(rect,c.rightPane.frame)||

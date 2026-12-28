@@ -436,24 +436,36 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
     void (^place)(NSView *,CGFloat,CGFloat)=^(NSView *v,CGFloat h,CGFloat gap){
         top-=gap+h;v.frame=NSMakeRect(15,top,width,h);
     };
-    place(self.heading,28,0);place(self.summary,34,8);
-    place(self.volumeUsage,self.volumeUsageHeight,self.volumeUsageGap);
+    place(self.heading,28,0);
+    // Single-line compact summaries must not reserve a second line that
+    // would otherwise take away a visible result row. Keep wrapped text
+    // up to the same two-line limit as the full-size layout.
+    CGFloat summaryHeight=34;
+    if(compact){
+        NSSize measured=[self.summary.cell cellSizeForBounds:NSMakeRect(0,0,width,34)];
+        summaryHeight=MIN(34,MAX(18,ceil(measured.height)));
+    }
+    place(self.summary,summaryHeight,compact?6:8);
+    CGFloat volumeHeight=self.volumeUsageHeight;
+    if(compact&&volumeHeight>120)volumeHeight=120;
+    place(self.volumeUsage,volumeHeight,self.volumeUsageGap);
     CGFloat observed=self.observedHeight;
     if(compact&&observed>120)observed=120;
     place(self.observedUsage,observed,self.observedGap);
     NSUInteger rows=0;
     for(SCToolbarScroll *clip in self.toolbarScrolls)if(!clip.hidden)rows++;
-    CGFloat toolbarHeight=rows?32*rows+3*(rows-1):0;
+    CGFloat rowHeight=compact?28:32;
+    CGFloat toolbarHeight=rows?rowHeight*rows+3*(rows-1):0;
     place(self.toolbarContainer,toolbarHeight,10);
     CGFloat toolY=toolbarHeight;
     for(SCToolbarScroll *clip in self.toolbarScrolls){
         if(clip.hidden){clip.frame=NSZeroRect;continue;}
-        toolY-=32;clip.frame=NSMakeRect(0,toolY,width,32);toolY-=3;
+        toolY-=rowHeight;clip.frame=NSMakeRect(0,toolY,width,rowHeight);toolY-=3;
     }
     place(self.search,24,8);
     // Retain a scrollable detail pane even in compact mode. The chart and
     // controls keep their useful sizes; the table occupies remaining space.
-    CGFloat detailHeight=compact?52:118;
+    CGFloat detailHeight=compact?40:118;
     CGFloat listTop=top-8,listBottom=14+detailHeight+8;
     self.tableScroll.frame=NSMakeRect(15,listBottom,width,MAX(0,listTop-listBottom));
     self.detailScroll.frame=NSMakeRect(15,14,width,detailHeight);
@@ -612,12 +624,12 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
     self.scopeToolbar.hidden=!(broad||migration||settings||history);
     self.extraToolbar.hidden=!(space||customList||history||settings);
     for(SCToolbarScroll *clip in self.toolbarScrolls)[clip refreshRow];
-    [self layoutRightPane];
     [self.table tableColumnWithIdentifier:@"pick"].hidden=!review;
     if(self.busy)self.summary.stringValue=SCL(@"ui.reading.in.the.background.cancel.at.any");
     else if(cleanup&&self.rows.count)self.summary.stringValue=[NSString stringWithFormat:SCL(@"ui.observed.lu.skips.errors.lu.selected.lu"),
         (unsigned long)self.rows.count,(unsigned long)self.issueCount,(unsigned long)self.selection.count,
         self.partial?SCL(@"parity.partial_readonly"):SCL(@"parity.preview_ready")];
+    [self layoutRightPane];
 }
 - (void)updateDetails{
     NSInteger idx=self.table.selectedRow;
