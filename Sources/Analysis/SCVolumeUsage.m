@@ -1,4 +1,5 @@
 #import "SCVolumeUsage.h"
+#import "SCLocalization.h"
 #include "SCVolumeUsageMath.h"
 #include <sys/mount.h>
 #include <stdlib.h>
@@ -70,4 +71,24 @@ NSDictionary *SCVolumeUsageForPath(NSArray<NSDictionary *> *records,NSString *pa
         }
     }
     return best;
+}
+
+NSArray<NSDictionary *> *SCVolumeOverviewRows(NSArray<NSDictionary *> *records){
+    NSMutableArray<NSDictionary *> *rows=[NSMutableArray array];
+    for(NSDictionary *r in records){
+        if(![r isKindOfClass:NSDictionary.class])continue;
+        NSString *path=r[@"mountPath"],*kind=r[@"fileSystem"];
+        if(![path isKindOfClass:NSString.class]||![path hasPrefix:@"/"]||![kind isKindOfClass:NSString.class]||!kind.length)continue;
+        NSNumber *total=r[@"total"],*used=r[@"used"],*available=r[@"available"],*reserved=r[@"unavailableFree"];
+        if(![total isKindOfClass:NSNumber.class]||![used isKindOfClass:NSNumber.class]||
+           ![available isKindOfClass:NSNumber.class]||![reserved isKindOfClass:NSNumber.class])continue;
+        uint64_t t=total.unsignedLongLongValue,u=used.unsignedLongLongValue,a=available.unsignedLongLongValue,b=reserved.unsignedLongLongValue;
+        if(!t||u>t||a>t-u||b!=t-u-a)continue;
+        [rows addObject:@{@"name":[NSString stringWithFormat:SCL(@"volume.mount_format"),path,kind],
+          @"path":path,@"category":SCCategoryCapacity,@"bytes":total,@"allocated":available,
+          @"status":SCL([r[@"readOnly"] boolValue]?@"volume.overview.readonly":@"volume.overview.mounted"),
+          @"detail":[NSString stringWithFormat:SCL(@"volume.overview.detail"),SCFormatBytes(total),
+                     SCFormatBytes(used),SCFormatBytes(available),SCFormatBytes(reserved)]}];
+    }
+    return [rows copy];
 }

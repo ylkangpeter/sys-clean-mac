@@ -15,6 +15,10 @@ FOUNDATION_EXPORT NSDictionary *_Nullable SCVolumeUsageFromBlocks(uint64_t block
 // partial indicates an incomplete or unavailable inventory.
 FOUNDATION_EXPORT NSArray<NSDictionary *> *SCMountedLocalVolumeUsage(BOOL *_Nullable partial);
 
+// Human-readable rows for the overview. Total/available are per mounted
+// filesystem, never summed across APFS shared containers.
+FOUNDATION_EXPORT NSArray<NSDictionary *> *SCVolumeOverviewRows(NSArray<NSDictionary *> *records);
+
 // Picks a display-only preference using path components, not a filesystem or
 // security identity check. Never treat this match as a selected scan scope.
 FOUNDATION_EXPORT NSDictionary *_Nullable SCVolumeUsageForPath(NSArray<NSDictionary *> *records,

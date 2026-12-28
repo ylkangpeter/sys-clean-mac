@@ -23,3 +23,10 @@
 "volume.categories_note" = "范围：%@。按扩展名估计；卷内未观察内容及物理占用未知。";
 "volume.categories_none" = "未观察到分类字节数。";
 "volume.space_scope" = "已观察 %@ · %@";
+"volume.overview.mounted" = "本地挂载卷";
+"volume.overview.readonly" = "只读卷";
+"volume.overview.note" = "显示所有本地挂载卷的总容量及当前用户可用空间。APFS 卷可能共享容量，不可相加。";
+"volume.overview.partial_note" = "部分本地卷容量不可用。APFS 卷可能共享空间，不可将总量相加。";
+"volume.overview.total" = "总容量";
+"volume.overview.available" = "可用空间";
+"volume.overview.detail" = "总量：%@；已用：%@；可用：%@；暂不可用空闲：%@。仅为文件系统容量统计。";

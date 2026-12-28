@@ -139,6 +139,7 @@ static NSColor *UsageColor(NSUInteger index){
     self.lastScope=[scopePath copy];
     BOOL partial=NO;NSArray *volumes=SCMountedLocalVolumeUsage(&partial);
     [self setVolumeRecords:volumes preferredPath:preference partial:partial];
+    if(self.recordsRefreshed)self.recordsRefreshed(volumes,partial);
 }
 - (void)refreshClicked:(id)sender{(void)sender;[self refreshForScopePath:self.lastScope];}
 - (void)volumeChanged:(NSPopUpButton *)sender{

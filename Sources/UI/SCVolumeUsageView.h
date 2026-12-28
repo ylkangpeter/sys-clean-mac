@@ -6,6 +6,7 @@ NS_ASSUME_NONNULL_BEGIN
 // actual scan scope, and never starts a scan or grants access.
 @interface SCVolumeUsageView : NSView
 @property(nonatomic,readonly,copy,nullable) NSDictionary *selectedVolume;
+@property(nonatomic,copy,nullable) void (^recordsRefreshed)(NSArray<NSDictionary *> *records, BOOL partial);
 - (void)refreshForScopePath:(nullable NSString *)scopePath;
 - (void)setVolumeRecords:(NSArray<NSDictionary *> *)records preferredPath:(nullable NSString *)path partial:(BOOL)partial;
 @end

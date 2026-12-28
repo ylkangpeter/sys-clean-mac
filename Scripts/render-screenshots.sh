@@ -7,4 +7,4 @@ mkdir -p build/ui-screenshots build/ui-diagnostics
 # Screenshot fixture imports the controller implementation directly to inject synthetic rows.
 xcrun --sdk macosx clang "${SC_NATIVE_FLAGS[@]}" -DSC_I18N_TESTING Tests/SCUIScreenshot.m "${SC_NATIVE_MODULES[@]}" "${SC_NATIVE_FRAMEWORKS[@]}" -o build/SCUIScreenshot
 build/SCUIScreenshot
-test "$(find build/ui-screenshots -name '*.png' | wc -l | tr -d ' ')" = 20
+test "$(find build/ui-screenshots -name '*.png' | wc -l | tr -d ' ')" = 24

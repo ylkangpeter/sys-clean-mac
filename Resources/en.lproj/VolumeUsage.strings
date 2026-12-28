@@ -23,3 +23,10 @@
 "volume.categories_note" = "Scope: %@. Extension-based estimates; other volume contents and physical allocation are unknown.";
 "volume.categories_none" = "No category byte counts observed.";
 "volume.space_scope" = "%@ observed · %@";
+"volume.overview.mounted" = "Mounted local volume";
+"volume.overview.readonly" = "Read-only volume";
+"volume.overview.note" = "All mounted local volumes · total and space available to this user. APFS volumes may share capacity; totals must not be added.";
+"volume.overview.partial_note" = "Some local volume capacity data is unavailable. APFS volumes may share space; totals must not be added.";
+"volume.overview.total" = "Total capacity";
+"volume.overview.available" = "Available space";
+"volume.overview.detail" = "Total: %@ · Used: %@ · Available: %@ · Unavailable free: %@. Capacity accounting only.";

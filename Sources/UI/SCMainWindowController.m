@@ -3,6 +3,7 @@
 #import "SCScanEngine.h"
 #import "SCMetadataAnalyzer.h"
 #import "SCVolumeUsageView.h"
+#import "SCVolumeUsage.h"
 #import "SCVolumeSnapshots.h"
 #import "SCDeveloperInventory.h"
 #import "SCMigrationPlan.h"
@@ -281,6 +282,9 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
     self.developerCacheScan=Button(SCL(@"cache.expanded.scan"),self,@selector(scanDeveloperCaches:));
     __weak SCMainWindowController *weakSelf=self;
     self.observedUsage.directorySelected=^(NSArray<NSString *> *parts){[weakSelf drillSpaceFolder:parts];};
+    self.volumeUsage.recordsRefreshed=^(NSArray<NSDictionary *> *records,BOOL partial){
+        SCMainWindowController *owner=weakSelf;if([owner.page isEqual:SCPageOverview])[owner setOverviewRecords:records partial:partial];
+    };
     self.scan=Button(SCL(@"ui.scan"),self,@selector(startScan:));self.cancel=Button(SCL(@"ui.cancel"),self,@selector(cancel:));
     self.locate=Button(SCL(@"ui.reveal.in.finder"),self,@selector(reveal:));self.preview=Button(SCL(@"ui.preview.selection"),self,@selector(preview:));
     self.trash=Button(SCL(@"ui.trash.disabled"),self,NULL);self.trash.enabled=NO;self.trash.hidden=YES;
@@ -559,12 +563,15 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
     self.verifiedScan=NO;[self resetSpaceView];self.developerCacheMode=NO;self.customResults=NO;self.activeCustomRule=nil;self.activeCustomRoot=nil;
     self.migrationGuide=nil;
     self.heading.stringValue=SCPageLabel(self.page);self.search.stringValue=@"";[self updateSearchPrompt];
-    BOOL showUsage=[self.page isEqual:SCPageLarge];
+    BOOL overview=[self.page isEqual:SCPageOverview];
+    BOOL showUsage=overview||[self.page isEqual:SCPageLarge];
+    [self.table tableColumnWithIdentifier:@"bytes"].title=SCL(overview?@"volume.overview.total":@"ui.logical.size");
+    [self.table tableColumnWithIdentifier:@"allocated"].title=SCL(overview?@"volume.overview.available":@"ui.allocated.size");
     self.volumeUsage.hidden=!showUsage;self.volumeUsageHeight.constant=showUsage?126:0;
     self.volumeUsageGap.constant=showUsage?8:0;
     [self hideObservedUsage];
 #ifndef SC_I18N_TESTING
-    if(showUsage)[self.volumeUsage refreshForScopePath:self.broadRoot.path];
+    if(showUsage&&!overview)[self.volumeUsage refreshForScopePath:self.broadRoot.path];
 #endif
     self.summary.stringValue=SCL(@"ui.click.scan.to.inspect.the.permitted.scope");
     if([self.page isEqual:SCPageSettings]){
@@ -591,21 +598,24 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
     }else if(BroadPage(self.page)){
         self.summary.stringValue=self.broadRoot.path.length?[NSString stringWithFormat:SCL(@"ui.scope.selected"),self.broadRoot.path]:SCL(@"ui.scope.none");
     }else if([self.page isEqual:SCPageOverview]){
-        self.summary.stringValue=SCL(@"ui.capacity.of.the.current.account.s.internal");
+        self.summary.stringValue=SCL(@"volume.overview.note");
         [self showOverview];
     }
     [self filter:nil];[self updateControls];
 }
+- (void)setOverviewRecords:(NSArray<NSDictionary *> *)records partial:(BOOL)partial{
+    self.rows=SCVolumeOverviewRows(records);
+    if(!self.rows.count)self.rows=@[@{@"name":SCL(@"volume.no_mounts"),@"status":SCL(@"ui.unknown"),@"detail":SCL(@"volume.no_capacity")}];
+    self.summary.stringValue=partial?SCL(@"volume.overview.partial_note"):SCL(@"volume.overview.note");
+    [self filter:nil];
+}
 - (void)showOverview{
-    NSString *home=SCCurrentHome();struct statfs s;
-    NSNumber *internal=nil;
-    if(home&&[[NSURL fileURLWithPath:home] getResourceValue:&internal forKey:NSURLVolumeIsInternalKey error:NULL]&&internal.boolValue&&statfs(home.fileSystemRepresentation,&s)==0&&(s.f_flags&MNT_LOCAL)){
-        uint64_t unit=s.f_bsize,total=s.f_blocks,free=s.f_bavail;
-        if(unit&&total<=UINT64_MAX/unit&&free<=UINT64_MAX/unit)self.rows=@[
-          @{@"name":SCL(@"ui.total.volume.capacity"),@"bytes":@(unit*total),@"category":SCCategoryCapacity,@"status":SCL(@"ui.read.only"),@"detail":SCL(@"ui.system.reported.volume.capacity.not.the.scanned")},
-          @{@"name":SCL(@"ui.available.volume.space"),@"bytes":@(unit*free),@"category":SCCategoryCapacity,@"status":SCL(@"ui.read.only"),@"detail":SCL(@"ui.current.available.space.estimate")}];
-    }
-    if(!self.rows.count)self.rows=@[@{@"name":SCL(@"ui.internal.volume.capacity"),@"status":SCL(@"ui.unknown"),@"detail":SCL(@"ui.could.not.verify.the.current.user.s")}];
+#ifndef SC_I18N_TESTING
+    [self.volumeUsage refreshForScopePath:@"/"];
+#else
+    // Screenshot/test fixture supplies explicit synthetic volume records.
+    [self setOverviewRecords:@[] partial:YES];
+#endif
 }
 - (void)chooseScope:(id)sender {
     (void)sender;if(self.busy||!BroadPage(self.page))return;

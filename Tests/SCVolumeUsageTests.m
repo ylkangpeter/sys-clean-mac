@@ -19,6 +19,14 @@ int main(void){
         CHECK([SCVolumeUsageFromBlocks(1,UINT64_MAX,UINT64_MAX,0)[@"total"] unsignedLongLongValue]==UINT64_MAX);
         CHECK([SCVolumeUsageFromBlocks(1,40,0,0)[@"used"] unsignedLongLongValue]==40);
         CHECK([SCVolumeUsageFromBlocks(1,40,40,40)[@"available"] unsignedLongLongValue]==40);
+        NSMutableDictionary *tableRecord=[counts mutableCopy];tableRecord[@"mountPath"]=@"/Volumes/Fixture";tableRecord[@"fileSystem"]=@"apfs";tableRecord[@"readOnly"]=@YES;
+        NSArray *tableRows=SCVolumeOverviewRows(@[tableRecord]);
+        CHECK(tableRows.count==1);
+        CHECK([tableRows[0][@"bytes"] isEqual:counts[@"total"]]);
+        CHECK([tableRows[0][@"allocated"] isEqual:counts[@"available"]]);
+        CHECK([tableRows[0][@"status"] isEqual:SCL(@"volume.overview.readonly")]);
+        tableRecord[@"available"]=@999999999;
+        CHECK(!SCVolumeOverviewRows(@[tableRecord]).count);
         NSArray *volumes=@[@{@"mountPath":@"/"},@{@"mountPath":@"/Volumes/Disk"},
             @{@"mountPath":@"/Volumes/Disk1"},@{@"mountPath":@"/Volumes/Disk1/Nested"}];
         CHECK([SCVolumeUsageForPath(volumes,@"/Volumes/Disk1/file")[@"mountPath"] isEqual:@"/Volumes/Disk1"]);

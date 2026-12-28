@@ -24,6 +24,10 @@ static NSBitmapImageRep *CacheView(NSView *view) {
     if(bitmap)[view cacheDisplayInRect:view.bounds toBitmapImageRep:bitmap];
     return bitmap;
 }
+static BOOL DarkAppearance(SCMainWindowController *c) {
+    return [[c.window.effectiveAppearance bestMatchFromAppearancesWithNames:@[NSAppearanceNameAqua,NSAppearanceNameDarkAqua]]
+        isEqual:NSAppearanceNameDarkAqua];
+}
 static BOOL SidebarPixels(NSBitmapImageRep *bitmap,NSView *root,SCMainWindowController *c,BOOL flipped,BOOL verbose) {
     if(!bitmap||root.bounds.size.width<=0||root.bounds.size.height<=0)return NO;
     CGFloat sx=bitmap.pixelsWide/root.bounds.size.width,sy=bitmap.pixelsHigh/root.bounds.size.height;
@@ -54,7 +58,9 @@ static BOOL SidebarPixels(NSBitmapImageRep *bitmap,NSView *root,SCMainWindowCont
             (long)button.tag,button.title.UTF8String,NSStringFromRect(r).UTF8String,(long)x0,(long)x1,(long)y0,(long)y1,
             (unsigned long)dark,(unsigned long)light,(unsigned long)opaque,(unsigned long)invalid,
             lowMean,highMean,NSStringFromRect(button.visibleRect).UTF8String,button.enabled);
-        if(dark<12||light<60)all=NO;
+        // Require distinct text and background luminance in either
+        // appearance; preserve the existing light-mode gate exactly.
+        if(DarkAppearance(c)?(light<12||dark<60):(dark<12||light<60))all=NO;
     }
     return all;
 }
@@ -94,12 +100,12 @@ static BOOL HeadingPixels(NSBitmapImageRep *bitmap,NSView *root,SCMainWindowCont
             CGFloat mean=(col.redComponent+col.greenComponent+col.blueComponent)/3;
             if(mean<0.45)dark++;if(mean>0.75)light++;
         }
-        if(dark>30&&light>100)return YES;
+        if(DarkAppearance(c)?(light>30&&dark>100):(dark>30&&light>100))return YES;
     }
     fprintf(stderr,"Heading text pixels missing for %s\n",c.heading.stringValue.UTF8String);return NO;
 }
 static BOOL HasCapacityBar(NSBitmapImageRep *bitmap,NSView *root,SCMainWindowController *c){
-    if(![c.page isEqual:SCPageLarge])return YES;
+    if(![@[SCPageOverview,SCPageLarge] containsObject:c.page])return YES;
     if(!bitmap)return NO;
     NSView *bar=[c.volumeUsage valueForKey:@"bar"];
     NSRect r=[bar convertRect:bar.bounds toView:root];
@@ -199,13 +205,17 @@ static void LogPane(NSView *pane,const char *label){
 }
 static BOOL Capture(SCMainWindowController *c,NSUInteger index,NSArray *rows,NSString *name) {
     if(![c selectPageAtIndex:index])return NO;
-    if([c.page isEqual:SCPageLarge]){
+    if([@[SCPageOverview,SCPageLarge] containsObject:c.page]){
         NSMutableDictionary *startup=[SCVolumeUsageFromBlocks(1000000000,500,210,180) mutableCopy];
         startup[@"mountPath"]=@"/";startup[@"fileSystem"]=@"apfs";
         NSMutableDictionary *external=[SCVolumeUsageFromBlocks(1000000000,1000,700,700) mutableCopy];
         external[@"mountPath"]=@"/Volumes/Example SSD";external[@"fileSystem"]=@"exfat";
         [c.volumeUsage setVolumeRecords:@[startup,external] preferredPath:@"/" partial:NO];
-        [c showObservedCategories:@{@"scope":@"/",@"logicalBytes":@120000000000ULL,@"partial":@YES,@"categoryLogicalBytes":@{@"images":@15000000000ULL,@"video":@50000000000ULL,@"audio":@5000000000ULL,@"documents":@23000000000ULL,@"apps":@13000000000ULL,@"archive":@10000000000ULL,@"other":@4000000000ULL}}];
+        if([c.page isEqual:SCPageOverview]){
+            [c setOverviewRecords:@[startup,external] partial:NO];
+            if(c.rows.count!=2||![c.rows[0][@"bytes"] isEqual:@500000000000ULL]||![c.rows[1][@"allocated"] isEqual:@700000000000ULL])return NO;
+            rows=c.rows;
+        }else [c showObservedCategories:@{@"scope":@"/",@"logicalBytes":@120000000000ULL,@"partial":@YES,@"categoryLogicalBytes":@{@"images":@15000000000ULL,@"video":@50000000000ULL,@"audio":@5000000000ULL,@"documents":@23000000000ULL,@"apps":@13000000000ULL,@"archive":@10000000000ULL,@"other":@4000000000ULL}}];
     }
     if([c.page isEqual:SCPageSpace]){
         // Synthetic immutable, already-observed tree. Exercise the actual
@@ -284,7 +294,7 @@ static BOOL Capture(SCMainWindowController *c,NSUInteger index,NSArray *rows,NSS
             fprintf(stderr,"Observed chart geometry invalid: %s\n",name.UTF8String);return NO;
         }
     }else if(!c.observedUsage.hidden||c.observedUsage.frame.size.height>1)return NO;
-    if([c.page isEqual:SCPageLarge]){
+    if([@[SCPageOverview,SCPageLarge] containsObject:c.page]){
         if(c.volumeUsage.hidden||!NSContainsRect(c.rightPane.bounds,c.volumeUsage.frame)||
            c.volumeUsage.frame.size.height<120||![c.volumeUsage.selectedVolume[@"total"] isEqual:@500000000000ULL]){
             fprintf(stderr,"Storage chart geometry or synthetic data invalid: %s\n",name.UTF8String);return NO;
@@ -399,6 +409,31 @@ int main(void){
       if(!Capture(c,10,developer,[NSString stringWithFormat:@"%@-07-developer.png",lang]))all=NO;
       if(!Capture(c,11,migration,[NSString stringWithFormat:@"%@-08-migration.png",lang]))all=NO;
       if(!Capture(c,12,custom,[NSString stringWithFormat:@"%@-09-custom-rules.png",lang]))all=NO;
+    }
+    // Additional minimum-window dark appearance samples in both languages.
+    // They run the same geometry, chart, sidebar and heading capture gates.
+    // Set a real small content size, not a scaled image of the large fixture.
+    c.window.appearance=[NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+    [c.window setContentSize:NSMakeSize(900,560)];
+    NSRect smallFrame=c.window.frame;
+    smallFrame.origin=NSMakePoint(NSMinX(visible),NSMinY(visible));
+    [c.window setFrame:smallFrame display:YES];
+    for(NSString *lang in @[SCLanguageEnglish,SCLanguageChinese]) {
+        if(![c changeLanguagePreference:lang])return 1;
+        [c.window makeKeyAndOrderFront:nil];[app activateIgnoringOtherApps:YES];
+        [c.window displayIfNeeded];[[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.6]];
+        NSSize actual=c.window.contentView.bounds.size;
+        if(!DarkAppearance(c)||fabs(actual.width-900)>1||fabs(actual.height-560)>1){
+            fprintf(stderr,"Dark minimum-window smoke did not attain expected appearance/size: %s.\n",NSStringFromSize(actual).UTF8String);
+            return 1;
+        }
+        NSArray *overview=@[
+            DemoRow(DemoText(@"Total capacity",@"总容量"),SCCategoryCapacity,500000000000ULL,@"",DemoText(@"Synthetic capacity data.",@"合成容量数据。"),1),
+            DemoRow(DemoText(@"Available capacity",@"可用容量"),SCCategoryCapacity,180000000000ULL,@"",DemoText(@"Synthetic available space.",@"合成可用空间。"),2)];
+        NSArray *large=@[
+            DemoRow(@"Holiday.mov",@"category.metadata_file",8640000000ULL,@"~/Movies/Holiday.mov",DemoText(@"Synthetic large file. No content read.",@"合成大文件。未读取内容。"),1)];
+        if(!Capture(c,0,overview,[NSString stringWithFormat:@"%@-dark-small-overview.png",lang]))all=NO;
+        if(!Capture(c,3,large,[NSString stringWithFormat:@"%@-dark-small-large-files.png",lang]))all=NO;
     }
     [c.window orderOut:nil];return all?0:1;
  }
