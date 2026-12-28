@@ -29,6 +29,14 @@ static NSBitmapImageRep *CacheView(NSView *view) {
     if(bitmap)[view cacheDisplayInRect:view.bounds toBitmapImageRep:bitmap];
     return bitmap;
 }
+static void LogWindowSize(SCMainWindowController *c,const char *stage){
+    NSWindow *w=c.window;
+    fprintf(stderr,"Size %s frame=%s contentFrame=%s contentBounds=%s min=%s contentMin=%s rootFit=%s rightFit=%s tableFit=%s\n",
+        stage,NSStringFromRect(w.frame).UTF8String,NSStringFromRect(w.contentView.frame).UTF8String,
+        NSStringFromRect(w.contentView.bounds).UTF8String,NSStringFromSize(w.minSize).UTF8String,
+        NSStringFromSize(w.contentMinSize).UTF8String,NSStringFromSize(w.contentView.fittingSize).UTF8String,
+        NSStringFromSize(c.rightPane.fittingSize).UTF8String,NSStringFromSize(c.tableScroll.fittingSize).UTF8String);
+}
 static BOOL DarkAppearance(SCMainWindowController *c) {
     return [[c.window.effectiveAppearance bestMatchFromAppearancesWithNames:@[NSAppearanceNameAqua,NSAppearanceNameDarkAqua]]
         isEqual:NSAppearanceNameDarkAqua];
@@ -273,6 +281,7 @@ static BOOL Capture(SCMainWindowController *c,NSUInteger index,NSArray *rows,NSS
     [view setNeedsLayout:YES]; [view layoutSubtreeIfNeeded]; [c.window displayIfNeeded];
     [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.3]];
     NSRect rect=view.bounds;
+    if([name containsString:@"-dark-small-"])LogWindowSize(c,"compact capture");
     if([name containsString:@"-dark-small-"]&&(!DarkAppearance(c)||
         fabs(rect.size.width-900)>1||fabs(rect.size.height-560)>1)){
         fprintf(stderr,"Minimum window expanded after page change: %s %s\n",name.UTF8String,NSStringFromRect(rect).UTF8String);return NO;
@@ -433,15 +442,21 @@ int main(void){
     // They run the same geometry, chart, sidebar and heading capture gates.
     // Set a real small content size, not a scaled image of the large fixture.
     c.window.appearance=[NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+    LogWindowSize(c,"before compact resize");
     [c.window setContentSize:NSMakeSize(900,560)];
+    LogWindowSize(c,"after compact setContentSize");
     NSRect smallFrame=c.window.frame;
     smallFrame.origin=NSMakePoint(NSMinX(visible),NSMinY(visible));
     [c.window setFrame:smallFrame display:YES];
+    LogWindowSize(c,"after compact setFrame");
     for(NSString *lang in @[SCLanguageEnglish,SCLanguageChinese]) {
         if(![c changeLanguagePreference:lang])return 1;
+        LogWindowSize(c,"after compact locale rebuild");
         [c.window setContentSize:NSMakeSize(900,560)];
+        LogWindowSize(c,"after compact locale resize");
         [c.window makeKeyAndOrderFront:nil];[app activateIgnoringOtherApps:YES];
         [c.window displayIfNeeded];[[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.6]];
+        LogWindowSize(c,"after compact native display");
         NSSize actual=c.window.contentView.bounds.size;
         if(!DarkAppearance(c)||fabs(actual.width-900)>1||fabs(actual.height-560)>1){
             fprintf(stderr,"Dark minimum-window smoke did not attain expected appearance/size: %s.\n",NSStringFromSize(actual).UTF8String);
