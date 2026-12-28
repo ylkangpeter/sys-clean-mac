@@ -20,5 +20,8 @@ FOUNDATION_EXPORT NSArray<NSDictionary *> *SCInspect(NSString *page,
 // enabling Finder reveal. Never authorizes another operation.
 FOUNDATION_EXPORT BOOL SCInspectionRowCanReveal(NSDictionary *row, NSArray<NSString *> *protections);
 
+// Revalidate selection against current protections and filesystem identity.
+FOUNDATION_EXPORT BOOL SCInspectionRowCanManage(NSDictionary *row, NSArray<NSString *> *protections);
+
 NS_ASSUME_NONNULL_END
 #endif

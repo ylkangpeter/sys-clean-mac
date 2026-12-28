@@ -1,4 +1,4 @@
-name: macOS Intel build and synthetic tests
+name: macOS Universal build and synthetic tests
 
 on:
   push:
@@ -11,8 +11,12 @@ permissions:
   contents: read
 
 jobs:
-  intel:
-    runs-on: macos-15-intel
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15-intel, macos-15]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
       - name: Check out source
@@ -25,6 +29,12 @@ jobs:
           uname -m
           xcodebuild -version
           xcrun --sdk macosx --show-sdk-version
+      - name: Check SQLite index queries
+        run: python3 Tests/index_sql.py
+      - name: Check recovery records and replacement handling
+        run: python3 Tests/recovery_sql.py
+      - name: Check package staging and rejection handling
+        run: bash Tests/package_flow.sh
       - name: Build native app
         run: bash build.sh
       - name: Run isolated synthetic tests
@@ -35,18 +45,23 @@ jobs:
           app=build/SysCleanMac.app
           bin="$app/Contents/MacOS/SysCleanMac"
           test -x "$bin"
-          test "$(lipo -archs "$bin")" = x86_64
+          "$bin" --help | grep -F -- '--dry-run'
+          lipo -verify_arch x86_64 arm64 "$bin"
+          codesign --verify --strict "$app"
           plutil -lint "$app/Contents/Info.plist"
           plutil -extract LSMinimumSystemVersion raw "$app/Contents/Info.plist" | grep -x '10.15'
-          vtool -show-build "$bin"
-          vtool -show-build "$bin" | grep -E 'minos[[:space:]]+10\.15(\.0)?$'
+          vtool -arch x86_64 -show-build "$bin" | grep -E 'minos[[:space:]]+10[.]15([.]0)?$'
+          vtool -arch arm64 -show-build "$bin" | grep -E 'minos[[:space:]]+11[.]0([.]0)?$'
           otool -L "$bin"
-      - name: Package app (no signing or notarization implied)
-        run: ditto -c -k --keepParent build/SysCleanMac.app build/SysCleanMac-intel.zip
+      - name: Package locally signed app
+        run: bash package.sh
       - name: Upload build artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: SysCleanMac-intel
-          path: build/SysCleanMac-intel.zip
+          name: SysCleanMac-${{ matrix.os }}
+          path: |
+            build/SysCleanMac*.zip
+            build/SysCleanMac.dmg
+            build/checksums.txt
           if-no-files-found: error
           retention-days: 14

@@ -1,3 +1,5 @@
+#import "SCProtectionMatch.h"
+#import "SCLanguage.h"
 #import "SCTrashPlan.h"
 #import "SCScanEngine.h"
 
@@ -5,13 +7,20 @@
 #include <unistd.h>
 #include <stdint.h>
 
-static NSUInteger const SCPlanMaxRows = 40000;
+extern NSDictionary *SCFreezeObservedRow(NSDictionary *, NSArray *, NSString **);
+#ifndef SC_TRASH_TESTING
+extern NSString *SCMoveReviewedFile(NSDictionary *, NSArray *, NSString *, BOOL (^)(void), NSString **, BOOL *);
+#endif
+
+
 static NSUInteger const SCPlanMaxProtections = 256;
 
 typedef BOOL (^SCReviewRow)(NSDictionary *, NSArray<NSString *> *);
 
 static NSDictionary *activePlan;
 static NSArray<SCFileIdentity *> *activeIdentities;
+static NSDictionary *activeRetained;
+static NSDictionary *activeRetainedIdentities;
 static uint64_t generation;
 
 static NSObject *PlanLock(void) {
@@ -25,6 +34,8 @@ static uint64_t BeginPreview(void) {
     @synchronized (PlanLock()) {
         activePlan = nil;
         activeIdentities = nil;
+        activeRetained = nil;
+        activeRetainedIdentities = nil;
         return ++generation;
     }
 }
@@ -35,7 +46,7 @@ static BOOL SameGeneration(uint64_t expected) {
     @synchronized (PlanLock()) { return generation == expected; }
 }
 
-static BOOL Consume(NSDictionary *plan, BOOL synthetic, uint64_t *epoch) {
+static BOOL Consume(NSDictionary *plan, BOOL synthetic, uint64_t *epoch, NSDictionary **retained, NSDictionary **retainedIDs) {
     @synchronized (PlanLock()) {
         // Membership is object identity, not a caller-supplied UUID, contents,
         // deserialized dictionary, or a claimed "ready" field.
@@ -51,6 +62,14 @@ static BOOL Consume(NSDictionary *plan, BOOL synthetic, uint64_t *epoch) {
             SCFileIdentity *current=rows[n][@"identity"];
             same=[activeIdentities[n] matchesSnapshot:current];
         }
+        for (NSString *group in activeRetained) {
+            SCFileIdentity *current=activeRetained[group][@"identity"];
+            if (![activeRetainedIdentities[group] matchesSnapshot:current]) same=NO;
+        }
+        *retained=activeRetained;
+        *retainedIDs=activeRetainedIdentities;
+        activeRetained=nil;
+        activeRetainedIdentities=nil;
         activePlan = nil; // single shot, including blocked/failed/cancelled calls
         activeIdentities = nil;
         return same;
@@ -87,13 +106,13 @@ static NSArray<NSString *> *CopyProtections(id values) {
         if (!SafeText(value,4096)) return nil;
         if ([value hasPrefix:@"/"]) {
             if (!AbsolutePath(value)) return nil;
-        } else if ([value hasPrefix:@"bundle:"] || [value hasPrefix:@"rule:"]) {
+        } else if ([value hasPrefix:@"bundle:"] || [value hasPrefix:@"rule:"] || [value hasPrefix:@"ext:"]) {
             NSString *ident=[value substringFromIndex:[value rangeOfString:@":"].location+1];
             NSCharacterSet *valid=[NSCharacterSet characterSetWithCharactersInString:
                 @"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-"];
             if (!ident.length || [ident rangeOfCharacterFromSet:valid.invertedSet].location!=NSNotFound)
                 return nil;
-        } else return nil;
+        } else if(!SCExtraProtectionValid(value))return nil;
         [result addObject:[value copy]];
     }
     return [result copy];
@@ -107,13 +126,14 @@ static BOOL Prefix(NSString *a, NSString *b) {
     return YES;
 }
 
-static BOOL IsProtected(NSString *dir, NSDictionary *rule, NSArray<NSString *> *p) {
+static BOOL IsProtected(NSString *path, NSDictionary *rule, NSArray<NSString *> *p) {
     NSString *ruleKey=[@"rule:" stringByAppendingString:rule[@"id"]];
     NSString *bundleKey=[@"bundle:" stringByAppendingString:rule[@"bundle"]];
     for (NSString *s in p) {
-        if ([s caseInsensitiveCompare:ruleKey]==NSOrderedSame ||
+        if (SCExtraProtectionMatches(path,s)||([s hasPrefix:@"ext:"]&&[path.lowercaseString hasSuffix:[@"." stringByAppendingString:[[s substringFromIndex:4] lowercaseString]]]) ||
+            [s caseInsensitiveCompare:ruleKey]==NSOrderedSame ||
             ([rule[@"bundle"] length] && [s caseInsensitiveCompare:bundleKey]==NSOrderedSame) ||
-            ([s hasPrefix:@"/"] && (Prefix(s,dir)||Prefix(dir,s)))) return YES;
+            ([s hasPrefix:@"/"] && Prefix(s,path))) return YES;
     }
     return NO;
 }
@@ -135,17 +155,27 @@ static SCFileIdentity *CopyIdentity(SCFileIdentity *i, uid_t uid) {
         birthTime:i.birthTime hasBirthTime:i.hasBirthTime fileFlags:i.fileFlags fileKind:i.fileKind];
 }
 
-// Only fixed in-process rule definitions are provided here; no row fields can
-// grant entry into a directory, select a different root, or authorize a move.
+// Retained files are revealed, not moved, and may have links or flags that
+// would disqualify them as trash targets. Preserve their full identity anyway.
+static SCFileIdentity *CopyRetainedIdentity(SCFileIdentity *i, uid_t uid) {
+    if (![i isMemberOfClass:SCFileIdentity.class] || !i.inode || !i.deviceID ||
+        i.ownerUID!=uid || !S_ISREG(i.mode) || i.fileKind!=SCFileKindRegular) return nil;
+    return [[SCFileIdentity alloc] initWithDeviceID:i.deviceID inode:i.inode
+        ownerUID:i.ownerUID mode:i.mode linkCount:i.linkCount logicalBytes:i.logicalBytes
+        allocatedBytes:i.allocatedBytes modificationTime:i.modificationTime changeTime:i.changeTime
+        birthTime:i.birthTime hasBirthTime:i.hasBirthTime fileFlags:i.fileFlags fileKind:i.fileKind];
+}
+
+// This fixed rule fixture is only used by synthetic test plans.
 static NSDictionary *FreezeRow(id row, NSString *home, uid_t uid,
     NSArray<NSDictionary *> *rules, NSArray<NSString *> *protections, NSString **reason) {
-    *reason=@"无效或未知的扫描记录；请重新扫描。";
+    *reason=SCL(@"无效或未知的扫描记录；请重新扫描。",@"Invalid or unknown scan record; scan again.");
     if (![row isKindOfClass:NSDictionary.class] || !AbsolutePath(home) ||
         !SafeText(row[@"id"],128) || !SafeText(row[@"rule"],128) ||
         !SCTrashValidComponent(row[@"name"]) || !AbsolutePath(row[@"path"])) return nil;
     if (![row[@"preview"] isKindOfClass:NSNumber.class] ||
         ![row[@"preview"] isEqualToNumber:@YES]) {
-        *reason=@"此记录不是可预览的候选。"; return nil;
+        *reason=SCL(@"此记录不是可预览的候选。",@"This record is not a candidate for preview."); return nil;
     }
     NSDictionary *rule=nil;
     for (NSDictionary *r in rules)
@@ -162,10 +192,10 @@ static NSDictionary *FreezeRow(id row, NSString *home, uid_t uid,
         stringByAppendingPathComponent:rule[@"root"]] stringByAppendingPathComponent:rule[@"dir"]];
     NSString *path=[dir stringByAppendingPathComponent:row[@"name"]];
     if (![path isEqual:row[@"path"]]) {
-        *reason=@"路径与固定规则重建结果不一致。"; return nil;
+        *reason=SCL(@"路径与固定规则重建结果不一致。",@"The path does not match the reconstructed fixed rule."); return nil;
     }
-    if (IsProtected(dir,rule,protections)) {
-        *reason=@"命中用户保护或其相交规则。"; return nil;
+    if (IsProtected(path,rule,protections)) {
+        *reason=SCL(@"命中用户保护或其相交规则。",@"The item matches user protection or an intersecting rule."); return nil;
     }
     SCFileIdentity *i=CopyIdentity(row[@"identity"],uid);
     if (!i || ![row[@"bytes"] isKindOfClass:NSNumber.class] ||
@@ -175,22 +205,45 @@ static NSDictionary *FreezeRow(id row, NSString *home, uid_t uid,
     if (!date || ![rule[@"age"] isKindOfClass:NSNumber.class] ||
         [rule[@"age"] doubleValue]<=0 || !(age>=[rule[@"age"] doubleValue]*86400) ||
         (!cache&&!ArchivedLog(row[@"name"]))) {
-        *reason=@"时间条件或历史日志规则未满足。"; return nil;
+        *reason=SCL(@"时间条件或历史日志规则未满足。",@"Age or archived-log requirements are not met."); return nil;
     }
     NSMutableDictionary *out=[@{@"id":[row[@"id"] copy],@"name":[row[@"name"] copy],
         @"rule":[rule[@"id"] copy],@"path":[path copy],@"category":category,
-        @"status":@"可预览（只读）",@"risk":@"未知",@"preview":@YES,
-        @"detail":@"符合候选元数据规则；这不是移动授权。",
+        @"status":SCL(@"可预览",@"Available for preview"),@"risk":@"未知",@"preview":@YES,
+        @"detail":SCL(@"符合候选元数据规则；这不是移动授权。",@"Candidate metadata rules are met; this does not authorize a move."),
         @"bytes":@(i.logicalBytes),@"modified":date,@"identity":i} mutableCopy];
     if (i.allocatedBytes) out[@"allocated"]=i.allocatedBytes;
     return [out copy];
+}
+
+static NSDictionary *FreezeCandidate(id row, NSString *home, uid_t uid,
+    NSArray *rules, NSArray *protections, BOOL synthetic, NSString **reason) {
+    *reason=SCL(@"无效或未知的扫描记录；请重新扫描。",@"Invalid or unknown scan record; scan again.");
+    NSDictionary *frozen=synthetic ? FreezeRow(row,home,uid,rules,protections,reason) :
+        SCFreezeObservedRow(row,protections,reason);
+    if (!frozen) return nil;
+    SCFileIdentity *identity=CopyIdentity(frozen[@"identity"],uid);
+    if (!identity) return nil;
+    id group=row[@"duplicateGroup"];
+    if (group && !SafeText(group,256)) { *reason=SCL(@"重复组标识无效。",@"Invalid duplicate group identifier."); return nil; }
+    if (!synthetic) return frozen;
+    NSMutableDictionary *copy=[frozen mutableCopy];
+    copy[@"identity"]=identity;
+    if (group) copy[@"duplicateGroup"]=[group copy];
+    else [copy removeObjectForKey:@"duplicateGroup"];
+    return [copy copy];
+}
+
+static NSString *IdentityKey(SCFileIdentity *i) {
+    return [NSString stringWithFormat:@"%llu:%llu",(unsigned long long)i.deviceID,
+        (unsigned long long)i.inode];
 }
 
 // Unknown/forged inputs must not be copied wholesale into an audit record.
 // Public outcomes only use display data from a verified frozen row.
 static NSDictionary *Outcome(NSDictionary *row, NSString *itemID, NSString *code,
     NSString *status, NSString *detail, uint64_t simulatedBytes) {
-    return @{@"id":row[@"id"]?:itemID?:@"",@"name":row[@"name"]?:@"未知项目",
+    return @{@"id":row[@"id"]?:itemID?:@"",@"name":row[@"name"]?:SCL(@"未知项目",@"Unknown item"),
         @"path":row[@"path"]?:@"",@"category":row[@"category"]?:@"清理预览",
         @"status":status,@"detail":detail,@"risk":@"未知",@"outcome":code,
         @"bytes":row[@"bytes"]?:@0,@"movedBytes":@0,@"simulatedBytes":@(simulatedBytes)};
@@ -200,37 +253,43 @@ static uint64_t Add(uint64_t a,uint64_t b) {return UINT64_MAX-a<b?UINT64_MAX:a+b
 
 static NSDictionary *PreviewInternal(NSArray<NSDictionary *> *scanRows, NSSet<NSString *> *selected,
     NSArray<NSString *> *protections, BOOL partial, NSString *home, uid_t uid,
-    NSArray<NSDictionary *> *rules, SCReviewRow reviewer, BOOL synthetic) {
+    NSArray<NSDictionary *> *rules, SCReviewRow reviewer, BOOL synthetic, SCCancellationToken *token) {
     uint64_t epoch=BeginPreview();
     NSArray *safeProtections=CopyProtections(protections);
     NSMutableArray *targets=[NSMutableArray array],*skipped=[NSMutableArray array];
     NSMutableSet *byPath=[NSMutableSet set],*byIdentity=[NSMutableSet set];
     NSMutableDictionary *byID=[NSMutableDictionary dictionary];
     NSMutableSet *repeated=[NSMutableSet set],*chosen=[NSMutableSet set];
-    BOOL valid=[scanRows isKindOfClass:NSArray.class] && scanRows.count<=SCPlanMaxRows &&
-        [selected isKindOfClass:NSSet.class] && selected.count<=SCPlanMaxRows &&
+    NSMutableDictionary *retained=[NSMutableDictionary dictionary];
+    BOOL cancelled=NO;
+    BOOL valid=[token isMemberOfClass:SCCancellationToken.class] && [scanRows isKindOfClass:NSArray.class] &&
+        [selected isKindOfClass:NSSet.class] &&
         safeProtections!=nil && AbsolutePath(home) && reviewer!=nil;
     uint64_t bytes=0;
     if (valid) {
         for (id key in selected) {
+            if (token.cancelled || !SameGeneration(epoch)) {cancelled=YES;break;}
             if (!SafeText(key,128)) {valid=NO;break;}
             [chosen addObject:[key copy]];
         }
     }
     if (valid) {
-        for (id row in scanRows) if ([row isKindOfClass:NSDictionary.class]) {
+        for (id row in scanRows) {
+            if (token.cancelled || !SameGeneration(epoch)) {cancelled=YES;break;}
+            if (![row isKindOfClass:NSDictionary.class]) continue;
             id itemID=row[@"id"];
             if (!SafeText(itemID,128) || ![chosen containsObject:itemID]) continue;
             if (byID[itemID]) [repeated addObject:itemID];
             else byID[itemID]=row;
         }
         for (NSString *itemID in [[chosen allObjects] sortedArrayUsingSelector:@selector(compare:)]) @autoreleasepool {
+            if (cancelled || token.cancelled || !SameGeneration(epoch)) {cancelled=YES;break;}
             if ([repeated containsObject:itemID] || !byID[itemID]) {
                 [skipped addObject:Outcome(nil,itemID,@"invalidSelection",@"已跳过",
-                    @"选择记录丢失或标识重复；必须重新扫描。",0)]; continue;
+                    SCL(@"选择记录丢失或标识重复；必须重新扫描。",@"A selected record is missing or an identifier is duplicated; scan again."),0)]; continue;
             }
             NSString *message=nil;
-            NSDictionary *frozen=FreezeRow(byID[itemID],home,uid,rules,safeProtections,&message);
+            NSDictionary *frozen=FreezeCandidate(byID[itemID],home,uid,rules,safeProtections,synthetic,&message);
             if (!frozen) {
                 [skipped addObject:Outcome(nil,itemID,@"invalidCandidate",@"已跳过",message,0)];
                 continue;
@@ -241,35 +300,63 @@ static NSDictionary *PreviewInternal(NSArray<NSDictionary *> *scanRows, NSSet<NS
             NSString *pathKey=[frozen[@"path"] lowercaseString];
             if ([byPath containsObject:pathKey] || [byIdentity containsObject:inodeKey]) {
                 [skipped addObject:Outcome(nil,itemID,@"duplicate",@"已跳过",
-                    @"多个选择指向同一路径或同一文件。",0)]; continue;
+                    SCL(@"多个选择指向同一路径或同一文件。",@"Multiple selections refer to the same path or file."),0)]; continue;
             }
             [byPath addObject:pathKey]; [byIdentity addObject:inodeKey];
             if (partial) {
                 [skipped addObject:Outcome(nil,itemID,@"partial",@"已跳过",
-                    @"扫描不完整；不得执行清理。",0)]; continue;
+                    SCL(@"扫描不完整；不得执行清理。",@"The scan is incomplete; cleanup cannot proceed."),0)]; continue;
             }
             if (!reviewer(frozen,safeProtections)) {
                 [skipped addObject:Outcome(nil,itemID,@"stale",@"已跳过",
-                    @"路径、身份或保护规则不能再次确认。",0)]; continue;
+                    SCL(@"路径、身份或保护规则不能再次确认。",@"The path, identity or protection rules could not be reverified."),0)]; continue;
             }
+            if (token.cancelled || !SameGeneration(epoch)) {cancelled=YES;break;}
             bytes=Add(bytes,i.logicalBytes);
             [targets addObject:frozen];
         }
+        // An unselected, independently verified file must remain for every
+        // selected duplicate group. Never accept an alias of a selected file.
+        NSMutableSet *groups=[NSMutableSet set];
+        for (NSDictionary *target in targets) if (target[@"duplicateGroup"]) [groups addObject:target[@"duplicateGroup"]];
+        if (!partial && groups.count && !cancelled) {
+            for (id row in scanRows) {
+                if (token.cancelled || !SameGeneration(epoch)) { cancelled=YES; break; }
+                if (![row isKindOfClass:NSDictionary.class]) continue;
+                id group=row[@"duplicateGroup"], itemID=row[@"id"];
+                if (!SafeText(group,256) || ![groups containsObject:group] || retained[group] ||
+                    !SafeText(itemID,128) || [chosen containsObject:itemID]) continue;
+                NSString *message=nil;
+                NSDictionary *candidate=synthetic ? FreezeCandidate(row,home,uid,rules,@[],YES,&message) : row;
+                if (!candidate || !CopyRetainedIdentity(candidate[@"identity"],uid) ||
+                    (synthetic&&!AbsolutePath(candidate[@"path"])) || [byIdentity containsObject:IdentityKey(candidate[@"identity"])] ||
+                    [byPath containsObject:[candidate[@"path"] lowercaseString]]) continue;
+                BOOL verified=synthetic ? reviewer(candidate,safeProtections) : SCScanRowCanReveal(candidate,safeProtections);
+                if (verified) retained[group]=candidate;
+            }
+            for (NSString *group in groups) if (!retained[group])
+                [skipped addObject:Outcome(nil,nil,@"missingRetained",@"已跳过",
+                    SCL(@"重复组中没有可验证且未选择保留的独立文件。",@"The duplicate group has no verifiable, unselected independent file to retain."),0)];
+        }
     } else {
         [skipped addObject:Outcome(nil,nil,@"invalidInput",@"已拒绝",
-            @"选项、扫描范围、账号或保护配置无效，无法创建清理计划。",0)];
+            SCL(@"选项、扫描范围、账号或保护配置无效，无法创建清理计划。",@"Invalid options, scan scope, account or protection settings; cannot create a cleanup plan."),0)];
     }
-    BOOL ready=valid&&!partial&&chosen.count>0&&skipped.count==0&&targets.count==chosen.count;
-    NSString *detail=ready?@"所选条目已复核；仍不具备真实移动权限。":
-        @"未形成完整、有效的清理计划；请查看跳过原因。";
+    if (cancelled || token.cancelled || !SameGeneration(epoch)) {
+        cancelled=YES;
+        [skipped addObject:Outcome(nil,nil,@"cancelled",@"已取消",SCL(@"预览已取消或失效。",@"The preview was cancelled or expired."),0)];
+    }
+    BOOL ready=valid&&!cancelled&&!partial&&chosen.count>0&&skipped.count==0&&targets.count==chosen.count;
+    NSString *detail=ready?SCL(@"所选条目已复核，确认后可移入废纸篓。",@"Selected items were reviewed and can be moved to Trash after confirmation."):
+        SCL(@"未形成完整、有效的清理计划；请查看跳过原因。",@"No complete, valid cleanup plan was created; review the reasons for skipped items.");
     NSDictionary *plan=@{@"planID":NSUUID.UUID.UUIDString,@"created":[NSDate date],
         @"selectedCount":@([selected isKindOfClass:NSSet.class]?selected.count:0),
         @"targets":[targets copy],@"skipped":[skipped copy],@"ready":@(ready),
-        @"canExecute":@NO,@"detail":detail,@"bytes":@(bytes),@"partial":@(partial),
+        @"canExecute":@(ready&&!synthetic),@"detail":detail,@"bytes":@(bytes),@"partial":@(partial),
         @"protections":safeProtections?:@[],@"synthetic":@(synthetic)};
     @synchronized (PlanLock()) {
         // A newer preview or explicit invalidation during review wins.
-        if (generation==epoch) {
+        if (generation==epoch && !cancelled) {
             NSMutableArray *privateIDs=[NSMutableArray array];
             for (NSDictionary *r in targets) {
                 SCFileIdentity *copy=CopyIdentity(r[@"identity"],uid);
@@ -277,6 +364,10 @@ static NSDictionary *PreviewInternal(NSArray<NSDictionary *> *scanRows, NSSet<NS
                 [privateIDs addObject:copy];
             }
             activeIdentities=[privateIDs copy];
+            activeRetained=[retained copy];
+            NSMutableDictionary *retainedIDs=[NSMutableDictionary dictionary];
+            for (NSString *group in retained) retainedIDs[group]=CopyRetainedIdentity(retained[group][@"identity"],uid);
+            activeRetainedIdentities=[retainedIDs copy];
             activePlan=plan;
         }
     }
@@ -285,8 +376,13 @@ static NSDictionary *PreviewInternal(NSArray<NSDictionary *> *scanRows, NSSet<NS
 
 NSDictionary *SCTrashPreview(NSArray<NSDictionary *> *scanRows, NSSet<NSString *> *selected,
     NSArray<NSString *> *protections, BOOL partial) {
+    return SCTrashPreviewWithToken(scanRows,selected,protections,partial,[SCCancellationToken new]);
+}
+
+NSDictionary *SCTrashPreviewWithToken(NSArray<NSDictionary *> *scanRows, NSSet<NSString *> *selected,
+    NSArray<NSString *> *protections, BOOL partial, SCCancellationToken *token) {
     return PreviewInternal(scanRows,selected,protections,partial,SCCurrentHome(),getuid(),
-        SCReviewedRules(),^BOOL(NSDictionary *r,NSArray *p){return SCScanRowCanReveal(r,p);},NO);
+        @[],^BOOL(NSDictionary *r,NSArray *p){return SCScanRowCanTrash(r,p);},NO,token);
 }
 
 // A synthetic adapter exists solely in a test binary. There is deliberately
@@ -301,54 +397,62 @@ static NSArray<NSDictionary *> *PerformInternal(NSDictionary *plan, NSArray<NSSt
     SCCancellationToken *token, NSString *home, uid_t uid, NSArray<NSDictionary *> *rules,
     SCReviewRow reviewer, BOOL synthetic, SCMove move) {
     uint64_t epoch=0;
-    if (!Consume(plan,synthetic,&epoch)) return @[Outcome(nil,nil,@"invalidPlan",@"已拒绝",
-        @"预览不是当前原始计划，已失效或已经提交。请重新预览。",0)];
+    NSDictionary *retained=nil, *retainedIDs=nil;
+    if (!Consume(plan,synthetic,&epoch,&retained,&retainedIDs)) return @[Outcome(nil,nil,@"invalidPlan",@"已拒绝",
+        SCL(@"预览不是当前原始计划，已失效或已经提交。请重新预览。",@"The preview is not the current original plan, has expired or was already submitted. Preview again."),0)];
     NSArray *p=CopyProtections(currentProtections);
     NSMutableArray *out=[NSMutableArray arrayWithArray:plan[@"skipped"]];
     NSArray *targets=plan[@"targets"];
     NSString *blocked=nil;
     NSString *blockedCode=@"invalidPlan";
     if (!p||![p isEqual:plan[@"protections"]]) {
-        blocked=@"保护配置已经改变或无法确认；必须重新扫描、预览。";
+        blocked=SCL(@"保护配置已经改变或无法确认；必须重新扫描、预览。",@"Protection settings changed or could not be verified; scan and preview again.");
         blockedCode=@"protectionsChanged";
     } else if (![plan[@"ready"] boolValue] || [plan[@"partial"] boolValue]) {
-        blocked=@"原计划不完整，未提交任何移动。";
+        blocked=SCL(@"原计划不完整，未提交任何移动。",@"The original plan is incomplete; no moves were submitted.");
     } else if (![token isMemberOfClass:SCCancellationToken.class] || !reviewer) {
-        blocked=@"缺少可信的取消令牌或复核边界。";
+        blocked=SCL(@"缺少可信的取消令牌或复核边界。",@"A trusted cancellation token or review boundary is missing.");
     }
     for (NSDictionary *row in targets) @autoreleasepool {
         if (blocked) {
             [out addObject:Outcome(row,nil,blockedCode,@"已拒绝",blocked,0)];continue;
         }
         if (token.cancelled || !SameGeneration(epoch)) {
-            [out addObject:Outcome(row,nil,@"cancelled",@"已取消",@"用户取消或计划已经失效。",0)];continue;
+            [out addObject:Outcome(row,nil,@"cancelled",@"已取消",SCL(@"用户取消或计划已经失效。",@"The user cancelled or the plan expired."),0)];continue;
         }
         NSString *message=nil;
-        NSDictionary *frozen=FreezeRow(row,home,uid,rules,p,&message);
+        NSDictionary *frozen=FreezeCandidate(row,home,uid,rules,p,synthetic,&message);
         if (!frozen || !reviewer(frozen,p)) {
             [out addObject:Outcome(row,nil,@"stale",@"已跳过",
-                frozen?@"执行前的路径、身份或规则复核失败。":message,0)];continue;
+                frozen?SCL(@"执行前的路径、身份或规则复核失败。",@"The pre-move path, identity or rule verification failed."):message,0)];continue;
+        }
+        NSString *group=frozen[@"duplicateGroup"];
+        NSDictionary *keep=group?retained[group]:nil;
+        if (group && (!keep || ![retainedIDs[group] matchesSnapshot:keep[@"identity"]] ||
+            !(synthetic ? reviewer(keep,p) : SCScanRowCanReveal(keep,p)) ||
+            ![retainedIDs[group] matchesSnapshot:keep[@"identity"]])) {
+            [out addObject:Outcome(row,nil,@"missingRetained",@"已跳过",SCL(@"保留的重复文件无法再次确认。",@"The retained duplicate file could not be reverified."),0)];continue;
         }
         if (token.cancelled || !SameGeneration(epoch)) {
-            [out addObject:Outcome(row,nil,@"cancelled",@"已取消",@"复核后检测到取消或计划失效。",0)];continue;
+            [out addObject:Outcome(row,nil,@"cancelled",@"已取消",SCL(@"复核后检测到取消或计划失效。",@"Cancellation or plan expiration was detected after review."),0)];continue;
         }
 #ifdef SC_TRASH_TESTING
         if (synthetic && move) {
             SCTrashSyntheticResult result=move(frozen);
-            NSString *code=@"simulatedFailure", *status=@"模拟失败", *detail=@"合成适配器拒绝；没有重试或永久删除。";
+            NSString *code=@"simulatedFailure", *status=SCL(@"模拟失败",@"Simulation failed"), *detail=SCL(@"合成适配器拒绝；没有重试或永久删除。",@"The synthetic adapter refused; no retry or permanent deletion was attempted.");
             uint64_t modeled=0;
             if (result==SCTrashSyntheticSucceeded) {
-                code=@"simulatedSuccess";status=@"模拟成功";detail=@"仅模拟，没有实际文件移动。";
+                code=@"simulatedSuccess";status=SCL(@"模拟成功",@"Simulation succeeded");detail=SCL(@"仅模拟，没有实际文件移动。",@"Simulation only; no files were moved.");
                 modeled=[row[@"bytes"] unsignedLongLongValue];
             } else if (result==SCTrashSyntheticUncertain) {
-                code=@"simulatedUncertain";status=@"模拟结果不确定";
-                detail=@"未确认结果；没有重试或永久删除。";
+                code=@"simulatedUncertain";status=SCL(@"模拟结果不确定",@"Simulation result uncertain");
+                detail=SCL(@"未确认结果；没有重试或永久删除。",@"The result was not confirmed; no retry or permanent deletion was attempted.");
             }
             [out addObject:Outcome(row,nil,code,status,detail,modeled)];
-            // After an uncertain or failed move stop future simulated moves.
+            // A confirmed refusal only affects this item. Stop on uncertainty.
             // The failure itself is never counted as reclaimed space.
-            if (result!=SCTrashSyntheticSucceeded) {
-                blocked=@"之前的操作失败或结果不确定；停止剩余操作。";
+            if (result==SCTrashSyntheticUncertain) {
+                blocked=SCL(@"之前的操作结果不确定；停止剩余操作。",@"An earlier operation had an uncertain result; remaining operations were stopped.");
                 blockedCode=@"stopped";
             }
             continue;
@@ -356,21 +460,45 @@ static NSArray<NSDictionary *> *PerformInternal(NSDictionary *plan, NSArray<NSSt
 #else
         (void)move;
 #endif
-        // True activity evidence (including helper processes) and the native
-        // pathname API's verification-to-use race remain unresolved. Do not
-        // convert a scan or preview into permission, even with user confirmation.
-        [out addObject:Outcome(row,nil,@"blocked",@"未移动",
-            @"应用/后台活动及原生废纸篓路径竞态尚无独立安全证据；真实移动被拒绝。可在 Finder 中自行核对并处理。",0)];
+#ifdef SC_TRASH_TESTING
+        // Test binaries never invoke the native Trash operation.
+        [out addObject:Outcome(row,nil,@"blocked",SCL(@"未移动",@"Not moved"),SCL(@"测试构建禁止真实移动。",@"Real moves are disabled in test builds."),0)];
+#else
+        NSString *detail=nil;
+        BOOL indexed=NO;
+        NSString *code=SCMoveReviewedFile(frozen,p,plan[@"planID"],^BOOL{ return token.cancelled || !SameGeneration(epoch); },&detail,&indexed);
+        if (![code isEqual:@"moved"] && ![code isEqual:@"failed"] &&
+            ![code isEqual:@"stale"] && ![code isEqual:@"cancelled"] && ![code isEqual:@"uncertain"])
+            code=@"uncertain";
+        NSString *status=[code isEqual:@"moved"]?@"已移入废纸篓":
+            [code isEqual:@"failed"]?@"移动失败": [code isEqual:@"stale"]?@"已跳过":
+            [code isEqual:@"cancelled"]?@"已取消":@"结果不确定";
+        NSMutableDictionary *result=[Outcome(row,nil,code,status,detail?:SCL(@"无法确认移动结果。",@"The move result could not be confirmed."),0) mutableCopy];
+        if ([code isEqual:@"moved"]){
+            result[@"movedBytes"]=row[@"bytes"];
+            result[@"batch"]=plan[@"planID"];
+            result[@"recoveryRecorded"]=@(indexed);
+            if(!indexed){
+                blocked=SCL(@"上一个项目的恢复记录写入失败，已停止。",@"Stopped because the last recovery record could not be saved.");
+                blockedCode=@"stopped";
+            }
+        }
+        [out addObject:[result copy]];
+        if ([code isEqual:@"uncertain"]) {
+            blocked=SCL(@"之前的移动结果不确定；停止剩余操作。",@"An earlier move had an uncertain result; remaining operations were stopped.");
+            blockedCode=@"stopped";
+        }
+#endif
     }
-    if (!out.count) [out addObject:Outcome(nil,nil,@"noSelection",@"未移动",
-        @"没有完整、已选择、可复核的目标。",0)];
+    if (!out.count) [out addObject:Outcome(nil,nil,@"noSelection",SCL(@"未移动",@"Not moved"),
+        SCL(@"没有完整、已选择、可复核的目标。",@"There are no complete, selected and verifiable targets."),0)];
     return [out copy];
 }
 
 NSArray<NSDictionary *> *SCTrashPerformPreview(NSDictionary *plan,NSArray<NSString *> *currentProtections,
     SCCancellationToken *token) {
-    return PerformInternal(plan,currentProtections,token,SCCurrentHome(),getuid(),SCReviewedRules(),
-        ^BOOL(NSDictionary *r,NSArray *p){return SCScanRowCanReveal(r,p);},NO,nil);
+    return PerformInternal(plan,currentProtections,token,SCCurrentHome(),getuid(),@[],
+        ^BOOL(NSDictionary *r,NSArray *p){return SCScanRowCanTrash(r,p);},NO,nil);
 }
 
 #ifdef SC_TRASH_TESTING
@@ -384,91 +512,16 @@ static NSArray *SyntheticRules(void) {
 }
 NSDictionary *SCTrashSyntheticPreview(NSArray<NSDictionary *> *scanRows,NSSet<NSString *> *selected,
     NSArray<NSString *> *protections,BOOL partial,SCTrashSyntheticReviewer reviewer) {
+    return SCTrashSyntheticPreviewWithToken(scanRows,selected,protections,partial,[SCCancellationToken new],reviewer);
+}
+NSDictionary *SCTrashSyntheticPreviewWithToken(NSArray<NSDictionary *> *scanRows,NSSet<NSString *> *selected,
+    NSArray<NSString *> *protections,BOOL partial,SCCancellationToken *token,SCTrashSyntheticReviewer reviewer) {
     return PreviewInternal(scanRows,selected,protections,partial,SyntheticHome,SyntheticUID,
-        SyntheticRules(),reviewer,YES);
+        SyntheticRules(),reviewer,YES,token);
 }
 NSArray<NSDictionary *> *SCTrashSyntheticPerform(NSDictionary *plan,NSArray<NSString *> *protections,
     SCCancellationToken *token,SCTrashSyntheticReviewer reviewer,SCTrashSyntheticMove move) {
     return PerformInternal(plan,protections,token,SyntheticHome,SyntheticUID,SyntheticRules(),
         reviewer,YES,move);
-}
-#endif
-
-// Native API experiment, isolated from the production binary and default tests.
-// Do not define this flag in CI or on a live user account. The native pathname
-// operation cannot close a hostile same-UID check/use race. Only a deliberately
-// isolated synthetic test environment may opt in. There are no path inputs.
-#if defined(SC_TRASH_TESTING) && defined(SC_TRASH_NATIVE_FIXTURE_TEST)
-#include <sys/mount.h>
-#include <fcntl.h>
-#include <errno.h>
-#include <limits.h>
-#include <stdlib.h>
-#include <string.h>
-#include <stdio.h>
-
-static BOOL FixtureBinding(int parent,const char *name,int fd) {
-    struct stat opened,named;
-    return fstat(fd,&opened)==0 && fstatat(parent,name,&named,AT_SYMLINK_NOFOLLOW)==0 &&
-        opened.st_dev==named.st_dev && opened.st_ino==named.st_ino &&
-        opened.st_uid==named.st_uid && opened.st_mode==named.st_mode;
-}
-
-BOOL SCTrashNativeFixtureTest(void) {
-    if (getuid()==0 || getuid()!=geteuid()) return NO;
-    char tempReal[PATH_MAX],rootPath[PATH_MAX];
-    NSString *temp=NSTemporaryDirectory();
-    if (!temp || !realpath(temp.fileSystemRepresentation,tempReal)) return NO;
-    int n=snprintf(rootPath,sizeof(rootPath),"%s/sysclean-trash-fixture-XXXXXX",tempReal);
-    if (n<0 || (size_t)n>=sizeof(rootPath)) return NO;
-    int p=open(tempReal,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
-    if (p<0) return NO;
-    int d=-1,f=-1;
-    BOOL success=NO;
-
-    do {
-        struct stat ps,ds,fs,post,source;
-        struct statfs volume;
-        // Use only the OS-provided private local temporary parent.
-        if (fstat(p,&ps)!=0 || ps.st_uid!=getuid() || (ps.st_mode&0022)!=0 ||
-            !S_ISDIR(ps.st_mode) || fstatfs(p,&volume)!=0 || !(volume.f_flags&MNT_LOCAL)) break;
-        if (!mkdtemp(rootPath)) break;
-        const char *rootName=strrchr(rootPath,'/');
-        if (!rootName || !rootName[1]) break;
-        rootName++;
-        d=openat(p,rootName,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
-        if (d<0 || fstat(d,&ds)!=0 || ds.st_uid!=getuid() || ds.st_dev!=ps.st_dev ||
-            !S_ISDIR(ds.st_mode) || (ds.st_mode&0777)!=0700 ||
-            !FixtureBinding(p,rootName,d)) break;
-        const char *name="synthetic-empty-file.txt";
-        f=openat(d,name,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0600);
-        if (f<0 || fstat(f,&fs)!=0 || !S_ISREG(fs.st_mode) || fs.st_uid!=getuid() ||
-            fs.st_dev!=ds.st_dev || fs.st_nlink!=1 || fs.st_size!=0 || (fs.st_mode&077)!=0 ||
-            !FixtureBinding(d,name,f) || !FixtureBinding(p,rootName,d)) break;
-        NSString *root=[[NSFileManager defaultManager]
-            stringWithFileSystemRepresentation:rootPath length:strlen(rootPath)];
-        if (!root) break;
-        NSURL *url=[NSURL fileURLWithPath:[root stringByAppendingPathComponent:@"synthetic-empty-file.txt"]];
-        NSURL *result=nil;
-        NSError *error=nil;
-        // The only native operation in this codebase is this test fixture.
-        // The OS may refuse Trash access; never use another move or unlink.
-        if (![[NSFileManager defaultManager] trashItemAtURL:url resultingItemURL:&result error:&error] ||
-            !result.isFileURL || !result.path) break;
-        BOOL sourceGone=fstatat(d,name,&source,AT_SYMLINK_NOFOLLOW)!=0 && errno==ENOENT;
-        if (!sourceGone || lstat(result.path.fileSystemRepresentation,&post)!=0 ||
-            post.st_dev!=fs.st_dev || post.st_ino!=fs.st_ino || post.st_uid!=fs.st_uid ||
-            !S_ISREG(post.st_mode)) break;
-        success=YES;
-    } while (0);
-
-    if (f>=0) close(f);
-    if (d>=0) close(d);
-    close(p);
-    // Never recursively remove or otherwise clean up the fixture/Trash. Leave
-    // our empty file or directory for manual review in this isolated account.
-    fprintf(stderr,"Native fixture Trash check: %s. No cleanup fallback.\n",
-        success?"observed same inode moved":"not confirmed");
-    return success;
 }
 #endif

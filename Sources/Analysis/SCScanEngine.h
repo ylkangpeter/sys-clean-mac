@@ -1,15 +1,25 @@
 #import <Foundation/Foundation.h>
 #import "SCCore.h"
 NS_ASSUME_NONNULL_BEGIN
-// All production scan roots are derived from the current real account.
+// Default roots come from the real account. Custom scans require an explicit folder.
 // Returned immutable dictionaries are display snapshots, NOT cleanup authorization.
 // path/name/category/status/detail/risk, optional bytes,allocated,modified.
 typedef void (^SCIssueSink)(NSString *);
 FOUNDATION_EXPORT NSArray<NSDictionary *> *SCAnalyze(NSString *page,
   SCCancellationToken *token, NSArray<NSString *> *protections,
   NSUInteger largeMB, NSUInteger duplicateMB, SCIssueSink issue);
+// Only original eligible scan observations can enter a confirmed cleanup plan.
+FOUNDATION_EXPORT NSArray<NSDictionary *> *SCAnalyzeDirectory(NSURL *directory, NSString *page,
+    SCCancellationToken *token, NSArray *protections, NSUInteger largeMB, NSUInteger dupMB, SCIssueSink issue);
+// A fresh manual observation of one file. An index row is never cleanup authority.
+FOUNDATION_EXPORT NSArray<NSDictionary *> *SCAnalyzeFile(NSURL *file,SCCancellationToken *token,
+    NSArray *protections,SCIssueSink issue);
+FOUNDATION_EXPORT NSArray<NSDictionary *> *SCAnalyzeRule(NSURL *directory,BOOL recursive,
+    SCCancellationToken *token,NSArray *protections,SCIssueSink issue);
+FOUNDATION_EXPORT NSDictionary<NSString *,NSString *> *SCDeveloperRoots(NSString *home);
+FOUNDATION_EXPORT BOOL SCOriginalIsProtected(NSString *path, NSArray<NSString *> *protections);
 FOUNDATION_EXPORT BOOL SCPathIsProtected(NSString *path, NSArray<NSString *> *protections);
 FOUNDATION_EXPORT BOOL SCScanRowCanReveal(NSDictionary *row, NSArray<NSString *> *protections);
-FOUNDATION_EXPORT NSArray<NSDictionary *> *SCReviewedRules(void);
 FOUNDATION_EXPORT NSString *_Nullable SCCurrentHome(void);
+FOUNDATION_EXPORT BOOL SCScanRowCanTrash(NSDictionary *row,NSArray *protections);
 NS_ASSUME_NONNULL_END

@@ -8,8 +8,18 @@ fi
 app=build/SysCleanMac.app
 mkdir -p "$app/Contents/MacOS"
 cp Resources/Info.plist "$app/Contents/Info.plist"
-flags=(-arch x86_64 -mmacosx-version-min=10.15 -fobjc-arc -fblocks -Werror=unguarded-availability-new -Wall -Wextra -Os
+flags=(-fobjc-arc -fblocks -Werror=unguarded-availability-new -Wall -Wextra -Os
  -I Sources/Core -I Sources/Safety -I Sources/FileSystem -I Sources/Analysis -I Sources/Inspection -I Sources/Storage -I Sources/UI -I Sources/Execution)
-sources=(Sources/App/main.m Sources/UI/SCMainWindowController.m Sources/Core/SCCore.m Sources/Safety/SCPathPolicy.m Sources/FileSystem/SCReadOnlyWalker.m Sources/Analysis/SCScanEngine.m Sources/Inspection/SCInspection.m Sources/Storage/SCStorage.m Sources/Execution/SCTrashPlan.m)
-xcrun --sdk macosx clang "${flags[@]}" "${sources[@]}" -framework Foundation -framework AppKit -framework CoreServices -o "$app/Contents/MacOS/SysCleanMac"
-printf 'Built %s (not notarized; target x86_64 macOS 10.15).\n' "$app"
+sources=(Sources/{App,Analysis,Core,Execution,FileSystem,Inspection,Safety,Storage,UI}/*.m)
+frameworks=(-framework Foundation -framework AppKit -framework CoreServices -framework SystemConfiguration
+ -framework IOKit -framework Security -framework Quartz -framework ImageIO -framework CoreGraphics -lsqlite3)
+for arch in x86_64 arm64; do
+  min=10.15
+  if [[ $arch == arm64 ]]; then min=11.0; fi
+  xcrun --sdk macosx clang -target "$arch-apple-macos$min" "${flags[@]}" "${sources[@]}" "${frameworks[@]}" -o "build/SysCleanMac-$arch"
+done
+bin="$app/Contents/MacOS/SysCleanMac"
+xcrun lipo -create build/SysCleanMac-{x86_64,arm64} -output "$bin"
+xcrun lipo -verify_arch x86_64 arm64 "$bin"
+codesign --force --sign - "$app"
+printf 'Built %s (Universal 2, ad hoc signature).\n' "$app"

@@ -4,13 +4,14 @@
 #define SC_SCAN_TESTING 1
 #import "../Sources/Analysis/SCScanEngine.m"
 #import "SCStorage.h"
+#import "SCTrashPlan.h"
 #include <sys/time.h>
 #include <stdio.h>
 static int failed;
 #define CHECK(c) do{if(!(c)){fprintf(stderr,"FAIL %d: %s\n",__LINE__,#c);failed++;}}while(0)
 #define NEED(c) do{if(!(c)){fprintf(stderr,"SETUP FAIL %d: %s\n",__LINE__,#c);failed++;return;}}while(0)
-static int fds[16],nfd;
-static int Track(int fd){if(fd>=0&&nfd<16)fds[nfd++]=fd;return fd;}
+static int fds[32],nfd;
+static int Track(int fd){if(fd>=0&&nfd<32)fds[nfd++]=fd;return fd;}
 static int Mk(int parent,const char *name){
     if(mkdirat(parent,name,0700)!=0)return -1;
     int fd=openat(parent,name,dirFlags);
@@ -46,10 +47,29 @@ static void Run(void){
     NEED(File(known,"sameA.bin",11,YES));NEED(File(known,"sameB.bin",11,YES));
     NEED(File(known,"different.bin",12,YES));NEED(File(known,"young.bin",13,NO));
     NEED(File(diag,"old.crash",21,YES));NEED(File(diag,"active.log",21,YES));
-    NEED(File(unknown,"not-visited.bin",11,YES));NEED(symlinkat("../UnknownBranch",known,"alias")==0);
+    int nested=Mk(unknown,"Nested");NEED(nested>=0);
+    NEED(File(nested,"generic.bin",18,YES));
+    int browser=Mk(caches,"com.google.Chrome");NEED(browser>=0);
+    NEED(File(browser,"cache.data",19,YES));
+    int temporary=Mk(home,"Temp");NEED(temporary>=0);
+    NEED(File(temporary,"old.tmp",20,YES));
+    NEED(symlinkat("../UnknownBranch",known,"alias")==0);
     NSMutableArray *issues=[NSMutableArray array];SCIssueSink issue=^(NSString *s){[issues addObject:s];};
     SCCancellationToken *token=[SCCancellationToken new];NSArray *rows=SCAnalyze(@"系统清理",token,@[],100,1,issue);
-    CHECK(rows.count==6);CHECK(!Find(rows,@"not-visited.bin"));CHECK(!Find(rows,@"alias"));
+    CHECK([Find(rows,@"generic.bin")[@"preview"] boolValue]);
+    CHECK(SCScanRowCanTrash(Find(rows,@"generic.bin"),@[]));
+    CHECK(SCScanRowCanTrash(Find(rows,@"cache.data"),@[]));
+    CHECK(SCScanRowCanTrash(Find(rows,@"old.tmp"),@[]));
+    CHECK(![Find(rows,@"alias")[@"preview"] boolValue]);
+    CHECK(!SCScanRowCanTrash(Find(rows,@"alias"),@[]));
+    NSDictionary *generic=Find(rows,@"generic.bin");
+    NEED(generic!=nil);
+    NSDictionary *plan=SCTrashPreview(rows,[NSSet setWithObject:generic[@"id"]],@[],NO);
+    CHECK([plan[@"ready"] boolValue]);
+    SCTrashInvalidatePreview();
+    SCTestProtections=@[@"bundle:com.google.Chrome"];
+    CHECK(!SCScanRowCanTrash(Find(rows,@"cache.data"),SCTestProtections));
+    SCTestProtections=@[];
     CHECK([Find(rows,@"sameA.bin")[@"preview"] boolValue]);CHECK(![Find(rows,@"young.bin")[@"preview"] boolValue]);
     CHECK([Find(rows,@"old.crash")[@"preview"] boolValue]);CHECK(![Find(rows,@"active.log")[@"preview"] boolValue]);
     CHECK(SCScanRowCanReveal(Find(rows,@"sameA.bin"),@[]));
@@ -60,13 +80,22 @@ static void Run(void){
     CHECK(SCAnalyze(@"系统清理",token,@[],100,1,issue).count==0);
     CHECK(!SCScanRowCanReveal(Find(rows,@"sameA.bin"),@[]));
     NSArray *protected=SCAnalyze(@"系统清理",token,SCTestProtections,100,1,issue);
-    CHECK(protected.count==2&&!Find(protected,@"sameA.bin"));
+    CHECK(Find(protected,@"sameA.bin")!=nil);
+    CHECK(![Find(protected,@"sameA.bin")[@"preview"] boolValue]);
+    CHECK(!SCScanRowCanTrash(Find(rows,@"sameA.bin"),SCTestProtections));
     SCTestProtections=@[@"bundle:com.apple.helpd"];
     protected=SCAnalyze(@"系统清理",token,SCTestProtections,100,1,issue);
-    CHECK(protected.count==2);
+    CHECK([Find(protected,@"sameA.bin")[@"protected"] boolValue]);
+    CHECK(!SCScanRowCanTrash(Find(rows,@"sameA.bin"),SCTestProtections));
+    CHECK(SCScanRowCanReveal(Find(rows,@"sameA.bin"),SCTestProtections));
     NSString *one=Find(rows,@"sameA.bin")[@"path"];
     SCTestProtections=@[one];
-    protected=SCAnalyze(@"系统清理",token,SCTestProtections,100,1,issue);CHECK(protected.count==2);
+    protected=SCAnalyze(@"系统清理",token,SCTestProtections,100,1,issue);CHECK([Find(protected,@"sameA.bin")[@"protected"] boolValue]);
+    CHECK(!SCScanRowCanTrash(Find(rows,@"sameA.bin"),SCTestProtections));
+    CHECK(SCScanRowCanReveal(Find(rows,@"sameA.bin"),SCTestProtections));
+    CHECK([Find(protected,@"sameB.bin")[@"preview"] boolValue]);
+    CHECK(SCScanRowCanTrash(Find(rows,@"sameB.bin"),SCTestProtections));
+    CHECK(SCAnalyze(@"重复文件",token,SCTestProtections,100,1,issue).count==2);
     SCTestProtections=nil;
     CHECK(SCAnalyze(@"系统清理",token,@[],100,1,issue).count==0);
     SCTestProtections=@[];
@@ -75,18 +104,71 @@ static void Run(void){
     NSArray *dups=SCAnalyze(@"重复文件",token,@[],100,1,issue);
     CHECK(dups.count==2&&Find(dups,@"sameA.bin")&&Find(dups,@"sameB.bin")&&!Find(dups,@"different.bin"));
     CHECK(SCAnalyze(@"大文件",token,@[],2,1,issue).count==0);
-    CHECK(SCAnalyze(@"大文件",token,@[],1,1,issue).count==6);
+    CHECK(SCAnalyze(@"大文件",token,@[],1,1,issue).count==9);
     CHECK(SCAnalyze(@"大文件",token,@[],NSUIntegerMax,1,issue).count==0);
-    NSArray *space=SCAnalyze(@"空间分析",token,@[],100,1,issue);CHECK(space.count==2);
+    NSArray *space=SCAnalyze(@"空间分析",token,@[],100,1,issue);CHECK(space.count==5);
     CHECK(!EqualFiles(Find(rows,@"sameA.bin"),Find(rows,@"different.bin"),@[],token));
     CHECK(EqualFiles(Find(rows,@"sameA.bin"),Find(rows,@"sameB.bin"),@[],token));
+    int personal=Mk(home,"Documents");NEED(personal>=0);
+    NEED(File(personal,"first.dat",17,YES)&&File(personal,"second.dat",17,YES));
+    NEED(symlinkat("../Library",personal,"alias")==0);
+    NSURL *folder=[NSURL fileURLWithPath:[SCTestHome stringByAppendingPathComponent:@"Documents"] isDirectory:YES];
+    NSArray *custom=SCAnalyzeDirectory(folder,@"重复文件",token,@[],100,1,issue);
+    CHECK(custom.count==2);
+    NEED(custom.count==2);
+    CHECK([custom.firstObject[@"preview"] boolValue]);
+    CHECK(SCScanRowCanTrash(custom.firstObject,@[]));
+    plan=SCTrashPreview(custom,[NSSet setWithObject:custom.firstObject[@"id"]],@[],NO);
+    CHECK([plan[@"ready"] boolValue]);
+    plan=SCTrashPreview(custom,[NSSet setWithArray:[custom valueForKey:@"id"]],@[],NO);
+    CHECK(![plan[@"ready"] boolValue]);
+    CHECK(SCScanRowCanReveal(custom.firstObject,@[]));
+    NSArray *manual=SCAnalyzeDirectory(folder,@"系统清理",token,@[],100,1,issue);
+    NSDictionary *ordinary=Find(manual,@"first.dat");
+    NEED(ordinary!=nil);
+    NSURL *singleURL=[NSURL fileURLWithPath:ordinary[@"path"]];
+    NSArray *focused=SCAnalyzeFile(singleURL,token,@[],issue);
+    CHECK(focused.count==1&&SCScanRowCanTrash(focused.firstObject,@[]));
+    SCTestProtections=@[@"name:first.*"];
+    focused=SCAnalyzeFile(singleURL,token,SCTestProtections,issue);
+    CHECK(focused.count==1&&[focused.firstObject[@"protected"] boolValue]&&![focused.firstObject[@"preview"] boolValue]);
+    SCTestProtections=@[];
+    CHECK(SCScanRowCanTrash(ordinary,@[]));
+    CHECK(!SCScanRowCanTrash([ordinary mutableCopy],@[]));
+    SCTestProtections=@[@"ext:dat"];
+    CHECK(!SCScanRowCanTrash(ordinary,SCTestProtections));
+    CHECK(SCScanRowCanReveal(ordinary,SCTestProtections));
+    SCTestProtections=@[];
+    CHECK(SCPathIsProtected(@"/Users/test/notes.BACKUP",@[@"name:*.backup"]));
+    CHECK(!SCPathIsProtected(@"/Users/test/notes.txt",@[@"name:*.backup"]));
+    CHECK(SCDeveloperRoots(SCTestHome).count>=8);
+    SCFileScan *devScan=[SCFileScan new];
+    devScan.developer=SCDeveloperRoots(SCTestHome);devScan.manual=YES;
+    CHECK([Classification(devScan,[devScan.developer[@"pip"] stringByAppendingPathComponent:@"example"]) [@"id"] isEqual:@"dev.pip"]);
+    NSURL *cacheURL=[NSURL fileURLWithPath:[SCTestHome stringByAppendingPathComponent:@"Library/Caches/UnknownBranch"]];
+    CHECK(!Find(SCAnalyzeRule(cacheURL,NO,token,@[],issue),@"generic.bin"));
+    CHECK(Find(SCAnalyzeRule(cacheURL,YES,token,@[],issue),@"generic.bin")!=nil);
+    SCTestProtections=@[ordinary[@"path"]];
+    CHECK(!SCScanRowCanTrash(ordinary,SCTestProtections));
+    CHECK(SCScanRowCanReveal(ordinary,SCTestProtections));
+    SCTestProtections=@[];
+    CHECK(SystemProtected(@"/System/Library/test",SCTestHome,nil));
+    CHECK(SCPathIsProtected(@"/private/tmp/archive",@[@"/tmp"]));
+    CHECK(SCPathIsProtected(@"/Users/test/Downloads/x",@[@"/System/Volumes/Data/Users/test/Downloads"]));
+    CHECK(!SCPathIsProtected(@"/Users/test/Downloads/x",@[@"/Users/test/Downloads/y"]));
+    CHECK(!DirectoryAllowed([SCTestHome stringByAppendingPathComponent:@"Documents/Unsafe.app"],SCTestHome,nil));
+    CHECK(SCAnalyzeDirectory(folder,@"大文件",token,@[],1,1,issue).count==2);
+    CHECK(SCAnalyzeDirectory(folder,@"空间分析",token,@[],1,1,issue).count==1);
+    NEED(File(personal,"新文件.dmg",22,NO));
+    manual=SCAnalyzeDirectory(folder,@"系统清理",token,@[],100,1,issue);
+    CHECK(SCScanRowCanTrash(Find(manual,@"新文件.dmg"),@[]));
     // Modify only the file created by this test, through its pinned private directory.
     int changed=openat(known,"sameB.bin",O_WRONLY|O_NOFOLLOW|O_CLOEXEC);
     NEED(changed>=0);struct stat st;NEED(fstat(changed,&st)==0&&EqualSnapshot(st,Find(rows,@"sameB.bin")[@"identity"]));
     CHECK(write(changed,"x",1)==1);CHECK(close(changed)==0);
     CHECK(!SCScanRowCanReveal(Find(rows,@"sameB.bin"),@[]));
     CHECK(!Digest(Find(rows,@"sameB.bin"),@[],token));
-    CHECK(!EqualFiles(Find(rows,@"sameA.bin"),Find(rows,@"sameB.bin"),@[],token));
+    CHECK(EqualFiles(Find(rows,@"sameA.bin"),Find(rows,@"sameB.bin"),@[],token)==SCCompareError);
     [token cancel];CHECK(SCAnalyze(@"系统清理",token,@[],100,1,issue).count==0);
     fprintf(stderr,"Private synthetic fixture retained: %s\n",leaf);
 }

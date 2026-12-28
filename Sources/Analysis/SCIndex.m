@@ -1,0 +1,298 @@
+#import "SCIndex.h"
+#import "SCScanEngine.h"
+#import "SCLanguage.h"
+#include <errno.h>
+#import <sqlite3.h>
+#import <sys/stat.h>
+#import <sys/mount.h>
+#import <unistd.h>
+
+// A single lock serializes a scan with readers, so a page always comes from a
+// committed generation. Cancellation rolls the complete generation back.
+static NSObject *IndexLock(void) {
+    static NSObject *lock; static dispatch_once_t once;
+    dispatch_once(&once, ^{ lock=[NSObject new]; }); return lock;
+}
+#ifdef SC_INDEX_TESTING
+static NSURL *SCTestIndexDirectory;
+#endif
+static sqlite3 *OpenIndex(void) {
+    NSURL *base=[NSFileManager.defaultManager URLForDirectory:NSApplicationSupportDirectory inDomain:NSUserDomainMask appropriateForURL:nil create:YES error:NULL];
+    NSURL *dir=[base URLByAppendingPathComponent:@"SysClean" isDirectory:YES];
+#ifdef SC_INDEX_TESTING
+    if(SCTestIndexDirectory)dir=SCTestIndexDirectory;
+#endif
+    if(!dir || ![NSFileManager.defaultManager createDirectoryAtURL:dir withIntermediateDirectories:YES attributes:@{NSFilePosixPermissions:@0700} error:NULL]) return NULL;
+    struct stat ds,existing;struct statfs fs;
+    if(lstat(dir.path.fileSystemRepresentation,&ds)!=0||!S_ISDIR(ds.st_mode)||ds.st_uid!=getuid()||(ds.st_mode&0077)||
+       statfs(dir.path.fileSystemRepresentation,&fs)||!(fs.f_flags&MNT_LOCAL))return NULL;
+    NSString *dbPath=[dir URLByAppendingPathComponent:@"file-index.sqlite3"].path;
+    for(NSString *suffix in @[@"",@"-journal",@"-wal",@"-shm"]){
+        NSString *file=[dbPath stringByAppendingString:suffix];
+        if(lstat(file.fileSystemRepresentation,&existing)){
+            if(errno!=ENOENT)return NULL;
+        }else if(!S_ISREG(existing.st_mode)||existing.st_uid!=getuid()||existing.st_nlink!=1||existing.st_dev!=ds.st_dev)return NULL;
+    }
+    int flags=SQLITE_OPEN_READWRITE|SQLITE_OPEN_CREATE|SQLITE_OPEN_FULLMUTEX;
+#ifdef SQLITE_OPEN_NOFOLLOW
+    flags|=SQLITE_OPEN_NOFOLLOW;
+#endif
+    sqlite3 *db=NULL;
+    if(sqlite3_open_v2(dbPath.fileSystemRepresentation,&db,flags,NULL)!=SQLITE_OK) { if(db)sqlite3_close(db); return NULL; }
+    sqlite3_busy_timeout(db,5000);
+    if(sqlite3_exec(db,"CREATE TABLE IF NOT EXISTS files (path TEXT PRIMARY KEY, bytes INTEGER NOT NULL, allocated INTEGER NOT NULL, modified REAL NOT NULL, generation TEXT NOT NULL); CREATE INDEX IF NOT EXISTS files_size ON files(bytes DESC,path);",NULL,NULL,NULL)!=SQLITE_OK){sqlite3_close(db);return NULL;}
+    // Existing databases predate inode accounting; duplicate-column errors are harmless.
+    sqlite3_exec(db,"ALTER TABLE files ADD COLUMN device INTEGER",NULL,NULL,NULL);
+    sqlite3_exec(db,"ALTER TABLE files ADD COLUMN inode INTEGER",NULL,NULL,NULL);
+    return db;
+}
+static NSString *Category(NSString *path){
+    NSString *ext=path.pathExtension.lowercaseString;
+    if([@[@"jpg",@"jpeg",@"png",@"heic",@"gif",@"webp",@"tiff"] containsObject:ext])return @"图片";
+    if([@[@"mov",@"mp4",@"mkv",@"avi"] containsObject:ext])return @"视频";
+    if([@[@"mp3",@"m4a",@"wav",@"flac"] containsObject:ext])return @"音频";
+    if([@[@"zip",@"tar",@"gz",@"dmg",@"7z"] containsObject:ext])return @"归档";
+    if([@[@"pdf",@"doc",@"docx",@"txt",@"md",@"xlsx"] containsObject:ext])return @"文档";
+    return @"其他文件";
+}
+static NSArray *Page(sqlite3 *db,NSUInteger offset,NSString *query){
+    sqlite3_stmt *stmt=NULL; NSMutableArray *rows=[NSMutableArray array];
+    const char *sql="SELECT path,bytes,allocated,modified,device,inode FROM files WHERE instr(lower(path),lower(?))>0 ORDER BY bytes DESC,path LIMIT 200 OFFSET ?";
+    if(sqlite3_prepare_v2(db,sql,-1,&stmt,NULL)!=SQLITE_OK)return @[];
+    sqlite3_bind_text(stmt,1,(query?:@"").UTF8String,-1,SQLITE_TRANSIENT);
+    sqlite3_bind_int64(stmt,2,(sqlite3_int64)MIN(offset,(NSUInteger)INT64_MAX));
+    while(sqlite3_step(stmt)==SQLITE_ROW){
+        const char *raw=(const char *)sqlite3_column_text(stmt,0); NSString *path=raw?[NSString stringWithUTF8String:raw]:nil;
+        if(!path)continue;
+        [rows addObject:@{@"path":path,@"name":path.lastPathComponent,@"category":Category(path),@"status":@"仅查看",@"indexDevice":@(sqlite3_column_int64(stmt,4)),@"indexInode":@(sqlite3_column_int64(stmt,5)),@"detail":SCL(@"索引快照，清理前请重新扫描。",@"Index snapshot. Scan again before cleanup."),@"preview":@NO,@"bytes":@(sqlite3_column_int64(stmt,1)),@"allocated":@(sqlite3_column_int64(stmt,2)),@"modified":[NSDate dateWithTimeIntervalSince1970:sqlite3_column_double(stmt,3)]}];
+    }
+    sqlite3_finalize(stmt);return rows;
+}
+BOOL SCIndexRowCanReveal(NSDictionary *row){
+    NSString *path=row[@"path"];
+    if(![path isKindOfClass:NSString.class]||!path.isAbsolutePath||
+       ![row[@"indexInode"] unsignedLongLongValue]||!row[@"indexDevice"]||
+       ![row[@"modified"] isKindOfClass:NSDate.class]||!row[@"bytes"])return NO;
+    struct stat st;
+    if(lstat(path.fileSystemRepresentation,&st)||!S_ISREG(st.st_mode)||
+       st.st_dev!=[row[@"indexDevice"] intValue]||st.st_ino!=[row[@"indexInode"] unsignedLongLongValue]||
+       st.st_size!=[row[@"bytes"] longLongValue])return NO;
+    NSDate *modified=[NSDate dateWithTimeIntervalSince1970:st.st_mtimespec.tv_sec+st.st_mtimespec.tv_nsec/1e9];
+    return [modified isEqualToDate:row[@"modified"]];
+}
+NSArray *SCIndexPage(NSUInteger offset,NSString *query){
+    @synchronized(IndexLock()){sqlite3 *db=OpenIndex();if(!db)return @[];NSArray *rows=Page(db,offset,query);sqlite3_close(db);return rows;}
+}
+NSUInteger SCIndexCount(NSString *query){
+    @synchronized(IndexLock()){
+        sqlite3 *db=OpenIndex();if(!db)return 0;sqlite3_stmt *stmt=NULL;NSUInteger count=0;
+        if(sqlite3_prepare_v2(db,"SELECT count(*) FROM files WHERE instr(lower(path),lower(?))>0",-1,&stmt,NULL)==SQLITE_OK){sqlite3_bind_text(stmt,1,(query?:@"").UTF8String,-1,SQLITE_TRANSIENT);if(sqlite3_step(stmt)==SQLITE_ROW)count=(NSUInteger)sqlite3_column_int64(stmt,0);}
+        sqlite3_finalize(stmt);sqlite3_close(db);return count;
+    }
+}
+NSDictionary *SCIndexSummary(void){
+    @synchronized(IndexLock()){
+        sqlite3 *db=OpenIndex();if(!db)return @{};
+        sqlite3_stmt *stmt=NULL; NSDictionary *result=@{};
+        const char *sql="SELECT count(*),coalesce(sum(bytes),0),coalesce(sum(allocated),0) FROM (SELECT max(bytes) AS bytes,max(allocated) AS allocated FROM files GROUP BY coalesce(device,0),coalesce(inode,rowid))";
+        if(sqlite3_prepare_v2(db,sql,-1,&stmt,NULL)==SQLITE_OK&&sqlite3_step(stmt)==SQLITE_ROW)
+            result=@{@"uniqueFiles":@(sqlite3_column_int64(stmt,0)),@"bytes":@(sqlite3_column_int64(stmt,1)),@"allocated":@(sqlite3_column_int64(stmt,2))};
+        sqlite3_finalize(stmt);sqlite3_close(db);return result;
+    }
+}
+#import <CoreServices/CoreServices.h>
+// Only a live stream spanning two completed scans authorizes reuse. A restart,
+// mount change, event loss or a different database generation forces traversal.
+@interface SCIndexWatch : NSObject
+@property(nonatomic) FSEventStreamRef stream;
+@property(nonatomic,strong) dispatch_queue_t queue;
+@property(nonatomic,strong) NSMutableSet<NSString *> *dirty;
+@property(nonatomic,copy) NSString *scope;
+@property(nonatomic,copy) NSString *generation;
+@property(nonatomic) BOOL lost;
+@end
+static SCIndexWatch *watch;
+static void Changed(ConstFSEventStreamRef stream,void *context,size_t n,void *paths,
+                    const FSEventStreamEventFlags flags[],const FSEventStreamEventId ids[]){
+    (void)stream;(void)ids;
+    SCIndexWatch *w=(__bridge SCIndexWatch *)context;
+    NSArray *names=(__bridge NSArray *)paths;
+    for(size_t i=0;i<n;i++){
+        if(flags[i]&(kFSEventStreamEventFlagMustScanSubDirs|kFSEventStreamEventFlagUserDropped|
+            kFSEventStreamEventFlagKernelDropped|kFSEventStreamEventFlagEventIdsWrapped|
+            kFSEventStreamEventFlagRootChanged|kFSEventStreamEventFlagMount|kFSEventStreamEventFlagUnmount)){
+            w.lost=YES;break;
+        }
+        NSString *path=names[i];
+        if(!path.isAbsolutePath||w.dirty.count>1024){w.lost=YES;break;}
+        [w.dirty addObject:path];
+    }
+}
+@implementation SCIndexWatch
+- (void)stop{
+    if(!_stream)return;
+    FSEventStreamStop(_stream);FSEventStreamInvalidate(_stream);
+    dispatch_sync(_queue, ^{});
+    FSEventStreamRelease(_stream);_stream=NULL;
+}
+@end
+static NSArray *ChangedFolders(NSString *root,NSSet *paths,dev_t device){
+    NSMutableArray *out=[NSMutableArray array];
+    NSString *prefix=[root stringByAppendingString:@"/"];
+    for(NSString *name in [paths.allObjects sortedArrayUsingSelector:@selector(compare:)]){
+        if(![name hasPrefix:prefix])return nil;
+        NSString *path=name;struct stat st;
+        while(lstat(path.fileSystemRepresentation,&st)!=0){
+            if(errno!=ENOENT)return nil;
+            path=path.stringByDeletingLastPathComponent;
+            if(![path hasPrefix:prefix])return nil;
+        }
+        if(!S_ISDIR(st.st_mode)||st.st_dev!=device||![path.stringByResolvingSymlinksInPath isEqual:path])return nil;
+        BOOL covered=NO;
+        for(NSString *prior in out)if([prior isEqual:path]||[path hasPrefix:[prior stringByAppendingString:@"/"]]){covered=YES;break;}
+        if(!covered)[out addObject:path];
+    }
+    return out;
+}
+static NSArray *StartWatch(sqlite3 *db,NSURL *directory,struct stat st,BOOL local){
+    NSString *root=directory.path;
+    NSString *scope=[NSString stringWithFormat:@"%@:%llu:%llu",root,(uint64_t)st.st_dev,(uint64_t)st.st_ino];
+    BOOL allowed=local&&![root isEqual:@"/"]&&[root isEqual:root.stringByResolvingSymlinksInPath];
+#ifdef SC_INDEX_TESTING
+    allowed=NO;
+#endif
+    if(allowed&&watch.stream&&[scope isEqual:watch.scope]&&watch.generation){
+        sqlite3_stmt *q=NULL;BOOL match=NO;
+        if(sqlite3_prepare_v2(db,"SELECT value FROM baseline",-1,&q,NULL)==SQLITE_OK&&sqlite3_step(q)==SQLITE_ROW&&sqlite3_column_text(q,0))
+            match=!strcmp((const char *)sqlite3_column_text(q,0),watch.generation.UTF8String);
+        sqlite3_finalize(q);
+        if(match){
+            FSEventStreamFlushSync(watch.stream);
+            __block NSSet *paths=nil;
+            dispatch_sync(watch.queue,^{if(!watch.lost)paths=[watch.dirty copy];[watch.dirty removeAllObjects];});
+            NSArray *folders=paths?ChangedFolders(root,paths,st.st_dev):nil;
+            if(folders)return folders;
+        }
+    }
+    [watch stop];watch=nil;
+    if(!allowed)return nil;
+    watch=[SCIndexWatch new];watch.scope=scope;watch.dirty=[NSMutableSet set];
+    watch.queue=dispatch_queue_create("org.sysclean.index.events",DISPATCH_QUEUE_SERIAL);
+    FSEventStreamContext context={0,(__bridge void *)watch,NULL,NULL,NULL};
+    watch.stream=FSEventStreamCreate(NULL,Changed,&context,(__bridge CFArrayRef)@[root],
+        kFSEventStreamEventIdSinceNow,0.15,kFSEventStreamCreateFlagUseCFTypes|kFSEventStreamCreateFlagWatchRoot);
+    if(watch.stream){
+        FSEventStreamSetDispatchQueue(watch.stream,watch.queue);
+        if(!FSEventStreamStart(watch.stream)){
+            FSEventStreamInvalidate(watch.stream);FSEventStreamRelease(watch.stream);watch.stream=NULL;
+        }
+    }
+    return nil;
+}
+
+BOOL SCIndexClear(void){
+    @synchronized(IndexLock()){
+        sqlite3 *db=OpenIndex();
+        if(!db)return NO;
+        const char *clear="PRAGMA secure_delete=ON; BEGIN IMMEDIATE; CREATE TABLE IF NOT EXISTS baseline(value TEXT NOT NULL); DELETE FROM files; DELETE FROM baseline; COMMIT;";
+        BOOL ok=sqlite3_exec(db,clear,NULL,NULL,NULL)==SQLITE_OK;
+        if(ok){
+            [watch stop];watch=nil;
+            // Reclaim unused pages where possible. A busy reader can delay compaction.
+            sqlite3_exec(db,"VACUUM",NULL,NULL,NULL);
+        }else sqlite3_exec(db,"ROLLBACK",NULL,NULL,NULL);
+        sqlite3_close(db);
+        return ok;
+    }
+}
+
+NSArray *SCIndexScan(NSURL *directory,SCCancellationToken *token,NSArray *protections,void (^issue)(NSString *)){
+    (void)protections;
+    @synchronized(IndexLock()){
+        struct stat root;struct statfs fs;
+        if(!directory.isFileURL||lstat(directory.path.fileSystemRepresentation,&root)!=0||!S_ISDIR(root.st_mode)||statfs(directory.path.fileSystemRepresentation,&fs)!=0) {issue(@"[不完整] 无法索引：请选择可访问的目录。");return @[];}
+        NSNumber *rootCloud=nil;
+        if(![directory getResourceValue:&rootCloud forKey:NSURLIsUbiquitousItemKey error:NULL]||rootCloud.boolValue){issue(@"[不完整] 云目录无法安全索引。");return @[];}
+        sqlite3 *db=OpenIndex();if(!db){issue(@"[不完整] 无法打开索引数据库。");return @[];}
+        BOOL ok=sqlite3_exec(db,"BEGIN IMMEDIATE;CREATE TABLE IF NOT EXISTS baseline(value TEXT NOT NULL);",NULL,NULL,NULL)==SQLITE_OK;
+        NSArray *changed=ok?StartWatch(db,directory,root,(fs.f_flags&MNT_LOCAL)!=0):nil;
+        NSArray *folders=changed?:@[directory.path];
+        // SQLite mutates these files while the index is being built. Never
+        // include the database or its transient sidecars in its own snapshot.
+        const char *dbFilename=sqlite3_db_filename(db,"main");
+        NSString *dbPath=dbFilename?[[NSString stringWithUTF8String:dbFilename] stringByResolvingSymlinksInPath]:nil;
+        if(!changed&&ok)ok=sqlite3_exec(db,"DELETE FROM files",NULL,NULL,NULL)==SQLITE_OK;
+        sqlite3_stmt *put=NULL;
+        if(ok)ok=sqlite3_prepare_v2(db,"INSERT INTO files(path,bytes,allocated,modified,generation,device,inode) VALUES(?,?,?,?,?,?,?) ON CONFLICT(path) DO UPDATE SET bytes=excluded.bytes,allocated=excluded.allocated,modified=excluded.modified,generation=excluded.generation,device=excluded.device,inode=excluded.inode",-1,&put,NULL)==SQLITE_OK;
+        NSString *generation=NSUUID.UUID.UUIDString;
+        __block BOOL incomplete=NO;
+        for(NSString *folder in folders)@autoreleasepool{
+        if(!ok||token.cancelled)break;
+        if(changed){
+            NSString *prefix=[folder stringByAppendingString:@"/"];
+            sqlite3_stmt *remove=NULL;
+            ok=sqlite3_prepare_v2(db,"DELETE FROM files WHERE path=? OR (path>=? AND path<?)",-1,&remove,NULL)==SQLITE_OK;
+            if(ok){
+                sqlite3_bind_text(remove,1,folder.UTF8String,-1,SQLITE_TRANSIENT);
+                sqlite3_bind_text(remove,2,prefix.UTF8String,-1,SQLITE_TRANSIENT);
+                sqlite3_bind_text(remove,3,[folder stringByAppendingString:@"0"].UTF8String,-1,SQLITE_TRANSIENT);
+                ok=sqlite3_step(remove)==SQLITE_DONE;
+            }
+            sqlite3_finalize(remove);
+            if(!ok)break;
+        }
+        NSDirectoryEnumerator *enumerator=[NSFileManager.defaultManager enumeratorAtURL:[NSURL fileURLWithPath:folder isDirectory:YES] includingPropertiesForKeys:@[NSURLIsUbiquitousItemKey] options:0 errorHandler:^BOOL(NSURL *url,NSError *error){incomplete=YES;issue([NSString stringWithFormat:@"%@：%@",url.path,error.localizedDescription]);return YES;}];
+        if(!enumerator)ok=NO;
+        NSMutableSet *devices=[NSMutableSet setWithObject:@(root.st_dev)];
+        BOOL volumeRoot=[directory.path isEqualToString:@"/"];
+        for(NSURL *url in enumerator) @autoreleasepool {
+            if(!ok||token.isCancelled)break;
+            struct stat st;
+            // Resolve aliases only for potential SQLite files. Resolving every
+            // parent path adds a filesystem lookup per ancestor per indexed file.
+            if([url.lastPathComponent hasPrefix:@"file-index.sqlite3"] && dbPath){
+                NSString *resolvedPath=[url.path.stringByDeletingLastPathComponent.stringByResolvingSymlinksInPath stringByAppendingPathComponent:url.lastPathComponent];
+                if([resolvedPath isEqual:dbPath]||[resolvedPath isEqual:[dbPath stringByAppendingString:@"-journal"]]||
+                   [resolvedPath isEqual:[dbPath stringByAppendingString:@"-wal"]]||[resolvedPath isEqual:[dbPath stringByAppendingString:@"-shm"]])continue;
+            }
+            if(volumeRoot&&[@[@"/System/Volumes",@"/dev",@"/net",@"/Network",@"/Volumes"] containsObject:url.path]){
+                [enumerator skipDescendants];continue;
+            }
+            if(lstat(url.path.fileSystemRepresentation,&st)!=0){incomplete=YES;issue([NSString stringWithFormat:@"无法读取：%@",url.path]);continue;}
+            if(![devices containsObject:@(st.st_dev)]){
+                NSNumber *internal=nil;
+                BOOL topLevel=volumeRoot && [url.path.stringByDeletingLastPathComponent isEqualToString:@"/"];
+                if(topLevel && [url getResourceValue:&internal forKey:NSURLVolumeIsInternalKey error:NULL] && internal.boolValue) [devices addObject:@(st.st_dev)];
+                else {if(S_ISDIR(st.st_mode))[enumerator skipDescendants];continue;}
+            }
+            if(!S_ISDIR(st.st_mode)&&!S_ISREG(st.st_mode))continue;
+            NSNumber *cloud=nil;
+            BOOL known=[url getResourceValue:&cloud forKey:NSURLIsUbiquitousItemKey error:NULL];
+            if(!known||cloud.boolValue){
+                if(!known)incomplete=YES;
+                if(S_ISDIR(st.st_mode))[enumerator skipDescendants];
+                continue;
+            }
+            if(!S_ISREG(st.st_mode)||st.st_size<0||st.st_blocks<0)continue;
+            sqlite3_bind_text(put,1,url.path.UTF8String,-1,SQLITE_TRANSIENT);
+            sqlite3_bind_int64(put,2,st.st_size);sqlite3_bind_int64(put,3,st.st_blocks*512);
+            sqlite3_bind_double(put,4,st.st_mtimespec.tv_sec+st.st_mtimespec.tv_nsec/1e9);
+            sqlite3_bind_text(put,5,generation.UTF8String,-1,SQLITE_TRANSIENT);
+            sqlite3_bind_int64(put,6,(sqlite3_int64)st.st_dev);sqlite3_bind_int64(put,7,(sqlite3_int64)st.st_ino);
+            ok=sqlite3_step(put)==SQLITE_DONE;sqlite3_reset(put);sqlite3_clear_bindings(put);
+        }
+        }
+        sqlite3_finalize(put);
+        if(incomplete)issue(@"[覆盖受限] 部分目录无法读取，索引覆盖不完整。");
+        if(ok&&!token.cancelled){
+            sqlite3_stmt *stamp=NULL;
+            ok=sqlite3_exec(db,"DELETE FROM baseline",NULL,NULL,NULL)==SQLITE_OK&&sqlite3_prepare_v2(db,"INSERT INTO baseline VALUES(?)",-1,&stamp,NULL)==SQLITE_OK;
+            if(ok){sqlite3_bind_text(stamp,1,generation.UTF8String,-1,SQLITE_TRANSIENT);ok=sqlite3_step(stamp)==SQLITE_DONE;}
+            sqlite3_finalize(stamp);
+        }
+        if(ok&&!token.isCancelled)ok=sqlite3_exec(db,"COMMIT",NULL,NULL,NULL)==SQLITE_OK;else sqlite3_exec(db,"ROLLBACK",NULL,NULL,NULL);
+        watch.generation=ok&&!token.cancelled&&!incomplete?generation:nil;
+        if(!ok){sqlite3_exec(db,"ROLLBACK",NULL,NULL,NULL);issue(@"[不完整] 索引未完成，保留上次结果。");}
+        NSArray *rows=ok&&!token.isCancelled?Page(db,0,@""):@[];sqlite3_close(db);return rows;
+    }
+}

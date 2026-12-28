@@ -104,6 +104,28 @@ int main(void) {
         CHECK(![plan[@"ready"] boolValue]); CHECK([plan[@"targets"] count]==1);
         out=SCTrashSyntheticPerform(plan,plan[@"protections"],[SCCancellationToken new],review,move);
         CHECK(NoRealMoves(out)); CHECK(moves==2); CHECK([out count]==2);
+        // A protected sibling does not protect the entire rule directory.
+        NSDictionary *sibling=Row(@"sibling",@"sibling.bin",12,YES,8);
+        plan=SCTrashSyntheticPreview(@[a,sibling],[NSSet setWithObject:@"sibling"],
+            @[@"/__SysCleanSynthetic__/user/Library/Caches/Example/a.bin"],NO,review);
+        CHECK([plan[@"ready"] boolValue]); CHECK([plan[@"targets"] count]==1);
+        plan=SCTrashSyntheticPreview(@[a,sibling],[NSSet setWithObject:@"sibling"],
+            @[@"/__SysCleanSynthetic__/user/Library/Caches/Example"],NO,review);
+        CHECK(![plan[@"ready"] boolValue]);
+
+        SCCancellationToken *previewToken=[SCCancellationToken new];
+        [previewToken cancel];
+        plan=SCTrashSyntheticPreviewWithToken(rows,selection,@[],NO,previewToken,review);
+        CHECK(![plan[@"ready"] boolValue]);
+        out=SCTrashSyntheticPerform(plan,@[],[SCCancellationToken new],review,move);
+        CHECK([Code(out,0) isEqual:@"invalidPlan"]);
+        previewToken=[SCCancellationToken new];
+        SCCancellationToken *reviewToken=previewToken;
+        plan=SCTrashSyntheticPreviewWithToken(rows,selection,@[],NO,previewToken,
+            ^BOOL(NSDictionary *r,NSArray *p){ (void)r; (void)p; [reviewToken cancel]; return YES; });
+        CHECK(![plan[@"ready"] boolValue]); CHECK([plan[@"targets"] count]==0);
+        out=SCTrashSyntheticPerform(plan,@[],[SCCancellationToken new],review,move);
+        CHECK([Code(out,0) isEqual:@"invalidPlan"]);
         plan=SCTrashSyntheticPreview(rows,selection,@[@"unknown-protection"],NO,review);
         CHECK(![plan[@"ready"] boolValue]); CHECK([plan[@"targets"] count]==0);
         plan=SCTrashSyntheticPreview(rows,selection,@[@"bundle:bad/path"],NO,review);
@@ -150,8 +172,7 @@ int main(void) {
         },move);
         CHECK([Code(out,0) isEqual:@"cancelled"]); CHECK([Code(out,1) isEqual:@"cancelled"]); CHECK(moves==2);
 
-        // Fail/uncertain results never retry or permanently delete and stop
-        // the remaining mock operations. Zero actual moved bytes even on success.
+        // A confirmed failure allows the next item. Uncertainty stops the plan.
         for (NSNumber *result in @[@(SCTrashSyntheticFailed),@(SCTrashSyntheticUncertain)]) {
             plan=SCTrashSyntheticPreview(rows,selection,@[],NO,review);
             __block NSInteger attempts=0;
@@ -159,10 +180,57 @@ int main(void) {
                 ^SCTrashSyntheticResult(NSDictionary *r){
                     (void)r;attempts++;return (SCTrashSyntheticResult)result.integerValue;
                 });
-            CHECK(attempts==1);CHECK([Code(out,1) isEqual:@"stopped"]);CHECK(NoRealMoves(out));
+            BOOL uncertain=result.integerValue==SCTrashSyntheticUncertain;
+            CHECK(attempts==(uncertain?1:2));
+            CHECK([Code(out,1) isEqual:(uncertain?@"stopped":@"simulatedFailure")]);CHECK(NoRealMoves(out));
             if (result.integerValue==SCTrashSyntheticFailed) CHECK([Code(out,0) isEqual:@"simulatedFailure"]);
             else CHECK([Code(out,0) isEqual:@"simulatedUncertain"]);
         }
+
+        // Duplicate groups must retain a verified unselected distinct file.
+        NSMutableDictionary *dupe=Row(@"dupe",@"dupe.bin",40,YES,8);
+        NSMutableDictionary *keep=Row(@"keep",@"keep.bin",41,YES,8);
+        dupe[@"duplicateGroup"] = @"group-1"; keep[@"duplicateGroup"] = @"group-1";
+        NSSet *onlyDupe=[NSSet setWithObject:@"dupe"];
+        NSArray *duplicateRows=@[dupe,keep];
+        NSArray *keepProtection=@[keep[@"path"]];
+        plan=SCTrashSyntheticPreview(duplicateRows,onlyDupe,keepProtection,NO,review);
+        CHECK([plan[@"ready"] boolValue]);
+        __block BOOL keepValid=YES;
+        SCTrashSyntheticReviewer duplicateReview=^BOOL(NSDictionary *r,NSArray *p) {
+            (void)p; return ![r[@"id"] isEqual:@"keep"] || keepValid;
+        };
+        plan=SCTrashSyntheticPreview(duplicateRows,onlyDupe,@[],NO,duplicateReview);
+        CHECK([plan[@"ready"] boolValue]);
+        keepValid=NO;
+        __block NSUInteger duplicateMoves=0;
+        out=SCTrashSyntheticPerform(plan,@[],[SCCancellationToken new],duplicateReview,
+            ^SCTrashSyntheticResult(NSDictionary *r) { (void)r; duplicateMoves++; return SCTrashSyntheticSucceeded; });
+        CHECK([Code(out,0) isEqual:@"missingRetained"]); CHECK(duplicateMoves==0);
+        plan=SCTrashSyntheticPreview(duplicateRows,onlyDupe,@[],NO,duplicateReview);
+        CHECK(![plan[@"ready"] boolValue]);
+        keepValid=YES;
+        plan=SCTrashSyntheticPreview(duplicateRows,Select(duplicateRows),@[],NO,duplicateReview);
+        CHECK(![plan[@"ready"] boolValue]);
+        NSMutableDictionary *alias=Row(@"alias",@"alias.bin",40,YES,8);
+        alias[@"duplicateGroup"] = @"group-1";
+        plan=SCTrashSyntheticPreview(@[dupe,alias],onlyDupe,@[],NO,duplicateReview);
+        CHECK(![plan[@"ready"] boolValue]);
+        plan=SCTrashSyntheticPreview(duplicateRows,onlyDupe,@[],NO,duplicateReview);
+        out=SCTrashSyntheticPerform(plan,@[],[SCCancellationToken new],duplicateReview,
+            ^SCTrashSyntheticResult(NSDictionary *r) { (void)r; duplicateMoves++; return SCTrashSyntheticSucceeded; });
+        CHECK([Code(out,0) isEqual:@"simulatedSuccess"]); CHECK(duplicateMoves==1);
+
+        NSMutableDictionary *dupe2=Row(@"dupe2",@"dupe2.bin",42,YES,8);
+        dupe2[@"duplicateGroup"] = @"group-1";
+        plan=SCTrashSyntheticPreview(@[dupe,dupe2,keep],
+            [NSSet setWithArray:@[@"dupe",@"dupe2"]],@[],NO,duplicateReview);
+        CHECK([plan[@"ready"] boolValue]); duplicateMoves=0;
+        out=SCTrashSyntheticPerform(plan,@[],[SCCancellationToken new],duplicateReview,
+            ^SCTrashSyntheticResult(NSDictionary *r) {
+                (void)r; duplicateMoves++; keepValid=NO; return SCTrashSyntheticSucceeded;
+            });
+        CHECK(duplicateMoves==1); CHECK([Code(out,1) isEqual:@"missingRetained"]);
 
         // A real entry point never accepts forged synthetic path/rules or
         // invokes the injected adapter. It only sees the fixed production rules.
@@ -171,12 +239,7 @@ int main(void) {
         CHECK(![prod[@"ready"] boolValue]);
         out=SCTrashPerformPreview(prod,@[],[SCCancellationToken new]);
         CHECK(NoRealMoves(out)); CHECK(moves==2);
-#ifdef SC_TRASH_NATIVE_FIXTURE_TEST
-        CHECK(SCTrashNativeFixtureTest());
-        const char *scope="includes deliberately isolated native synthetic fixture experiment";
-#else
         const char *scope="synthetic suite, no native trash calls";
-#endif
         printf("SCTrashPlanTests: %lu passed, %lu failed (%s)\n",
             (unsigned long)passed,(unsigned long)failed,scope);
     }

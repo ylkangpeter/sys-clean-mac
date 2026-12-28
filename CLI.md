@@ -1,0 +1,57 @@
+# SysClean Mac 命令行
+
+以下示例使用应用包中的可执行文件。输入路径需为绝对路径，带空格时使用引号。
+
+```bash
+app=build/SysCleanMac.app/Contents/MacOS/SysCleanMac
+"$app" --help
+"$app" scan --quick --json
+"$app" scan --full --directory "$HOME/Downloads" --json
+"$app" scan --category developer --directory "$HOME/Projects"
+"$app" scan --category apple --json
+"$app" scan --category system-data
+"$app" --scan duplicates --directory "$HOME/Downloads" --json
+"$app" clean cleanup --directory "$HOME/Downloads" --file "$HOME/Downloads/example.zip" --dry-run
+"$app" scan --rule "旧安装包" --json
+"$app" snapshot create --directory "$HOME/Downloads"
+"$app" snapshot list --directory "$HOME/Downloads" --json
+"$app" snapshot compare --directory "$HOME/Downloads" --days 7 --json
+"$app" trash list --json
+"$app" trash preview
+```
+
+## 范围与输出
+
+| 分类参数 | 能力 |
+|---|---|
+| cleanup、space、large、duplicates | 默认范围或指定目录 |
+| dev、developer | 常见开发缓存，或开发环境与自选项目估算 |
+| apps、startup、system | 应用、启动项、系统检查 |
+| mail、messages、photos、media | 邮件附件、信息附件、照片图库、媒体资源 |
+| apple、icloud、external、permissions、tools | Apple 数据、云盘、外接磁盘、部分目录访问及系统工具 |
+| downloads、installers、browser、crashes、updates、hidden、old、similar | 下载、安装包、浏览器缓存、诊断、更新、隐藏、90 天未修改及相似图片 |
+| index、system-data | 本地磁盘索引、系统数据估算 |
+
+新版 scan 与 clean 兼容 --scan 与 --clean。JSON 包含 mode、items、issues、exitCode。index 将更新本地索引，仅输出首批 200 项，完整分页在界面中查看。索引更新需要遍历元数据。相似图片仅供复核。
+
+普通清理只允许 cleanup、large、duplicates 和 dev。重复传入 --file 可指定多个文件。默认仅预览，传入 --yes 才会移入废纸篓。运行前核对匹配路径。退出码 0 为正常完成，1 为存储或输出失败，2 为参数或终端条件不符，3 为拒绝、取消、覆盖不足或操作未全部完成。存在普通跳过项时请查看 issues。
+
+## 永久删除
+
+trash preview 只显示当前可核验清单。trash delete --file 需要指定废纸篓内的顶层绝对路径，trash empty 针对全部已枚举项目。两者均要求真实交互终端，依次核对清单并输入 REVIEW 和 DELETE。不能传 --yes。枚举出错或选中范围含不可核验项目时，命令行拒绝整批操作。已永久删除的文件无法使用软件恢复。
+
+## 快照、规则与快捷指令
+
+快照按目录区分，省略目录使用默认范围。compare 比较最新两份已存记录，传入 --days N 时以最新快照为准查找至少 N 天前的基准。缺少基准返回 3。JSON 的 previousBytes 和 bytes 分别为之前和当前的大小。scan 或 clean 加 --rule 只预览唯一匹配的已保存规则，不能和 --yes、--file、--directory 或分类组合。
+
+在快捷指令的“打开 URL”动作中使用 `sysclean://scan/quick`、`sysclean://scan/space`、`sysclean://scan/full` 或 `sysclean://scan/developer`，分别启动快速扫描、空间分析、全盘索引或开发环境检查。入口不接受额外参数，忙碌时忽略请求。定时扫描由应用菜单单独配置。
+
+## 查询回收批次
+
+普通清理执行后，已移动项目的 JSON 结果包括 batch 和 recoveryRecorded。可将 batch 的 UUID 传给下列命令，只列出仍在废纸篓且身份匹配的同批项目。
+
+```bash
+"$app" trash list --batch "$batch" --json
+```
+
+modifiedUnix 为修改时间，trashedAtUnix 为本工具记录的回收时间，未知时省略。批次参数只用于查询。某项已移动而 recoveryRecorded 为 false 时，后续移动停止，命令返回 3。可到 Finder 检查已经移动的项目。

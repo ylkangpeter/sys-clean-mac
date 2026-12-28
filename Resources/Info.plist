@@ -6,9 +6,14 @@
 <key>CFBundleIdentifier</key><string>org.sysclean.mac</string>
 <key>CFBundleExecutable</key><string>SysCleanMac</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>1</string>
-<key>CFBundleShortVersionString</key><string>1.0</string>
+<key>CFBundleVersion</key><string>22</string>
+<key>CFBundleShortVersionString</key><string>2.2</string>
 <key>LSMinimumSystemVersion</key><string>10.15</string>
+<key>LSMinimumSystemVersionByArchitecture</key>
+<dict><key>x86_64</key><string>10.15</string><key>arm64</key><string>11.0</string></dict>
+<key>CFBundleURLTypes</key>
+<array><dict><key>CFBundleURLName</key><string>org.sysclean.mac.scan</string>
+<key>CFBundleURLSchemes</key><array><string>sysclean</string></array></dict></array>
 <key>NSHighResolutionCapable</key><true/>
 <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
 </dict></plist>

@@ -21,11 +21,30 @@ static void TestPure(void){
     CHECK(SCIPolicy(@[@"//a/../b"],@"/Users/fixture",tell)==nil);
     CHECK(SCIPolicy(@[@"relative"],@"/Users/fixture",tell)==nil);
     CHECK(SCIPolicy(@[@"rule:"],@"/Users/fixture",tell)==nil);
+    CHECK(SCIPolicy(@[@"ext:pdf"],@"/Users/fixture",tell)!=nil);
+    CHECK(SCITokenProtected(@"ext",@"PDF",SCIPolicy(@[@"ext:pdf"],@"/Users/fixture",tell)));
+    CHECK(SCIProtectsPackage(@"/Applications/A.app",@[@"/Applications/A.app/Contents/keep"]));
+    CHECK(!SCIProtectsPackage(@"/Applications/A.app",@[@"/Applications/A.app2/Contents/keep"]));
+    NSArray *homePolicy=SCIPolicy(@[@"~/Applications/A.app/Contents/keep"],@"/Users/fixture",tell);
+    CHECK(SCIRowProtected(@{@"category":@"应用",@"path":@"/Users/fixture/Applications/A.app"},homePolicy));
+    CHECK(SCIRowProtected(@{@"category":@"LaunchAgent",@"path":@"/Users/fixture/Library/LaunchAgents/a.plist",@"targetPath":@"/Applications/A.app/Contents/MacOS/tool.pdf"},@[@"ext:pdf"]));
+    CHECK(!SCIRowProtected(@{@"category":@"LaunchAgent",@"path":@"/Users/fixture/Library/LaunchAgents/a.plist",@"targetPath":@"/Applications/A.app/Contents/MacOS/tool"},@[@"ext:pdf"]));
     CHECK(notices.count==3);
+    NSOperatingSystemVersion fixtureOS={13,2,0};
+    CHECK([SCICompatibility(SCIIntel64,@"14.0",SCIIntel64,fixtureOS) containsString:SCL(@"高于",@"exceeds")]);
+    CHECK([SCICompatibility(SCIIntel64,@"13.2",SCIIntel64,fixtureOS) containsString:SCL(@"符合",@"match")]);
+    CHECK([SCICompatibility(SCIIntel64,@"12.0",SCIARM64,fixtureOS) containsString:@"Rosetta"]);
+    CHECK([SCICompatibility(SCIARM64,@"bad",SCIARM64,fixtureOS) containsString:SCL(@"未知",@"unknown")]);
+    CHECK([SCIBatterySummary(@{@"CycleCount":@42,@"AppleRawMaxCapacity":@80,@"DesignCapacity":@100}) containsString:@"80%"]);
+    CHECK([SCIBatterySummary(@{}) containsString:SCL(@"未知",@"unknown")]);
     CHECK(SCIValidAbsolutePath(@"/Applications/App.app/Contents/MacOS/Main"));
     CHECK(!SCIValidAbsolutePath(@"/Applications/../private/test"));
     CHECK(!SCIValidAbsolutePath(@"/Applications//x"));
     CHECK(!SCIValidAbsolutePath(@"~/Applications/A.app"));
+    CHECK(SCIReverseDomain(@"com.example.app"));
+    CHECK(!SCIReverseDomain(@"notes.txt"));
+    CHECK(!SCIReverseDomain(@"com..app"));
+    CHECK(!SCIReverseDomain(@"com.example/a.app"));
     CHECK(!SCIComponent(@".."));
     CHECK(!SCIComponent(@"test/name"));
     CHECK(!SCIComponent(@"x\ny"));
@@ -56,6 +75,13 @@ static void TestPure(void){
     PutBE32(fat+28,0x0100000c);PutBE32(fat+36,96);PutBE32(fat+40,32);
     CHECK(SCIArchitecture([NSData dataWithBytes:fat length:sizeof(fat)],128)==(SCIIntel64|SCIARM64));
     PutBE32(fat+36,127);CHECK(SCIArchitecture([NSData dataWithBytes:fat length:sizeof(fat)],128)==0);
+    NSString *httpKey=(__bridge NSString *)kSCPropNetProxiesHTTPEnable;
+    NSString *hostKey=(__bridge NSString *)kSCPropNetProxiesHTTPProxy;
+    CHECK(SCIProxySummary(nil)==nil);
+    CHECK(SCIProxySummary(@{httpKey:@"invalid"})==nil);
+    CHECK([SCIProxySummary(@{httpKey:@YES,hostKey:@"private.example"}) containsString:@"HTTP"]);
+    CHECK(![SCIProxySummary(@{httpKey:@YES,hostKey:@"private.example"}) containsString:@"private.example"]);
+    CHECK(SCIProxySummary(@{}).length>0);
     CHECK(SCIMultiply(2,3,&(uint64_t){0}));CHECK(!SCIMultiply(UINT64_MAX,2,&(uint64_t){0}));
     SCCancellationToken *cancel=[SCCancellationToken new];[cancel cancel];
     CHECK(SCInspect(@"应用管理",cancel,@[],tell).count==0);
@@ -86,6 +112,12 @@ static void TestFixture(void){
     NSString *folder=[NSString stringWithUTF8String:root];
     NSData *data=[NSPropertyListSerialization dataWithPropertyList:@{@"Label":@"com.example.synthetic",@"RunAtLoad":@YES} format:NSPropertyListXMLFormat_v1_0 options:0 error:NULL];
     CHECK(data!=nil&&WriteFixture(fd,"test.plist",data));
+    CHECK(SCIProtectsPackage(folder,@[@"ext:PLIST"]));
+    CHECK(!SCIProtectsPackage(folder,@[@"ext:pdf"]));
+    CHECK(SCIRowProtected(@{@"category":@"应用",@"path":folder},@[@"ext:plist"]));
+    CHECK(!SCIRowProtected(@{@"category":@"应用",@"path":folder},@[@"ext:pdf"]));
+    NSUInteger agentCount=0;
+    CHECK(SCICountAgentPlists(fd,[SCCancellationToken new],&agentCount)&&agentCount==1);
     SCCancellationToken *t=[SCCancellationToken new];
     NSString *path=[folder stringByAppendingPathComponent:@"test.plist"];
     NSDictionary *value=SCIPlist(fd,@"test.plist",path,@[],t,log,NULL);
@@ -101,6 +133,15 @@ static void TestFixture(void){
     CHECK(WriteFixture(fd,"large.plist",[NSMutableData dataWithLength:SCIMaxFileBytes+1]));
     n=issues.count;CHECK(SCIPlist(fd,@"large.plist",[folder stringByAppendingPathComponent:@"large.plist"],@[],t,log,NULL)==nil&&issues.count>n);
     [t cancel];n=issues.count;CHECK(SCIPlist(fd,@"invalid.plist",[folder stringByAppendingPathComponent:@"invalid.plist"],@[],t,log,NULL)==nil&&issues.count==n);
+    NSMutableArray *observed=[NSMutableArray array];
+    SCIObserveFolder(observed,folder,@"fixture",@[@"plist"],[SCCancellationToken new],log);
+    CHECK(observed.count>=1);
+    for(NSDictionary *row in observed){
+        CHECK([row[@"readOnlyObservation"] boolValue]);
+        CHECK(!SCInspectionRowCanManage(row,@[]));
+        CHECK(!SCInspectionRowCanReveal(row,@[]));
+        CHECK(!row[@"targetPath"]);
+    }
     CHECK(close(fd)==0);
     // Fixture intentionally retained; no rm/unlink of any object in test.
 }
