@@ -1,0 +1,118 @@
+name: Publish verified SysClean Mac 2.2 packages
+
+on:
+  push:
+    branches: ['dot/release-v2.2-20261228']
+
+permissions:
+  actions: read
+  contents: write
+
+concurrency:
+  group: sysclean-mac-release-v2-2-20261228
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.repository == 'ylkangpeter/sys-clean-mac' && github.ref == 'refs/heads/dot/release-v2.2-20261228'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ylkangpeter/sys-clean-mac
+      SOURCE: aec7accd7d095e95799f9f481c3d36bf2933f7ba
+      RUN: '52247981034'
+      ARTIFACT: '18031601808'
+      ARTIFACT_SHA: 695a3344f681784d615d17e78a612c98bed828c3dce1903ee40843038eef7a70
+      TAG: v2.2-20261228-aec7acc
+    steps:
+      - name: Verify source and download exact tested packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api "repos/$REPO/actions/runs/$RUN" > run.json
+          gh api "repos/$REPO/actions/artifacts/$ARTIFACT" > artifact.json
+          python3 - <<'PY'
+          import json, os
+          run=json.load(open('run.json'))
+          assert str(run['id']) == os.environ['RUN']
+          assert run['head_sha'] == os.environ['SOURCE'] and run['status'] == 'completed' and run['conclusion'] == 'success'
+          a=json.load(open('artifact.json'))
+          assert str(a['id']) == os.environ['ARTIFACT'] and not a['expired']
+          assert a['name'] == 'SysCleanMac-macos-15-intel' and a['digest'] == 'sha256:'+os.environ['ARTIFACT_SHA']
+          assert str(a['workflow_run']['id']) == os.environ['RUN'] and a['workflow_run']['head_sha'] == os.environ['SOURCE']
+          PY
+          gh api "repos/$REPO/actions/artifacts/$ARTIFACT/zip" > verified-artifact.zip
+          printf '%s  verified-artifact.zip\n' "$ARTIFACT_SHA" | sha256sum --check -
+          python3 - <<'PY'
+          import zipfile, pathlib, hashlib
+          names={'SysCleanMac.zip','SysCleanMac-intel.zip','SysCleanMac-arm64.zip','SysCleanMac.dmg','checksums.txt'}
+          out=pathlib.Path('release-assets'); out.mkdir()
+          with zipfile.ZipFile('verified-artifact.zip') as z:
+              items=z.infolist()
+              assert len(items)==len(names) and {i.filename for i in items}==names
+              for i in items:
+                  assert not i.is_dir() and 0<i.file_size<50_000_000
+                  (out/i.filename).write_bytes(z.read(i))
+          sums={}
+          for line in (out/'checksums.txt').read_text().splitlines():
+              digest, name=line.split()
+              assert name in names-{'checksums.txt'} and name not in sums
+              assert hashlib.sha256((out/name).read_bytes()).hexdigest()==digest
+              sums[name]=digest
+          assert set(sums)==names-{'checksums.txt'}
+          print('Verified the exact four packages and checksum manifest.')
+          PY
+      - name: Publish as prerelease after checking all uploaded assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Never replace an existing tag or release.
+          if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            echo 'Release already exists; leaving it untouched.' >&2
+            exit 1
+          fi
+          if gh api "repos/$REPO/git/ref/tags/$TAG" >/dev/null 2>&1; then
+            echo 'Tag already exists; leaving it untouched.' >&2
+            exit 1
+          fi
+          cat > notes.md <<'NOTES'
+          SysClean Mac 2.2 (2026-12-28)
+
+          - Fixed language-independent index status and pagination, directory extended ACL review, relocated scheduled scans, and local Docker socket aliases.
+          - Verified native Intel and Apple Silicon builds and synthetic tests, including production batch restoration with a post-review name collision.
+
+          **Downloads**
+          - `SysCleanMac.dmg`: Universal 2 disk image (Intel and Apple Silicon)
+          - `SysCleanMac.zip`: Universal 2 app archive
+          - `SysCleanMac-intel.zip`: Intel x86_64 (deployment target macOS 10.15)
+          - `SysCleanMac-arm64.zip`: Apple Silicon arm64 (deployment target macOS 11)
+          - `checksums.txt`: SHA-256 checksums for the four packages
+
+          These exact packages were built and tested by [GitHub Actions](https://github.com/ylkangpeter/sys-clean-mac/actions/runs/52247981034), source commit aec7accd7d095e95799f9f481c3d36bf2933f7ba. This prerelease uses an ad hoc local signature, not Developer ID signing or Apple notarization. Actual macOS 10.15/11 hardware and live third-party service acceptance remain unverified. Do not disable system security features to run it.
+
+          中文：本次修复全盘索引分页、目录扩展 ACL、移动应用后的定时扫描及 Docker socket 路径。提供 Intel、Apple Silicon、Universal ZIP 与通用 DMG，并附 SHA-256 校验。当前为本地临时签名的预发布制品，尚未完成 Apple Developer ID 签名、公证或最低系统版本真机验收。
+          NOTES
+          gh release create "$TAG" --repo "$REPO" --target "$SOURCE" --title "SysClean Mac 2.2 (2026-12-28)" --notes-file notes.md --draft --prerelease release-assets/*
+          gh release view "$TAG" --repo "$REPO" --json assets,isDraft,isPrerelease,tagName,targetCommitish,url > draft.json
+          python3 - <<'PY'
+          import json, os, hashlib, pathlib
+          r=json.load(open('draft.json'))
+          assert r['isDraft'] and r['isPrerelease'] and r['tagName']==os.environ['TAG'] and r['targetCommitish']==os.environ['SOURCE']
+          files={f.name:f for f in pathlib.Path('release-assets').iterdir()}
+          assert len(r['assets'])==len(files) and set(a['name'] for a in r['assets'])==set(files)
+          for a in r['assets']:
+              f=files[a['name']]
+              assert a['size']==f.stat().st_size
+              if a.get('digest'):
+                  assert a['digest']=='sha256:'+hashlib.sha256(f.read_bytes()).hexdigest()
+          PY
+          gh release edit "$TAG" --repo "$REPO" --draft=false
+          gh release view "$TAG" --repo "$REPO" --json assets,isDraft,isPrerelease,tagName,targetCommitish,url > published.json
+          python3 - <<'PY'
+          import json, os
+          r=json.load(open('published.json'))
+          assert not r['isDraft'] and r['isPrerelease'] and r['tagName']==os.environ['TAG'] and len(r['assets'])==5
+          print(r['url'])
+          PY
+          test "$(gh api "repos/$REPO/git/ref/tags/$TAG" --jq .object.sha)" = "$SOURCE"
