@@ -25,6 +25,6 @@ for arch in x86_64 arm64; do
 done
 bin="$app/Contents/MacOS/SysCleanMac"
 xcrun lipo -create build/SysCleanMac-{x86_64,arm64} -output "$bin"
-xcrun lipo -verify_arch x86_64 arm64 "$bin"
+xcrun lipo "$bin" -verify_arch x86_64 arm64
 codesign --force --sign - "$app"
 printf 'Built %s (Universal 2, ad hoc signature).\n' "$app"

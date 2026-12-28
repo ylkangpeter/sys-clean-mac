@@ -20,7 +20,7 @@ cd "$(dirname "$0")/build"
 app=SysCleanMac.app
 binary=Contents/MacOS/SysCleanMac
 codesign --verify --strict "$app"
-lipo -verify_arch x86_64 arm64 "$app/$binary"
+lipo "$app/$binary" -verify_arch x86_64 arm64
 stage=$(mktemp -d "$PWD/.package.XXXXXXXX")
 trap 'rm -rf "$stage"' EXIT
 mkdir "$stage/output"

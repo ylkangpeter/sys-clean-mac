@@ -20,7 +20,7 @@ case "$tool" in
   lipo)
     if [[ $1 == -archs ]]; then cat "$2"
     elif [[ $2 == -thin ]]; then echo "$3" >"$5"
-    else [[ $1 == -verify_arch ]]; fi ;;
+    else [[ $2 == -verify_arch && $3 == x86_64 && $4 == arm64 && -f $1 ]]; fi ;;
   ditto)
     if [[ $1 == -c ]]; then cp "$4/Contents/MacOS/SysCleanMac" "$5"
     elif [[ $1 == -x ]]; then

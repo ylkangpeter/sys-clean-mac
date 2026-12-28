@@ -2,7 +2,7 @@ name: macOS Universal build and synthetic tests
 
 on:
   push:
-    branches: ['main', 'dot/sysclean-v1']
+    branches: ['main', 'dot/sysclean-v1', 'dot/todo-acceptance']
   pull_request:
     branches: ['main']
   workflow_dispatch:
@@ -62,7 +62,7 @@ jobs:
           bin="$app/Contents/MacOS/SysCleanMac"
           test -x "$bin"
           "$bin" --help | grep -F -- '--dry-run'
-          lipo -verify_arch x86_64 arm64 "$bin"
+          lipo "$bin" -verify_arch x86_64 arm64
           codesign --verify --strict "$app"
           plutil -lint "$app/Contents/Info.plist"
           plutil -extract LSMinimumSystemVersion raw "$app/Contents/Info.plist" | grep -x '10.15'

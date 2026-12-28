@@ -11,7 +11,7 @@ arch=$(uname -m)
 min=10.15
 if [[ $arch == arm64 ]]; then min=11.0; fi
 flags=(-target "$arch-apple-macos$min" -fobjc-arc -fblocks -Werror=unguarded-availability-new -Wall -Wextra -O0 -g
- -DSC_TRASH_TESTING -DSC_I18N_TESTING -I Sources/Localization -I Sources/Core -I Sources/Safety -I Sources/FileSystem -I Sources/Analysis -I Sources/Inspection -I Sources/Storage -I Sources/Execution)
+ -DSC_TRASH_TESTING -DSC_I18N_TESTING -I Sources/Localization -I Sources/Core -I Sources/Safety -I Sources/FileSystem -I Sources/Analysis -I Sources/Inspection -I Sources/Storage -I Sources/Execution -I Sources/UI -I Sources/App)
 frameworks=(-framework Foundation -framework AppKit -framework CoreServices -framework SystemConfiguration -framework Security -framework OpenDirectory -framework QuartzCore -framework CoreFoundation -framework IOKit -framework ImageIO -framework CoreGraphics -lsqlite3)
 core=Sources/Core/SCCore.m
 policy=Sources/Safety/SCPathPolicy.m
@@ -21,9 +21,21 @@ storage=Sources/Storage/SCStorage.m
 trash=Sources/Execution/SCTrashPlan.m
 metadata=Sources/Analysis/SCMetadataAnalyzer.m
 management=Sources/Inspection/SCManagementInspector.m
+# The two integrated UI/CLI paths share production modules. Build a test-only
+# static archive once so dependencies of explicitly compiled fixture modules
+# resolve without silently dropping one side of the merged implementation.
+mkdir -p build/tests/objects
+objects=()
+while IFS= read -r module; do
+    [[ "$module" == Sources/App/main.m ]] && continue
+    obj="build/tests/objects/${module//\//_}.o"
+    xcrun --sdk macosx clang "${flags[@]}" -c "$module" -o "$obj"
+    objects+=("$obj")
+done < <(find Sources -type f -name '*.m' | LC_ALL=C sort)
+xcrun libtool -static -o build/tests/libSCFixtureModules.a "${objects[@]}"
 run_test() {
     local name="$1"; shift
-    xcrun --sdk macosx clang "${flags[@]}" "$@" Sources/Core/SCLanguage.m Sources/Localization/SCLocalization.m "${frameworks[@]}" -o "build/tests/$name"
+    xcrun --sdk macosx clang "${flags[@]}" "$@" Sources/Core/SCLanguage.m Sources/Localization/SCLocalization.m build/tests/libSCFixtureModules.a "${frameworks[@]}" -o "build/tests/$name"
     "build/tests/$name"
 }
 run_test SCCoreTests "$core" Tests/SCCoreTests.m
