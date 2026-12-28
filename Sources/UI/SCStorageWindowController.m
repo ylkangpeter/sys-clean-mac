@@ -1,4 +1,5 @@
 #import "SCLocalization.h"
+#import "SCLanguage.h"
 #import "SCStorageWindowController.h"
 #import "SCScanEngine.h"
 #import "SCMetadataAnalyzer.h"
@@ -281,6 +282,7 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
         self.largeMB=l>=1&&l<=102400?l:100;self.dupMB=d>=1&&d<=102400?d:1;
         [self setupViews];[self refreshNavigation];
         [self loadPage];[w center];
+        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(refreshLanguage:) name:SCLanguageDidChangeNotification object:nil];
     }return self;
 }
 - (void)setupViews{
@@ -1537,10 +1539,13 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
     return !self.busy && self.window.attachedSheet==nil;
 }
 - (BOOL)changeLanguagePreference:(NSString *)preference {
-    if(![self canChangeLanguage]||![SCLanguageChoices() containsObject:preference])return NO;
+    if(![self canChangeLanguage]||!SCLanguageCanChangeAcrossWindows()||![SCLanguageChoices() containsObject:preference])return NO;
     if([preference isEqual:SCLanguagePreference()])return YES;
+    return SCSetLanguagePreference(preference);
+}
+- (void)refreshLanguage:(NSNotification *)notification {
+    (void)notification;
     SCTrashInvalidatePreview();[self.selection removeAllObjects];
-    if(!SCSetLanguagePreference(preference))return NO;
     // Rebuild native labels, table headers, search, controls, and all settings/
     // history display from stable machine IDs. Do not reuse old-locale scan
     // snapshots or selection. No automatic new scan is triggered.
@@ -1557,7 +1562,6 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
     [self.window.contentView setNeedsLayout:YES];[self.window.contentView layoutSubtreeIfNeeded];
     [self.window displayIfNeeded];
     if(![self.page isEqual:SCPageHistory])self.details.string=SCL(@"language.results_reset");
-    return YES;
 }
 - (void)languageChoice:(NSPopUpButton *)sender {
     NSString *choice=sender.selectedItem.representedObject;
@@ -1568,5 +1572,6 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
 - (void)windowDidResize:(NSNotification *)notification {
     (void)notification;[self layoutRightPane];
 }
+- (void)dealloc{[NSNotificationCenter.defaultCenter removeObserver:self];}
 - (void)windowWillClose:(NSNotification *)n{(void)n;[self.token cancel];}
 @end

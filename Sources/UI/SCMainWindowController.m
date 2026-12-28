@@ -129,6 +129,7 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
         self.largeMB=l>=1&&l<=102400?l:100;self.dupMB=d>=1&&d<=102400?d:1;
         [self setupViews];[self.sidebar selectRowIndexes:[NSIndexSet indexSetWithIndex:0] byExtendingSelection:NO];
         [self loadPage];[w center];
+        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(refreshLanguage:) name:SCLanguageDidChangeNotification object:nil];
         __weak typeof(self) weak=self;
         self.keyMonitor=[NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent *(NSEvent *event){
             return [weak handleFileKey:event]?nil:event;
@@ -190,7 +191,7 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
     }
     return NO;
 }
-- (void)dealloc{if(_keyMonitor)[NSEvent removeMonitor:_keyMonitor];}
+- (void)dealloc{[NSNotificationCenter.defaultCenter removeObserver:self];if(_keyMonitor)[NSEvent removeMonitor:_keyMonitor];}
 - (void)setupViews{
     NSView *root=self.window.contentView;
     NSSplitView *split=[NSSplitView new];split.vertical=YES;split.dividerStyle=NSSplitViewDividerStyleThin;
@@ -322,9 +323,15 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
     (void)old;if(tv==self.table)[self filter:nil];
 }
 - (void)openShortcut:(NSString *)page{
-    if(self.busy){NSBeep();return;}
+    if(self.busy||self.window.attachedSheet){NSBeep();return;}
     NSUInteger index=[Pages() indexOfObject:Sections(page).firstObject];
     if(index==NSNotFound)return;
+    NSAlert *alert=[NSAlert new];
+    alert.messageText=SCBilingual(@"允许运行快捷扫描？",@"Allow shortcut to start a scan?");
+    alert.informativeText=[NSString stringWithFormat:SCBilingual(@"外部快捷指令请求扫描 %@。仅执行本机只读分析，不清理文件。",@"An external shortcut requested a %@ scan. It will perform local read-only analysis, not cleanup."),SCText(page)];
+    [alert addButtonWithTitle:SCText(@"取消")];
+    [alert addButtonWithTitle:SCText(@"扫描")];
+    if([alert runModal]!=NSAlertSecondButtonReturn)return;
     [self.sidebar selectRowIndexes:[NSIndexSet indexSetWithIndex:index] byExtendingSelection:NO];
     self.page=page;[self loadPage];[self startScan:nil];
 }
@@ -482,10 +489,22 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
     }
     if(!self.rows.count)self.rows=@[@{@"name":@"内置卷容量",@"status":@"未知",@"detail":SCBilingual(@"无法验证当前用户内置卷。",@"Could not verify the current user’s internal volume.")}];
 }
+- (BOOL)canChangeLanguage {return !self.busy&&!self.window.attachedSheet;}
 - (void)changeLanguage:(id)sender {
     (void)sender;
-    SCSetLanguage(@[@"system",@"zh",@"en"][self.language.indexOfSelectedItem]);
-    [NSNotificationCenter.defaultCenter postNotificationName:@"SCLanguageChanged" object:nil];
+    if(![self canChangeLanguage]||!SCLanguageCanChangeAcrossWindows()){
+        NSString *choice=SCLanguagePreference();
+        [self.language selectItemAtIndex:[choice isEqual:SCLanguageChinese]?1:([choice isEqual:SCLanguageEnglish]?2:0)];
+        [self alert:SCL(@"common.language") info:SCL(@"language.unavailable")];return;
+    }
+    NSInteger index=self.language.indexOfSelectedItem;
+    if(index<0||index>2)return;
+    SCSetLanguage(@[@"system",@"zh",@"en"][index]);
+}
+- (void)refreshLanguage:(NSNotification *)notification {
+    (void)notification;
+    NSString *choice=SCLanguagePreference();
+    [self.language selectItemAtIndex:[choice isEqual:SCLanguageChinese]?1:([choice isEqual:SCLanguageEnglish]?2:0)];
     NSArray *buttons=@[self.scan,self.chooseDirectory,self.cancel,self.locate,self.preview,self.add,self.remove,self.options];
     NSArray *titles=@[@"扫描",@"选择目录…",@"取消",@"Finder 定位",@"预览并清理…",@"添加保护",@"删除保护",@"分析阈值"];
     for(NSUInteger i=0;i<buttons.count;i++)[buttons[i] setTitle:SCText(titles[i])];

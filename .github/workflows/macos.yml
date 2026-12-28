@@ -38,10 +38,12 @@ jobs:
       - name: Check package staging and rejection handling
         run: bash Tests/package_flow.sh
       - name: Build native app
+        id: native-build
         run: bash build.sh
       - name: Run isolated synthetic tests
         run: bash test.sh
       - name: Run native CLI fixture tests
+        if: always() && steps.native-build.outcome == 'success'
         run: python3 Tests/test-cli.py --binary build/SysCleanMac.app/Contents/MacOS/SysCleanMac
       - name: Run native network-denied 100,000-file benchmark
         if: matrix.os == 'macos-15-intel' && github.event_name != 'pull_request'
@@ -71,6 +73,8 @@ jobs:
           otool -L "$bin"
       - name: Package locally signed app
         run: bash package.sh
+      - name: Verify extracted ZIPs and read-only mounted DMG
+        run: bash Scripts/verify-package.sh
       - name: Upload build artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -82,7 +86,7 @@ jobs:
           if-no-files-found: error
           retention-days: 14
       - name: Render bilingual native AppKit sample screens
-        if: matrix.os == 'macos-15-intel'
+        if: always() && steps.native-build.outcome == 'success' && matrix.os == 'macos-15-intel'
         run: |
           bash Scripts/render-screenshots.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

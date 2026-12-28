@@ -40,7 +40,7 @@
 }
 - (void)applicationDidFinishLaunching:(NSNotification *)n{
     (void)n;SCApplyAppearance();[self updateMenu];
-    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(languageChanged:) name:@"SCLanguageChanged" object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(languageChanged:) name:SCLanguageDidChangeNotification object:nil];
     self.controller=[SCMainWindowController new];[self.controller showWindow:nil];[NSApp activateIgnoringOtherApps:YES];
     if(self.pending)[self.controller openShortcut:self.pending];
 }

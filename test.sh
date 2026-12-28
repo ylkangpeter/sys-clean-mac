@@ -33,10 +33,28 @@ while IFS= read -r module; do
     objects+=("$obj")
 done < <(find Sources -type f -name '*.m' | LC_ALL=C sort)
 xcrun libtool -static -o build/tests/libSCFixtureModules.a "${objects[@]}"
+failed_tests=()
+failures=0
+run_existing() {
+    local name="$1"; shift
+    if ! "build/tests/$name" "$@"; then
+        failed_tests+=("$name runtime $*")
+        failures=$((failures+1))
+    fi
+}
 run_test() {
     local name="$1"; shift
-    xcrun --sdk macosx clang "${flags[@]}" "$@" Sources/Core/SCLanguage.m Sources/Localization/SCLocalization.m build/tests/libSCFixtureModules.a "${frameworks[@]}" -o "build/tests/$name"
-    "build/tests/$name"
+    printf '\n=== %s ===\n' "$name"
+    if ! xcrun --sdk macosx clang "${flags[@]}" "$@" Sources/Core/SCLanguage.m Sources/Localization/SCLocalization.m build/tests/libSCFixtureModules.a "${frameworks[@]}" -o "build/tests/$name"; then
+        failed_tests+=("$name compile")
+        failures=$((failures+1))
+        return
+    fi
+    run_existing "$name"
+    if [[ "$name" == SCWindowTests ]]; then
+        run_existing "$name" -SCLanguage en
+        run_existing "$name" -SCLanguage zh
+    fi
 }
 run_test SCCoreTests "$core" Tests/SCCoreTests.m
 run_test SCPathPolicyTests "$core" "$policy" Tests/SCPathPolicyTests.m
@@ -56,8 +74,6 @@ run_test SCTrashDeleteTests "$metadata" "$core" "$storage" "$engine" Tests/SCTra
 run_test SCTrashManagerTests "$metadata" "$core" "$storage" "$engine" "${extra[@]}" Tests/SCTrashManagerTests.m
 run_test SCCLITests Sources/Storage/SCRules.m Sources/Analysis/SCSnapshots.m "${extra[@]}" "$metadata" "$core" "$policy" "$walker" "$engine" "$storage" "$trash" "$management" Sources/Inspection/SCInspection.m Tests/SCCLITests.m
 run_test SCWindowTests -framework Quartz Sources/Storage/SCRules.m Sources/Analysis/SCSnapshots.m "${extra[@]}" "$metadata" "$core" "$policy" "$walker" "$engine" "$storage" "$trash" "$management" Sources/Inspection/SCInspection.m Tests/SCWindowTests.m
-    "build/tests/SCWindowTests" -SCLanguage en
-    "build/tests/SCWindowTests" -SCLanguage zh
 run_test SCLocalizationTests Tests/SCLocalizationTests.m
 run_test SCMetadataAnalyzerTests -DSC_METADATA_TESTING "$core" "$policy" "$walker" "$engine" "$storage" "$metadata" Tests/SCMetadataAnalyzerTests.m
 run_test SCManagementInspectorTests "$core" "$management" Tests/SCManagementInspectorTests.m
@@ -73,4 +89,8 @@ run_test SCCustomRulesTests -DSC_METADATA_TESTING "$core" "$policy" "$walker" "$
 run_test SCTrashPlanTests "$metadata" "$core" "$policy" "$walker" "$engine" "$storage" "$trash" Tests/SCTrashPlanTests.m
 xcrun --sdk macosx clang -std=c11 -Wall -Wextra -Werror -I Sources/Analysis Tests/SCVolumeMathTests.c -o build/tests/SCVolumeMathTests
 build/tests/SCVolumeMathTests
+if (( failures )); then
+    printf 'FAILED: %s\n' "${failed_tests[@]}" >&2
+    exit 1
+fi
 printf 'Passed all synthetic test executables.\n'

@@ -1,16 +1,12 @@
 // Exercise real AppKit layout and controller state without loading private records.
 #import "SCStorage.h"
+#import "SCStorageWindowController.h"
 #include <assert.h>
 #define SCLoadSavedProtections() (@[@"name:*.backup"])
 #define SCReadHistory(error) ((void)(error), @[@{@"page":@"系统清理",@"count":@1}])
 #import "../Sources/UI/SCMainWindowController.m"
 #undef SCLoadSavedProtections
 #undef SCReadHistory
-
-void SCManageSelection(NSWindow *w, NSString *p, NSArray *rows, NSDictionary *item, void (^refresh)(void)){
-    (void)w;(void)p;(void)rows;(void)item;(void)refresh;abort();
-}
-void SCShowMigration(NSWindow *w,void (^refresh)(void)){(void)w;(void)refresh;abort();}
 
 int main(void){@autoreleasepool{
     [NSApplication sharedApplication];
@@ -46,5 +42,20 @@ int main(void){@autoreleasepool{
     [controller updateControls];assert(controller.preview.hidden&&!controller.tools.hidden&&controller.tools.enabled);
     controller.busy=YES;[controller updateControls];
     assert(!controller.tools.enabled&&!controller.scan.enabled&&!controller.locate.enabled);
+    // The two live controllers share one language preference and refuse a
+    // cross-window switch while either window is working.
+    SCStorageWindowController *storage=[SCStorageWindowController new];
+    [controller showWindow:nil];[storage showWindow:nil];
+    NSString *beforeLanguage=SCLanguagePreference();
+    NSString *nextLanguage=[beforeLanguage isEqual:SCLanguageChinese]?SCLanguageEnglish:SCLanguageChinese;
+    assert(![storage changeLanguagePreference:nextLanguage]);
+    assert([SCLanguagePreference() isEqual:beforeLanguage]);
+    controller.busy=NO;[controller updateControls];
+    assert([storage changeLanguagePreference:nextLanguage]);
+    assert([SCLanguagePreference() isEqual:nextLanguage]);
+    assert([controller.heading.stringValue isEqual:SCText(controller.page)]);
+    assert(controller.language.indexOfSelectedItem==([nextLanguage isEqual:SCLanguageChinese]?1:2));
+    assert([storage changeLanguagePreference:beforeLanguage]);
+    [storage.window orderOut:nil];
     [window orderOut:nil];
 }return 0;}

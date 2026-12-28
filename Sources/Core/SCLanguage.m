@@ -1,5 +1,17 @@
 #import "SCLanguage.h"
 #import "SCLocalization.h"
+#import <AppKit/AppKit.h>
+@protocol SCWindowLanguageGuard <NSObject>
+- (BOOL)canChangeLanguage;
+@end
+BOOL SCLanguageCanChangeAcrossWindows(void){
+    if(!NSThread.isMainThread)return NO;
+    for(NSWindow *window in NSApp.windows){
+        id<SCWindowLanguageGuard> controller=(id)window.windowController;
+        if([controller respondsToSelector:@selector(canChangeLanguage)]&&![controller canChangeLanguage])return NO;
+    }
+    return YES;
+}
 BOOL SCEnglish(void){return [SCActiveLanguage() isEqual:SCLanguageEnglish];}
 void SCSetLanguage(NSString *choice){
     SCSetLanguagePreference([choice isEqual:@"zh"]?SCLanguageChinese:choice);
