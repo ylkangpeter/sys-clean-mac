@@ -1,0 +1,9 @@
+"sysdiag.sip" = "系统完整性保护";
+"sysdiag.gatekeeper" = "Gatekeeper 安全评估";
+"sysdiag.filevault" = "文件保险箱 FileVault";
+"sysdiag.local_snapshots" = "启动卷 Time Machine 本地快照";
+"sysdiag.enabled" = "macOS 报告已启用";
+"sysdiag.disabled" = "macOS 报告已停用";
+"sysdiag.unknown_detail" = "状态不可用或无法识别；请在 macOS 设置中核对。未修改设置。";
+"sysdiag.snapshot_count" = "观察到 %lu 份 Time Machine 本地快照。不代表空间大小；macOS 自动管理其空间。未统计其他 APFS 快照。";
+"sysdiag.snapshot_unknown" = "本地快照列表不可用或存在未知记录。不推断数量和大小，请在 Time Machine 设置中查看备份。";

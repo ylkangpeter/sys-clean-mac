@@ -11,38 +11,54 @@ arch=$(uname -m)
 min=10.15
 if [[ $arch == arm64 ]]; then min=11.0; fi
 flags=(-target "$arch-apple-macos$min" -fobjc-arc -fblocks -Werror=unguarded-availability-new -Wall -Wextra -O0 -g
- -I Sources/Core -I Sources/Safety -I Sources/FileSystem -I Sources/Analysis -I Sources/Inspection -I Sources/Storage -I Sources/Execution)
-frameworks=(-framework Foundation -framework AppKit -framework CoreServices -framework SystemConfiguration -framework Security -framework IOKit -framework ImageIO -framework CoreGraphics -lsqlite3)
+ -DSC_TRASH_TESTING -DSC_I18N_TESTING -I Sources/Localization -I Sources/Core -I Sources/Safety -I Sources/FileSystem -I Sources/Analysis -I Sources/Inspection -I Sources/Storage -I Sources/Execution)
+frameworks=(-framework Foundation -framework AppKit -framework CoreServices -framework SystemConfiguration -framework Security -framework OpenDirectory -framework QuartzCore -framework CoreFoundation -framework IOKit -framework ImageIO -framework CoreGraphics -lsqlite3)
 core=Sources/Core/SCCore.m
 policy=Sources/Safety/SCPathPolicy.m
 walker=Sources/FileSystem/SCReadOnlyWalker.m
 engine=Sources/Analysis/SCScanEngine.m
 storage=Sources/Storage/SCStorage.m
 trash=Sources/Execution/SCTrashPlan.m
+metadata=Sources/Analysis/SCMetadataAnalyzer.m
+management=Sources/Inspection/SCManagementInspector.m
 run_test() {
     local name="$1"; shift
-    xcrun --sdk macosx clang "${flags[@]}" "$@" Sources/Core/SCLanguage.m "${frameworks[@]}" -o "build/tests/$name"
+    xcrun --sdk macosx clang "${flags[@]}" "$@" Sources/Core/SCLanguage.m Sources/Localization/SCLocalization.m "${frameworks[@]}" -o "build/tests/$name"
     "build/tests/$name"
 }
 run_test SCCoreTests "$core" Tests/SCCoreTests.m
 run_test SCPathPolicyTests "$core" "$policy" Tests/SCPathPolicyTests.m
 run_test SCReadOnlyWalkerTests -DSC_WALKER_SYNTHETIC_TEST "$core" "$policy" "$walker" Tests/SCReadOnlyWalkerTests.m
-run_test SCScanEngineTests -DSC_TRASH_TESTING "$core" "$policy" "$walker" "$storage" "$trash" Tests/SCScanEngineTests.m
+run_test SCScanEngineTests "$metadata" "$core" "$policy" "$walker" "$storage" "$trash" Tests/SCScanEngineTests.m
 run_test SCStorageTests -DSC_STORAGE_TESTING "$core" "$storage" Tests/SCStorageTests.m
-run_test SCInspectionTests "$core" Tests/SCInspectionTests.m
-run_test SCRulesTests -DSC_TRASH_TESTING "$core" "$storage" "$engine" Sources/Storage/SCRules.m Tests/SCRulesTests.m
+run_test SCInspectionTests "$core" "$management" Tests/SCInspectionTests.m
+run_test SCRulesTests "$metadata" "$core" "$storage" "$engine" Sources/Storage/SCRules.m Tests/SCRulesTests.m
 run_test SCSnapshotTests Tests/SCSnapshotTests.m
-run_test SCMigrationTests -DSC_TRASH_TESTING "$core" "$storage" "$engine" Tests/SCMigrationTests.m
+run_test SCMigrationTests "$metadata" "$core" "$storage" "$engine" Tests/SCMigrationTests.m
 extra=(Sources/Analysis/{SCDeveloper,SCIndex,SCSpecial}.m Sources/Execution/{SCTrashDelete,SCTrashManager}.m Sources/Inspection/SCApple.m)
-run_test SCAutomationTests -DSC_TRASH_TESTING "$core" "$storage" "$engine" Tests/SCAutomationTests.m
-run_test SCAppleTests -DSC_TRASH_TESTING "$core" "$storage" "$engine" Tests/SCAppleTests.m
-run_test SCIndexTests -DSC_TRASH_TESTING "$core" "$storage" "$engine" Tests/SCIndexTests.m
-run_test SCDeveloperTests -DSC_TRASH_TESTING "$core" "$storage" "$engine" Sources/Analysis/SCDeveloper.m Tests/SCDeveloperTests.m
-run_test SCTrashDeleteTests -DSC_TRASH_TESTING "$core" "$storage" "$engine" Tests/SCTrashDeleteTests.m
-run_test SCTrashManagerTests -DSC_TRASH_TESTING "$core" "$storage" "$engine" "${extra[@]}" Tests/SCTrashManagerTests.m
-run_test SCCLITests Sources/Storage/SCRules.m Sources/Analysis/SCSnapshots.m "${extra[@]}" -DSC_TRASH_TESTING "$core" "$policy" "$walker" "$engine" "$storage" "$trash" Sources/Inspection/SCInspection.m Tests/SCCLITests.m
-run_test SCWindowTests -framework Quartz Sources/Storage/SCRules.m Sources/Analysis/SCSnapshots.m "${extra[@]}" -DSC_TRASH_TESTING "$core" "$policy" "$walker" "$engine" "$storage" "$trash" Sources/Inspection/SCInspection.m Tests/SCWindowTests.m
+run_test SCAutomationTests "$metadata" "$core" "$storage" "$engine" Tests/SCAutomationTests.m
+run_test SCAppleTests "$metadata" "$core" "$storage" "$engine" Tests/SCAppleTests.m
+run_test SCIndexTests "$metadata" "$core" "$storage" "$engine" Tests/SCIndexTests.m
+run_test SCDeveloperTests "$metadata" "$core" "$storage" "$engine" Sources/Analysis/SCDeveloper.m Tests/SCDeveloperTests.m
+run_test SCTrashDeleteTests "$metadata" "$core" "$storage" "$engine" Tests/SCTrashDeleteTests.m
+run_test SCTrashManagerTests "$metadata" "$core" "$storage" "$engine" "${extra[@]}" Tests/SCTrashManagerTests.m
+run_test SCCLITests Sources/Storage/SCRules.m Sources/Analysis/SCSnapshots.m "${extra[@]}" "$metadata" "$core" "$policy" "$walker" "$engine" "$storage" "$trash" "$management" Sources/Inspection/SCInspection.m Tests/SCCLITests.m
+run_test SCWindowTests -framework Quartz Sources/Storage/SCRules.m Sources/Analysis/SCSnapshots.m "${extra[@]}" "$metadata" "$core" "$policy" "$walker" "$engine" "$storage" "$trash" "$management" Sources/Inspection/SCInspection.m Tests/SCWindowTests.m
     "build/tests/SCWindowTests" -SCLanguage en
     "build/tests/SCWindowTests" -SCLanguage zh
-run_test SCTrashPlanTests -DSC_TRASH_TESTING "$core" "$policy" "$walker" "$engine" "$storage" "$trash" Tests/SCTrashPlanTests.m
+run_test SCLocalizationTests Tests/SCLocalizationTests.m
+run_test SCMetadataAnalyzerTests -DSC_METADATA_TESTING "$core" "$policy" "$walker" "$engine" "$storage" "$metadata" Tests/SCMetadataAnalyzerTests.m
+run_test SCManagementInspectorTests "$core" "$management" Tests/SCManagementInspectorTests.m
+run_test SCAppActionsTests "$core" "$management" "$storage" Sources/Inspection/SCInspection.m Sources/Inspection/SCAppActions.m Tests/SCAppActionsTests.m
+run_test SCSystemStorageDiagnosticsTests "$core" Sources/Inspection/SCSystemStorageDiagnostics.m Tests/SCSystemStorageDiagnosticsTests.m
+run_test SCExtraDiagnosticsTests "$core" Sources/Inspection/SCExtraDiagnostics.m Tests/SCExtraDiagnosticsTests.m
+run_test SCVolumeSnapshotsTests "$core" Sources/Analysis/SCVolumeSnapshots.m Tests/SCVolumeSnapshotsTests.m
+run_test SCDeveloperInventoryTests -DSC_METADATA_TESTING "$core" "$metadata" Sources/Analysis/SCDeveloperInventory.m Tests/SCDeveloperInventoryTests.m
+run_test SCMigrationPlanTests -DSC_METADATA_TESTING "$core" "$metadata" Sources/Analysis/SCMigrationPlan.m Tests/SCMigrationPlanTests.m
+run_test SCMigrationCopyTests -DSC_MIGRATION_COPY_TESTING "$core" Sources/Analysis/SCMigrationCopy.m Tests/SCMigrationCopyTests.m
+run_test SCVolumeUsageTests Sources/Analysis/SCVolumeUsage.m Tests/SCVolumeUsageTests.m
+run_test SCCustomRulesTests -DSC_METADATA_TESTING "$core" "$policy" "$walker" "$engine" "$metadata" "$storage" "$trash" Sources/Storage/SCCustomRules.m Tests/SCCustomRulesTests.m
+run_test SCTrashPlanTests "$metadata" "$core" "$policy" "$walker" "$engine" "$storage" "$trash" Tests/SCTrashPlanTests.m
+xcrun --sdk macosx clang -std=c11 -Wall -Wextra -Werror -I Sources/Analysis Tests/SCVolumeMathTests.c -o build/tests/SCVolumeMathTests
+build/tests/SCVolumeMathTests
 printf 'Passed all synthetic test executables.\n'

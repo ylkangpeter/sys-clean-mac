@@ -125,7 +125,7 @@ NSArray *SCSnapshotChanges(NSArray *history,NSInteger days){
             left-=n.size;
             [[NSColor colorWithCalibratedHue:(CGFloat)((i*37)%100)/100.0 saturation:0.48 brightness:0.76 alpha:1] setFill];NSRectFill(NSInsetRect(r,1,1));
             if(r.size.width>65&&r.size.height>35){
-                NSString *label=[NSString stringWithFormat:@"%@\n%@",n.direct?SCL(@"此文件夹中的文件",@"Files in this folder"):(n.path.lastPathComponent?:@"/"),SCSize(n.size)];
+                NSString *label=[NSString stringWithFormat:@"%@\n%@",n.direct?SCBilingual(@"此文件夹中的文件",@"Files in this folder"):(n.path.lastPathComponent?:@"/"),SCSize(n.size)];
                 [label drawInRect:NSInsetRect(r,5,4) withAttributes:@{NSFontAttributeName:[NSFont systemFontOfSize:11],NSForegroundColorAttributeName:NSColor.whiteColor}];
             }
         }
@@ -164,33 +164,33 @@ NSArray *SCSnapshotChanges(NSArray *history,NSInteger days){
         if(rows.count){self.current=@{@"date":NSDate.date,@"rows":SCCleanRows(rows),@"live":@YES};self.liveSnapshot=self.current;self.incomplete=!complete;}
         else self.current=self.history.lastObject;
         self.formatter=[NSDateFormatter new];self.formatter.dateStyle=NSDateFormatterMediumStyle;self.formatter.timeStyle=NSDateFormatterMediumStyle;
-        w.delegate=self;w.title=SCL(@"空间快照",@"Space snapshots");w.minSize=NSMakeSize(890,500);[self build];[self refreshMenus];[self rebuild];
+        w.delegate=self;w.title=SCBilingual(@"空间快照",@"Space snapshots");w.minSize=NSMakeSize(890,500);[self build];[self refreshMenus];[self rebuild];
     }return self;
 }
 - (NSTextField *)label:(NSRect)frame {NSTextField *v=[NSTextField labelWithString:@""];v.frame=frame;return v;}
 - (void)build {
     NSView *v=self.window.contentView;CGFloat width=v.bounds.size.width,height=v.bounds.size.height;
     self.currentMenu=[[NSPopUpButton alloc] initWithFrame:NSMakeRect(16,height-42,220,26) pullsDown:NO];self.currentMenu.target=self;self.currentMenu.action=@selector(currentChanged:);self.currentMenu.autoresizingMask=NSViewMinYMargin;[v addSubview:self.currentMenu];
-    self.baselineMenu=[[NSPopUpButton alloc] initWithFrame:NSMakeRect(245,height-42,175,26) pullsDown:NO];[self.baselineMenu addItemsWithTitles:@[SCL(@"对比：最近",@"Compare: latest"),SCL(@"对比：24 小时前",@"Compare: 24 hours"),SCL(@"对比：7 天前",@"Compare: 7 days"),SCL(@"对比：30 天前",@"Compare: 30 days"),SCL(@"对比：90 天前",@"Compare: 90 days"),SCL(@"对比：自选",@"Compare: custom")]];self.baselineMenu.target=self;self.baselineMenu.action=@selector(baselineChanged:);self.baselineMenu.autoresizingMask=NSViewMinYMargin;[v addSubview:self.baselineMenu];
+    self.baselineMenu=[[NSPopUpButton alloc] initWithFrame:NSMakeRect(245,height-42,175,26) pullsDown:NO];[self.baselineMenu addItemsWithTitles:@[SCBilingual(@"对比：最近",@"Compare: latest"),SCBilingual(@"对比：24 小时前",@"Compare: 24 hours"),SCBilingual(@"对比：7 天前",@"Compare: 7 days"),SCBilingual(@"对比：30 天前",@"Compare: 30 days"),SCBilingual(@"对比：90 天前",@"Compare: 90 days"),SCBilingual(@"对比：自选",@"Compare: custom")]];self.baselineMenu.target=self;self.baselineMenu.action=@selector(baselineChanged:);self.baselineMenu.autoresizingMask=NSViewMinYMargin;[v addSubview:self.baselineMenu];
     self.customMenu=[[NSPopUpButton alloc] initWithFrame:NSMakeRect(426,height-42,190,26) pullsDown:NO];self.customMenu.target=self;self.customMenu.action=@selector(baselineChanged:);self.customMenu.autoresizingMask=NSViewMinYMargin;[v addSubview:self.customMenu];
-    self.saveButton=[NSButton buttonWithTitle:SCL(@"保存当前扫描",@"Save current scan") target:self action:@selector(save:)];self.saveButton.frame=NSMakeRect(width-170,height-42,155,26);self.saveButton.autoresizingMask=NSViewMinXMargin|NSViewMinYMargin;[v addSubview:self.saveButton];
-    NSButton *done=[NSButton buttonWithTitle:SCL(@"关闭",@"Close") target:self action:@selector(closeSheet:)];
+    self.saveButton=[NSButton buttonWithTitle:SCBilingual(@"保存当前扫描",@"Save current scan") target:self action:@selector(save:)];self.saveButton.frame=NSMakeRect(width-170,height-42,155,26);self.saveButton.autoresizingMask=NSViewMinXMargin|NSViewMinYMargin;[v addSubview:self.saveButton];
+    NSButton *done=[NSButton buttonWithTitle:SCBilingual(@"关闭",@"Close") target:self action:@selector(closeSheet:)];
     done.frame=NSMakeRect(width-265,height-42,90,26);done.autoresizingMask=NSViewMinXMargin|NSViewMinYMargin;done.keyEquivalent=@"\033";[v addSubview:done];
     self.summary=[self label:NSMakeRect(16,height-72,width-32,24)];self.summary.autoresizingMask=NSViewWidthSizable|NSViewMinYMargin;[v addSubview:self.summary];
-    self.upButton=[NSButton buttonWithTitle:SCL(@"向上",@"Up") target:self action:@selector(up:)];self.upButton.frame=NSMakeRect(16,height-106,65,26);self.upButton.autoresizingMask=NSViewMinYMargin;[v addSubview:self.upButton];
+    self.upButton=[NSButton buttonWithTitle:SCBilingual(@"向上",@"Up") target:self action:@selector(up:)];self.upButton.frame=NSMakeRect(16,height-106,65,26);self.upButton.autoresizingMask=NSViewMinYMargin;[v addSubview:self.upButton];
     self.pathLabel=[self label:NSMakeRect(90,height-103,width-106,22)];self.pathLabel.lineBreakMode=NSLineBreakByTruncatingMiddle;self.pathLabel.autoresizingMask=NSViewWidthSizable|NSViewMinYMargin;[v addSubview:self.pathLabel];
     self.map=[[SCTreemap alloc] initWithFrame:NSMakeRect(16,235,width-32,height-350)];self.map.autoresizingMask=NSViewWidthSizable|NSViewHeightSizable;__weak typeof(self) weakSelf=self;self.map.selected=^(SCSnapshotNode *n){[weakSelf enter:n];};[v addSubview:self.map];
     NSScrollView *scroll=[[NSScrollView alloc] initWithFrame:NSMakeRect(16,16,width-32,208)];scroll.autoresizingMask=NSViewWidthSizable|NSViewMaxYMargin;scroll.hasVerticalScroller=YES;scroll.borderType=NSBezelBorder;
     self.table=[[NSTableView alloc] initWithFrame:scroll.bounds];self.table.delegate=self;self.table.dataSource=self;self.table.target=self;self.table.doubleAction=@selector(openSelected:);
-    NSArray *titles=@[SCL(@"文件夹（双击打开）",@"Folder (double-click to open)"),SCL(@"大小",@"Size"),SCL(@"变化",@"Change")];NSArray *keys=@[@"name",@"size",@"change"];
+    NSArray *titles=@[SCBilingual(@"文件夹（双击打开）",@"Folder (double-click to open)"),SCBilingual(@"大小",@"Size"),SCBilingual(@"变化",@"Change")];NSArray *keys=@[@"name",@"size",@"change"];
     for(NSUInteger i=0;i<keys.count;i++){NSTableColumn *c=[[NSTableColumn alloc] initWithIdentifier:keys[i]];c.title=titles[i];c.width=i==0?480:150;[self.table addTableColumn:c];}
     scroll.documentView=self.table;[v addSubview:scroll];
 }
 - (void)closeSheet:(id)sender {(void)sender;[self.window.sheetParent endSheet:self.window];}
 - (void)refreshMenus {
-    [self.currentMenu removeAllItems];if(self.liveSnapshot)[self.currentMenu addItemWithTitle:SCL(@"当前扫描",@"Current scan")];
+    [self.currentMenu removeAllItems];if(self.liveSnapshot)[self.currentMenu addItemWithTitle:SCBilingual(@"当前扫描",@"Current scan")];
     for(NSDictionary *s in [self.history reverseObjectEnumerator])[self.currentMenu addItemWithTitle:[NSString stringWithFormat:@"%@ (%lu)",[self.formatter stringFromDate:s[@"date"]],(unsigned long)[self.history indexOfObjectIdenticalTo:s]+1]];
-    if(!self.currentMenu.numberOfItems)[self.currentMenu addItemWithTitle:SCL(@"无快照",@"No snapshots")];
+    if(!self.currentMenu.numberOfItems)[self.currentMenu addItemWithTitle:SCBilingual(@"无快照",@"No snapshots")];
     [self.customMenu removeAllItems];for(NSDictionary *s in [self.history reverseObjectEnumerator])[self.customMenu addItemWithTitle:[NSString stringWithFormat:@"%@ (%lu)",[self.formatter stringFromDate:s[@"date"]],(unsigned long)[self.history indexOfObjectIdenticalTo:s]+1]];
     self.saveButton.enabled=self.canSave;
 }
@@ -204,8 +204,8 @@ NSArray *SCSnapshotChanges(NSArray *history,NSInteger days){
 }
 - (void)rebuild {
     [self chooseBaseline];self.root=SCNode(@"/");SCInsert(self.root,self.current[@"rows"]?:@[],NO);SCInsert(self.root,self.baseline[@"rows"]?:@[],YES);self.node=self.root;[self refreshNode];
-    NSString *date=self.baseline?[self.formatter stringFromDate:self.baseline[@"date"]]:SCL(@"无可用基准",@"No baseline available");
-    self.summary.stringValue=[NSString stringWithFormat:SCL(@"范围：%@  ·  基准：%@  ·  已观察文件%@",@"Scope: %@  ·  Baseline: %@  ·  Observed files%@"),self.scope,date,(self.current==self.liveSnapshot&&self.incomplete)?SCL(@"（扫描不完整）",@" (incomplete scan)"):@""];
+    NSString *date=self.baseline?[self.formatter stringFromDate:self.baseline[@"date"]]:SCBilingual(@"无可用基准",@"No baseline available");
+    self.summary.stringValue=[NSString stringWithFormat:SCBilingual(@"范围：%@  ·  基准：%@  ·  已观察文件%@",@"Scope: %@  ·  Baseline: %@  ·  Observed files%@"),self.scope,date,(self.current==self.liveSnapshot&&self.incomplete)?SCBilingual(@"（扫描不完整）",@" (incomplete scan)"):@""];
 }
 - (void)refreshNode {
     self.children=SCChildren(self.node);self.pathLabel.stringValue=[NSString stringWithFormat:@"%@   %@   %@",self.node.path,SCSize(self.node.size),self.baseline?SCChange(self.node.size,self.node.previous):@"—"];
@@ -215,9 +215,9 @@ NSArray *SCSnapshotChanges(NSArray *history,NSInteger days){
 - (void)up:(id)sender {(void)sender;if(self.node==self.root)return;NSString *parent=self.node.path.stringByDeletingLastPathComponent;SCSnapshotNode *n=self.root;for(NSString *part in parent.pathComponents){if([part isEqual:@"/"])continue;n=n.children[part];if(!n)break;}self.node=n?:self.root;[self refreshNode];}
 - (void)currentChanged:(id)sender {(void)sender;NSInteger i=self.currentMenu.indexOfSelectedItem;BOOL live=self.currentMenu.numberOfItems>(NSInteger)self.history.count;if(live&&i==0){self.current=self.liveSnapshot;}else{NSInteger idx=i-(live?1:0);if(idx>=0&&(NSUInteger)idx<self.history.count)self.current=self.history[self.history.count-1-(NSUInteger)idx];}[self rebuild];}
 - (void)baselineChanged:(id)sender {(void)sender;[self rebuild];}
-- (void)save:(id)sender {(void)sender;if(!self.canSave)return;NSDictionary *live=self.liveSnapshot;if(!live)return;NSDictionary *snapshot=@{@"date":NSDate.date,@"rows":live[@"rows"]};if(!SCSaveSnapshot(self.scope,snapshot)){NSAlert *a=[NSAlert new];a.messageText=SCL(@"无法保存快照",@"Could not save snapshot");[a beginSheetModalForWindow:self.window completionHandler:nil];return;}self.history=SCReadSnapshots(self.scope);self.canSave=NO;self.current=live;[self refreshMenus];[self rebuild];}
+- (void)save:(id)sender {(void)sender;if(!self.canSave)return;NSDictionary *live=self.liveSnapshot;if(!live)return;NSDictionary *snapshot=@{@"date":NSDate.date,@"rows":live[@"rows"]};if(!SCSaveSnapshot(self.scope,snapshot)){NSAlert *a=[NSAlert new];a.messageText=SCBilingual(@"无法保存快照",@"Could not save snapshot");[a beginSheetModalForWindow:self.window completionHandler:nil];return;}self.history=SCReadSnapshots(self.scope);self.canSave=NO;self.current=live;[self refreshMenus];[self rebuild];}
 - (NSInteger)numberOfRowsInTableView:(NSTableView *)tableView {(void)tableView;return (NSInteger)self.children.count;}
-- (id)tableView:(NSTableView *)tableView objectValueForTableColumn:(NSTableColumn *)column row:(NSInteger)row {(void)tableView;if(row<0||(NSUInteger)row>=self.children.count)return @"";SCSnapshotNode *n=self.children[(NSUInteger)row];if([column.identifier isEqual:@"name"])return n.direct?SCL(@"此文件夹中的文件",@"Files in this folder"):n.path.lastPathComponent;if([column.identifier isEqual:@"size"])return SCSize(n.size);return self.baseline?SCChange(n.size,n.previous):@"—";}
+- (id)tableView:(NSTableView *)tableView objectValueForTableColumn:(NSTableColumn *)column row:(NSInteger)row {(void)tableView;if(row<0||(NSUInteger)row>=self.children.count)return @"";SCSnapshotNode *n=self.children[(NSUInteger)row];if([column.identifier isEqual:@"name"])return n.direct?SCBilingual(@"此文件夹中的文件",@"Files in this folder"):n.path.lastPathComponent;if([column.identifier isEqual:@"size"])return SCSize(n.size);return self.baseline?SCChange(n.size,n.previous):@"—";}
 - (BOOL)windowShouldClose:(NSWindow *)window {if(window.sheetParent){[window.sheetParent endSheet:window];return NO;}return YES;}
 - (void)openSelected:(id)sender {(void)sender;NSInteger r=self.table.clickedRow;if(r>=0&&(NSUInteger)r<self.children.count)[self enter:self.children[(NSUInteger)r]];}
 @end

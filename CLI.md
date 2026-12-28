@@ -32,7 +32,7 @@ app=build/SysCleanMac.app/Contents/MacOS/SysCleanMac
 | downloads、installers、browser、crashes、updates、hidden、old、similar | 下载、安装包、浏览器缓存、诊断、更新、隐藏、90 天未修改及相似图片 |
 | index、system-data | 本地磁盘索引、系统数据估算 |
 
-新版 scan 与 clean 兼容 --scan 与 --clean。JSON 包含 mode、items、issues、exitCode。index 将更新本地索引，仅输出首批 200 项，完整分页在界面中查看。索引更新需要遍历元数据。相似图片仅供复核。
+另有[只读命令](CLI_READONLY.md)。使用 --target=、--category= 或 --fixed-scope 的双横线命令由只读解析器处理，不能执行清理。原有 --scan 和 --clean 搭配位置分类、--directory、--file 或 --rule 的用法仍由清理解析器处理。新脚本建议使用 scan 和 clean。JSON 包含 mode、items、issues、exitCode。index 将更新本地索引，仅输出首批 200 项，完整分页在界面中查看。索引更新需要遍历元数据。相似图片仅供复核。
 
 普通清理只允许 cleanup、large、duplicates 和 dev。重复传入 --file 可指定多个文件。默认仅预览，传入 --yes 才会移入废纸篓。运行前核对匹配路径。退出码 0 为正常完成，1 为存储或输出失败，2 为参数或终端条件不符，3 为拒绝、取消、覆盖不足或操作未全部完成。存在普通跳过项时请查看 issues。
 

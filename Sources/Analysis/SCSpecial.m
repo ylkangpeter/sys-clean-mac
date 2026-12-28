@@ -85,12 +85,12 @@ static NSArray *Similar(NSArray *rows,SCCancellationToken *token,NSArray *policy
         }
         [group addObject:r];
     }
-    if(skipped)issue([NSString stringWithFormat:SCL(@"跳过 %lu 张云端、受限、超过 64 MiB 或无法解码的图片。",@"Skipped %lu cloud, restricted, oversized (>64 MiB) or undecodable images."),(unsigned long)skipped]);
+    if(skipped)issue([NSString stringWithFormat:SCBilingual(@"跳过 %lu 张云端、受限、超过 64 MiB 或无法解码的图片。",@"Skipped %lu cloud, restricted, oversized (>64 MiB) or undecodable images."),(unsigned long)skipped]);
     NSMutableArray *out=[NSMutableArray array];NSUInteger index=0;
     for(NSArray *group in groups)if(group.count>1){
-        NSString *label=[NSString stringWithFormat:SCL(@"相似组 %lu",@"Similar %lu"),(unsigned long)++index];
+        NSString *label=[NSString stringWithFormat:SCBilingual(@"相似组 %lu",@"Similar %lu"),(unsigned long)++index];
         for(NSDictionary *r in group){NSMutableDictionary *row=[r mutableCopy];row[@"category"]=label;row[@"preview"]=@NO;
-            row[@"status"]=@"仅查看";row[@"detail"]=SCL(@"按缩略图估算相似度。请在访达中对比原图。",@"Thumbnail similarity only. Compare originals in Finder.");
+            row[@"status"]=@"仅查看";row[@"detail"]=SCBilingual(@"按缩略图估算相似度。请在访达中对比原图。",@"Thumbnail similarity only. Compare originals in Finder.");
             row[@"originalObservation"]=r;[out addObject:[row copy]];}
     }
     return out;
@@ -109,8 +109,8 @@ NSArray *SCSpecialScan(NSString *page,NSURL *folder,SCCancellationToken *token,N
             uint64_t bytes=0,allocated=0;
             for(NSDictionary *r in totals){bytes+=[r[@"bytes"] unsignedLongLongValue];allocated+=[r[@"allocated"] unsignedLongLongValue];}
             NSMutableDictionary *r=[@{@"name":relative.lastPathComponent,@"path":path,@"category":page,
-                @"status":errors?SCL(@"部分或未知",@"Partial or unknown"):@"统计",
-                @"detail":SCL(@"统计可读普通文件，不含其他专项管理的备份及共享块估算。",@"Observed regular files only. Excludes separately managed backups and shared block estimates.")} mutableCopy];
+                @"status":errors?SCBilingual(@"部分或未知",@"Partial or unknown"):@"统计",
+                @"detail":SCBilingual(@"统计可读普通文件，不含其他专项管理的备份及共享块估算。",@"Observed regular files only. Excludes separately managed backups and shared block estimates.")} mutableCopy];
             if(totals.count||!errors){r[@"bytes"]=@(bytes);r[@"allocated"]=@(allocated);}
             [out addObject:r];continue;
         }

@@ -73,16 +73,16 @@ void SCConfigureSchedule(void){
     NSString *path=[SCCurrentHome() stringByAppendingPathComponent:@"Library/LaunchAgents/org.sysclean.mac.quickscan.plist"];
     if(!path)return;
     NSDictionary *old=[NSDictionary dictionaryWithContentsOfFile:path];
-    NSAlert *a=[NSAlert new];a.messageText=SCL(@"每日快速扫描",@"Daily quick scan");
-    a.informativeText=SCL(@"开启后，macOS 在当前账户登录期间按本地时间启动一次只读扫描，将候选文件数量和大小写入历史。不会清理文件。移动应用后请重新保存计划。",@"While signed in, macOS starts a read-only scan daily at local time and logs candidate count and size. Nothing is cleaned. Save again after moving this app.");
+    NSAlert *a=[NSAlert new];a.messageText=SCBilingual(@"每日快速扫描",@"Daily quick scan");
+    a.informativeText=SCBilingual(@"开启后，macOS 在当前账户登录期间按本地时间启动一次只读扫描，将候选文件数量和大小写入历史。不会清理文件。移动应用后请重新保存计划。",@"While signed in, macOS starts a read-only scan daily at local time and logs candidate count and size. Nothing is cleaned. Save again after moving this app.");
     NSDatePicker *picker=[[NSDatePicker alloc]initWithFrame:NSMakeRect(0,0,200,28)];
     picker.datePickerElements=NSDatePickerElementFlagHourMinute;
     NSDictionary *time=OwnedJob(old)?old[@"StartCalendarInterval"]:nil;
     picker.dateValue=[NSCalendar.currentCalendar dateBySettingHour:time?[time[@"Hour"] integerValue]:10 minute:[time[@"Minute"] integerValue] second:0 ofDate:NSDate.date options:0]?:NSDate.date;
     a.accessoryView=picker;
-    [a addButtonWithTitle:SCL(@"取消",@"Cancel")];
-    [a addButtonWithTitle:time?SCL(@"更新计划",@"Update"):SCL(@"开启",@"Enable")];
-    if(time)[a addButtonWithTitle:SCL(@"关闭计划",@"Disable")];
+    [a addButtonWithTitle:SCBilingual(@"取消",@"Cancel")];
+    [a addButtonWithTitle:time?SCBilingual(@"更新计划",@"Update"):SCBilingual(@"开启",@"Enable")];
+    if(time)[a addButtonWithTitle:SCBilingual(@"关闭计划",@"Disable")];
     NSModalResponse answer=[a runModal];
     if(answer!=NSAlertSecondButtonReturn&&!(time&&answer==NSAlertThirdButtonReturn))return;
     NSDateComponents *c=[NSCalendar.currentCalendar components:NSCalendarUnitHour|NSCalendarUnitMinute fromDate:picker.dateValue];
@@ -92,7 +92,7 @@ void SCConfigureSchedule(void){
         BOOL done=SetSchedule(path,old,job);
         dispatch_async(dispatch_get_main_queue(),^{
             NSAlert *result=[NSAlert new];
-            result.messageText=done?SCL(@"计划已更新",@"Schedule updated"):SCL(@"未能更新计划，请检查登录项权限与应用位置。",@"Could not update schedule. Check login item permissions and the app location.");
+            result.messageText=done?SCBilingual(@"计划已更新",@"Schedule updated"):SCBilingual(@"未能更新计划，请检查登录项权限与应用位置。",@"Could not update schedule. Check login item permissions and the app location.");
             [result runModal];
         });
     });

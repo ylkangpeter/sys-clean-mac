@@ -55,33 +55,33 @@ static void Error(NSString *message){NSAlert *a=[NSAlert new];a.messageText=mess
 NSArray *SCLoadRules(void){id rules=[NSUserDefaults.standardUserDefaults objectForKey:RulesKey];if(!SCValidateRules(rules))return @[];return rules;}
 static BOOL SaveRules(NSArray *rules){[NSUserDefaults.standardUserDefaults setObject:rules forKey:RulesKey];return [NSUserDefaults.standardUserDefaults synchronize];}
 static NSDictionary *EditRule(NSDictionary *old){
-    NSAlert *a=[NSAlert new];a.messageText=SCL(@"编辑自定义规则",@"Edit custom rule");
-    a.informativeText=SCL(@"目录为绝对路径。多个 glob 用逗号分隔；空包含条件匹配所有文件。大小以字节为单位，最大值 0 表示不限。",@"Enter an absolute directory. Separate globs with commas; an empty include matches all files. Sizes are bytes; maximum 0 means unlimited.");
+    NSAlert *a=[NSAlert new];a.messageText=SCBilingual(@"编辑自定义规则",@"Edit custom rule");
+    a.informativeText=SCBilingual(@"目录为绝对路径。多个 glob 用逗号分隔；空包含条件匹配所有文件。大小以字节为单位，最大值 0 表示不限。",@"Enter an absolute directory. Separate globs with commas; an empty include matches all files. Sizes are bytes; maximum 0 means unlimited.");
     NSView *v=[[NSView alloc]initWithFrame:NSMakeRect(0,0,530,265)];
     NSArray *keys=@[@"name",@"directory",@"include",@"exclude",@"minAgeDays",@"minBytes",@"maxBytes"];
-    NSArray *labels=@[SCL(@"名称",@"Name"),SCL(@"目录",@"Directory"),SCL(@"包含 glob",@"Include globs"),SCL(@"排除 glob",@"Exclude globs"),SCL(@"最小天数",@"Minimum age (days)"),SCL(@"最小字节",@"Minimum bytes"),SCL(@"最大字节",@"Maximum bytes")];
+    NSArray *labels=@[SCBilingual(@"名称",@"Name"),SCBilingual(@"目录",@"Directory"),SCBilingual(@"包含 glob",@"Include globs"),SCBilingual(@"排除 glob",@"Exclude globs"),SCBilingual(@"最小天数",@"Minimum age (days)"),SCBilingual(@"最小字节",@"Minimum bytes"),SCBilingual(@"最大字节",@"Maximum bytes")];
     NSMutableArray *fields=[NSMutableArray array];
     for(NSUInteger i=0;i<keys.count;i++){CGFloat y=235-i*29;Label(v,labels[i],y);id value=old[keys[i]];NSTextField *f=Field(NSMakeRect(165,y,365,24),value?[value description]:(i>=4?@"0":@""));[v addSubview:f];[fields addObject:f];}
-    NSButton *recursive=[NSButton checkboxWithTitle:SCL(@"递归子目录",@"Include subdirectories") target:nil action:nil];recursive.frame=NSMakeRect(165,0,300,24);recursive.state=(!old||[old[@"recursive"] boolValue])?NSControlStateValueOn:NSControlStateValueOff;[v addSubview:recursive];
-    a.accessoryView=v;[a addButtonWithTitle:SCL(@"保存",@"Save")];[a addButtonWithTitle:SCL(@"取消",@"Cancel")];
+    NSButton *recursive=[NSButton checkboxWithTitle:SCBilingual(@"递归子目录",@"Include subdirectories") target:nil action:nil];recursive.frame=NSMakeRect(165,0,300,24);recursive.state=(!old||[old[@"recursive"] boolValue])?NSControlStateValueOn:NSControlStateValueOff;[v addSubview:recursive];
+    a.accessoryView=v;[a addButtonWithTitle:SCBilingual(@"保存",@"Save")];[a addButtonWithTitle:SCBilingual(@"取消",@"Cancel")];
     while([a runModal]==NSAlertFirstButtonReturn){
         NSMutableDictionary *r=[NSMutableDictionary dictionary];for(NSUInteger i=0;i<4;i++)r[keys[i]]=[fields[i] stringValue];
         BOOL numbers=YES;for(NSUInteger i=4;i<7;i++){NSString *s=[fields[i] stringValue];NSScanner *scanner=[NSScanner scannerWithString:s];unsigned long long n=0;long long signedN=0;if(!s.length||![scanner scanLongLong:&signedN]||!scanner.isAtEnd||signedN<0)numbers=NO;else n=(unsigned long long)signedN;r[keys[i]]=@(n);}
         r[@"recursive"]=@(recursive.state==NSControlStateValueOn);
         if(numbers&&ValidRule(r))return r;
-        Error(SCL(@"请填写有效名称、标准绝对路径和非负整数；最大值不能小于最小值。",@"Enter a name, standardized absolute path and nonnegative integers; maximum must be at least minimum."));
+        Error(SCBilingual(@"请填写有效名称、标准绝对路径和非负整数；最大值不能小于最小值。",@"Enter a name, standardized absolute path and nonnegative integers; maximum must be at least minimum."));
     }return nil;
 }
 void SCShowRules(NSWindow *parent,void (^run)(NSURL *,NSDictionary *)){
     (void)parent;NSMutableArray *rules=[SCLoadRules() mutableCopy];
-    for(;;){NSAlert *a=[NSAlert new];a.messageText=SCL(@"自定义清理规则",@"Custom cleaning rules");a.informativeText=SCL(@"运行规则会扫描目录；清理仍需在结果中单独确认。",@"Run a rule to scan its directory; review and confirm cleaning in the results.");
-        NSPopUpButton *popup=[[NSPopUpButton alloc]initWithFrame:NSMakeRect(0,0,480,28) pullsDown:NO];for(NSDictionary *r in rules)[popup addItemWithTitle:[NSString stringWithFormat:@"%@ — %@",r[@"name"],r[@"directory"]]];if(!rules.count)[popup addItemWithTitle:SCL(@"没有规则",@"No rules")];a.accessoryView=popup;
-        [a addButtonWithTitle:SCL(@"运行",@"Run")];[a addButtonWithTitle:SCL(@"新建",@"New")];[a addButtonWithTitle:SCL(@"编辑",@"Edit")];[a addButtonWithTitle:SCL(@"删除",@"Delete")];[a addButtonWithTitle:SCL(@"关闭",@"Close")];
+    for(;;){NSAlert *a=[NSAlert new];a.messageText=SCBilingual(@"自定义清理规则",@"Custom cleaning rules");a.informativeText=SCBilingual(@"运行规则会扫描目录；清理仍需在结果中单独确认。",@"Run a rule to scan its directory; review and confirm cleaning in the results.");
+        NSPopUpButton *popup=[[NSPopUpButton alloc]initWithFrame:NSMakeRect(0,0,480,28) pullsDown:NO];for(NSDictionary *r in rules)[popup addItemWithTitle:[NSString stringWithFormat:@"%@ — %@",r[@"name"],r[@"directory"]]];if(!rules.count)[popup addItemWithTitle:SCBilingual(@"没有规则",@"No rules")];a.accessoryView=popup;
+        [a addButtonWithTitle:SCBilingual(@"运行",@"Run")];[a addButtonWithTitle:SCBilingual(@"新建",@"New")];[a addButtonWithTitle:SCBilingual(@"编辑",@"Edit")];[a addButtonWithTitle:SCBilingual(@"删除",@"Delete")];[a addButtonWithTitle:SCBilingual(@"关闭",@"Close")];
         NSModalResponse result=[a runModal];NSInteger i=popup.indexOfSelectedItem;
         if(result==NSAlertFirstButtonReturn&&rules.count&&i>=0&&(NSUInteger)i<rules.count){NSDictionary *r=rules[(NSUInteger)i];run([NSURL fileURLWithPath:r[@"directory"] isDirectory:YES],r);return;}
-        if(result==NSAlertSecondButtonReturn){NSDictionary *r=EditRule(nil);if(r&&rules.count<100){[rules addObject:r];if(!SaveRules(rules))Error(SCL(@"无法保存规则。",@"Could not save rules."));}}
-        else if(result==NSAlertThirdButtonReturn&&rules.count&&i>=0&&(NSUInteger)i<rules.count){NSDictionary *r=EditRule(rules[(NSUInteger)i]);if(r){rules[(NSUInteger)i]=r;if(!SaveRules(rules))Error(SCL(@"无法保存规则。",@"Could not save rules."));}}
-        else if(result==NSAlertThirdButtonReturn+1&&rules.count&&i>=0&&(NSUInteger)i<rules.count){[rules removeObjectAtIndex:(NSUInteger)i];if(!SaveRules(rules))Error(SCL(@"无法保存规则。",@"Could not save rules."));}
+        if(result==NSAlertSecondButtonReturn){NSDictionary *r=EditRule(nil);if(r&&rules.count<100){[rules addObject:r];if(!SaveRules(rules))Error(SCBilingual(@"无法保存规则。",@"Could not save rules."));}}
+        else if(result==NSAlertThirdButtonReturn&&rules.count&&i>=0&&(NSUInteger)i<rules.count){NSDictionary *r=EditRule(rules[(NSUInteger)i]);if(r){rules[(NSUInteger)i]=r;if(!SaveRules(rules))Error(SCBilingual(@"无法保存规则。",@"Could not save rules."));}}
+        else if(result==NSAlertThirdButtonReturn+1&&rules.count&&i>=0&&(NSUInteger)i<rules.count){[rules removeObjectAtIndex:(NSUInteger)i];if(!SaveRules(rules))Error(SCBilingual(@"无法保存规则。",@"Could not save rules."));}
         else if(result==NSAlertThirdButtonReturn+2||result==NSModalResponseCancel)return;
     }
 }
@@ -98,7 +98,7 @@ static NSString *HistoryLine(NSDictionary *row){
         if(![value isKindOfClass:NSString.class]||!value.length)continue;
         [parts addObject:[key isEqual:@"page"]?SCText(value):value];
     }
-    if(row[@"count"])[parts addObject:[NSString stringWithFormat:SCL(@"%@ 项，%@ 项跳过或出错",@"%@ items, %@ skipped or failed"),row[@"count"],row[@"issues"]?:@0]];
+    if(row[@"count"])[parts addObject:[NSString stringWithFormat:SCBilingual(@"%@ 项，%@ 项跳过或出错",@"%@ items, %@ skipped or failed"),row[@"count"],row[@"issues"]?:@0]];
     return [parts componentsJoinedByString:@"  ·  "];
 }
 static NSArray *FilteredHistory(NSArray *rows,NSString *query){
@@ -111,38 +111,38 @@ static void ExportHistory(NSArray *rows){
     NSArray *keys=[[set allObjects] sortedArrayUsingSelector:@selector(compare:)];NSMutableString *csv=[NSMutableString string];
     NSMutableArray *cells=[NSMutableArray array];for(NSString *key in keys)[cells addObject:CSVCell(key)];[csv appendFormat:@"%@\r\n",[cells componentsJoinedByString:@","]];
     for(NSDictionary *r in rows){[cells removeAllObjects];for(NSString *key in keys)[cells addObject:CSVCell(r[key]?:@"")];[csv appendFormat:@"%@\r\n",[cells componentsJoinedByString:@","]];}
-    NSError *error=nil;if(![csv writeToURL:panel.URL atomically:YES encoding:NSUTF8StringEncoding error:&error])Error(error.localizedDescription?:SCL(@"导出失败。",@"Export failed."));
+    NSError *error=nil;if(![csv writeToURL:panel.URL atomically:YES encoding:NSUTF8StringEncoding error:&error])Error(error.localizedDescription?:SCBilingual(@"导出失败。",@"Export failed."));
 }
 void SCShowHistoryTools(NSWindow *parent,void (^refresh)(void)){
     (void)parent;NSString *query=@"";
     for(;;){NSString *error=nil;NSArray *rows=SCReadHistory(&error);NSArray *filtered=FilteredHistory(rows,query);
-        NSAlert *a=[NSAlert new];a.messageText=SCL(@"历史记录",@"History");a.informativeText=error?:[NSString stringWithFormat:SCL(@"显示 %lu / %lu 条记录",@"Showing %lu of %lu records"),(unsigned long)filtered.count,(unsigned long)rows.count];
-        NSView *v=[[NSView alloc]initWithFrame:NSMakeRect(0,0,600,310)];NSTextField *field=Field(NSMakeRect(0,280,600,24),query);field.placeholderString=SCL(@"输入筛选文字并选择筛选",@"Enter text and choose Filter");[v addSubview:field];
+        NSAlert *a=[NSAlert new];a.messageText=SCBilingual(@"历史记录",@"History");a.informativeText=error?:[NSString stringWithFormat:SCBilingual(@"显示 %lu / %lu 条记录",@"Showing %lu of %lu records"),(unsigned long)filtered.count,(unsigned long)rows.count];
+        NSView *v=[[NSView alloc]initWithFrame:NSMakeRect(0,0,600,310)];NSTextField *field=Field(NSMakeRect(0,280,600,24),query);field.placeholderString=SCBilingual(@"输入筛选文字并选择筛选",@"Enter text and choose Filter");[v addSubview:field];
         NSScrollView *scroll=[[NSScrollView alloc]initWithFrame:NSMakeRect(0,0,600,270)];scroll.hasVerticalScroller=YES;NSTextView *text=[[NSTextView alloc]initWithFrame:scroll.bounds];text.editable=NO;text.selectable=YES;text.font=[NSFont monospacedSystemFontOfSize:11 weight:NSFontWeightRegular];NSMutableString *content=[NSMutableString string];for(NSDictionary *r in filtered)[content appendFormat:@"%@\n\n",HistoryLine(r)];text.string=content;scroll.documentView=text;[v addSubview:scroll];a.accessoryView=v;
-        [a addButtonWithTitle:SCL(@"筛选",@"Filter")];[a addButtonWithTitle:SCL(@"导出 CSV",@"Export CSV")];[a addButtonWithTitle:SCL(@"清除全部",@"Clear all")];[a addButtonWithTitle:SCL(@"关闭",@"Close")];NSModalResponse action=[a runModal];query=field.stringValue;
+        [a addButtonWithTitle:SCBilingual(@"筛选",@"Filter")];[a addButtonWithTitle:SCBilingual(@"导出 CSV",@"Export CSV")];[a addButtonWithTitle:SCBilingual(@"清除全部",@"Clear all")];[a addButtonWithTitle:SCBilingual(@"关闭",@"Close")];NSModalResponse action=[a runModal];query=field.stringValue;
         if(action==NSAlertFirstButtonReturn)continue;
         if(action==NSAlertSecondButtonReturn){ExportHistory(FilteredHistory(rows,query));continue;}
-        if(action==NSAlertThirdButtonReturn){NSAlert *confirm=[NSAlert new];confirm.messageText=SCL(@"清除全部历史记录？",@"Clear all history?");confirm.informativeText=SCL(@"此操作无法撤销。",@"This cannot be undone.");[confirm addButtonWithTitle:SCL(@"取消",@"Cancel")];[confirm addButtonWithTitle:SCL(@"清除",@"Clear")];if([confirm runModal]==NSAlertSecondButtonReturn){NSString *err=nil;if(!SCClearHistory(&err))Error(err?:SCL(@"清除失败。",@"Clear failed."));else if(refresh)refresh();}continue;}
+        if(action==NSAlertThirdButtonReturn){NSAlert *confirm=[NSAlert new];confirm.messageText=SCBilingual(@"清除全部历史记录？",@"Clear all history?");confirm.informativeText=SCBilingual(@"此操作无法撤销。",@"This cannot be undone.");[confirm addButtonWithTitle:SCBilingual(@"取消",@"Cancel")];[confirm addButtonWithTitle:SCBilingual(@"清除",@"Clear")];if([confirm runModal]==NSAlertSecondButtonReturn){NSString *err=nil;if(!SCClearHistory(&err))Error(err?:SCBilingual(@"清除失败。",@"Clear failed."));else if(refresh)refresh();}continue;}
         return;
     }
 }
 
 static BOOL SCWriteJSON(id value, NSString *name){
     NSError *error=nil;NSData *data=[NSJSONSerialization dataWithJSONObject:value options:NSJSONWritingPrettyPrinted error:&error];
-    if(!data){Error(error.localizedDescription?:SCL(@"无法生成 JSON。",@"Could not create JSON."));return NO;}
+    if(!data){Error(error.localizedDescription?:SCBilingual(@"无法生成 JSON。",@"Could not create JSON."));return NO;}
     NSSavePanel *panel=[NSSavePanel savePanel];panel.nameFieldStringValue=name;panel.allowedFileTypes=@[@"json"];
     if([panel runModal]!=NSModalResponseOK)return NO;
-    if(![data writeToURL:panel.URL options:NSDataWritingAtomic error:&error]){Error(error.localizedDescription?:SCL(@"导出失败。",@"Export failed."));return NO;}return YES;
+    if(![data writeToURL:panel.URL options:NSDataWritingAtomic error:&error]){Error(error.localizedDescription?:SCBilingual(@"导出失败。",@"Export failed."));return NO;}return YES;
 }
 static void SCImportRules(void){
     NSOpenPanel *panel=[NSOpenPanel openPanel];panel.allowedFileTypes=@[@"json"];panel.canChooseDirectories=NO;panel.allowsMultipleSelection=NO;
     if([panel runModal]!=NSModalResponseOK)return;
-    NSNumber *size=nil;if(![panel.URL getResourceValue:&size forKey:NSURLFileSizeKey error:nil]||size.unsignedLongLongValue>1024*1024){Error(SCL(@"文件不可读取或超过 1 MB。",@"File is unreadable or exceeds 1 MB."));return;}
+    NSNumber *size=nil;if(![panel.URL getResourceValue:&size forKey:NSURLFileSizeKey error:nil]||size.unsignedLongLongValue>1024*1024){Error(SCBilingual(@"文件不可读取或超过 1 MB。",@"File is unreadable or exceeds 1 MB."));return;}
     NSError *error=nil;NSData *data=[NSData dataWithContentsOfURL:panel.URL options:0 error:&error];
     id archive=data?[NSJSONSerialization JSONObjectWithData:data options:0 error:&error]:nil;
-    if(![archive isKindOfClass:NSDictionary.class]||![archive[@"version"] isEqual:@1]||!SCValidateRules(archive[@"rules"])){Error(SCL(@"规则文件格式无效。",@"Invalid rule file."));return;}
-    NSAlert *confirm=[NSAlert new];confirm.messageText=SCL(@"替换现有自定义规则？",@"Replace existing custom rules?");confirm.informativeText=[NSString stringWithFormat:SCL(@"将导入 %lu 条规则。",@"Import %lu rules."),(unsigned long)[archive[@"rules"] count]];[confirm addButtonWithTitle:SCL(@"取消",@"Cancel")];[confirm addButtonWithTitle:SCL(@"替换",@"Replace")];
-    if([confirm runModal]==NSAlertSecondButtonReturn&&!SaveRules(archive[@"rules"]))Error(SCL(@"无法保存规则。",@"Could not save rules."));
+    if(![archive isKindOfClass:NSDictionary.class]||![archive[@"version"] isEqual:@1]||!SCValidateRules(archive[@"rules"])){Error(SCBilingual(@"规则文件格式无效。",@"Invalid rule file."));return;}
+    NSAlert *confirm=[NSAlert new];confirm.messageText=SCBilingual(@"替换现有自定义规则？",@"Replace existing custom rules?");confirm.informativeText=[NSString stringWithFormat:SCBilingual(@"将导入 %lu 条规则。",@"Import %lu rules."),(unsigned long)[archive[@"rules"] count]];[confirm addButtonWithTitle:SCBilingual(@"取消",@"Cancel")];[confirm addButtonWithTitle:SCBilingual(@"替换",@"Replace")];
+    if([confirm runModal]==NSAlertSecondButtonReturn&&!SaveRules(archive[@"rules"]))Error(SCBilingual(@"无法保存规则。",@"Could not save rules."));
 }
 void SCApplyAppearance(void){
     NSString *theme=[NSUserDefaults.standardUserDefaults stringForKey:@"SCTheme"];
@@ -154,21 +154,21 @@ void SCApplyAppearance(void){
 void SCShowPreferences(NSWindow *parent, void (^refresh)(void)){
     (void)parent;
     for(;;){
-        NSAlert *a=[NSAlert new];a.messageText=SCL(@"偏好设置",@"Preferences");
-        a.informativeText=SCL(@"历史保留天数和容量在读取和写入时生效。导出的历史 JSON 只包含时间戳与计数，不含路径或详情。",@"History retention and capacity apply when reading and writing. Exported history JSON contains timestamps and counts only, without paths or details.");
+        NSAlert *a=[NSAlert new];a.messageText=SCBilingual(@"偏好设置",@"Preferences");
+        a.informativeText=SCBilingual(@"历史保留天数和容量在读取和写入时生效。导出的历史 JSON 只包含时间戳与计数，不含路径或详情。",@"History retention and capacity apply when reading and writing. Exported history JSON contains timestamps and counts only, without paths or details.");
         NSView *v=[[NSView alloc]initWithFrame:NSMakeRect(0,0,420,100)];
-        Label(v,SCL(@"保留天数（1–3650）",@"Retention days (1–3650)"),72);
+        Label(v,SCBilingual(@"保留天数（1–3650）",@"Retention days (1–3650)"),72);
         NSTextField *days=Field(NSMakeRect(190,72,220,24),[NSString stringWithFormat:@"%lu",(unsigned long)SCHistoryDays()]);[v addSubview:days];
-        Label(v,SCL(@"容量 MiB（1–16）",@"Capacity MiB (1–16)"),42);
+        Label(v,SCBilingual(@"容量 MiB（1–16）",@"Capacity MiB (1–16)"),42);
         NSTextField *capacity=Field(NSMakeRect(190,42,220,24),[NSString stringWithFormat:@"%lu",(unsigned long)(SCHistoryCapacity()/(1024*1024))]);[v addSubview:capacity];
-        Label(v,SCL(@"外观",@"Appearance"),12);NSPopUpButton *theme=[[NSPopUpButton alloc]initWithFrame:NSMakeRect(190,12,220,24) pullsDown:NO];
-        [theme addItemsWithTitles:@[SCL(@"跟随系统",@"System"),SCL(@"浅色",@"Light"),SCL(@"深色",@"Dark")]];
+        Label(v,SCBilingual(@"外观",@"Appearance"),12);NSPopUpButton *theme=[[NSPopUpButton alloc]initWithFrame:NSMakeRect(190,12,220,24) pullsDown:NO];
+        [theme addItemsWithTitles:@[SCBilingual(@"跟随系统",@"System"),SCBilingual(@"浅色",@"Light"),SCBilingual(@"深色",@"Dark")]];
         NSString *selected=[NSUserDefaults.standardUserDefaults stringForKey:@"SCTheme"];[theme selectItemAtIndex:[selected isEqual:@"light"]?1:([selected isEqual:@"dark"]?2:0)];[v addSubview:theme];a.accessoryView=v;
-        [a addButtonWithTitle:SCL(@"保存",@"Save")];[a addButtonWithTitle:SCL(@"导入规则",@"Import rules")];[a addButtonWithTitle:SCL(@"导出规则",@"Export rules")];[a addButtonWithTitle:SCL(@"导出历史 JSON",@"Export history JSON")];[a addButtonWithTitle:SCL(@"关闭",@"Close")];
+        [a addButtonWithTitle:SCBilingual(@"保存",@"Save")];[a addButtonWithTitle:SCBilingual(@"导入规则",@"Import rules")];[a addButtonWithTitle:SCBilingual(@"导出规则",@"Export rules")];[a addButtonWithTitle:SCBilingual(@"导出历史 JSON",@"Export history JSON")];[a addButtonWithTitle:SCBilingual(@"关闭",@"Close")];
         NSModalResponse action=[a runModal];
         if(action==NSAlertFirstButtonReturn){
             NSScanner *ds=[NSScanner scannerWithString:days.stringValue],*cs=[NSScanner scannerWithString:capacity.stringValue];long long d=0,c=0;
-            if(![ds scanLongLong:&d]||!ds.isAtEnd||![cs scanLongLong:&c]||!cs.isAtEnd||d<1||d>3650||c<1||c>16||!SCSetHistoryLimits((NSUInteger)d,(NSUInteger)c*1024*1024)){Error(SCL(@"请填写有效的保留天数和容量。",@"Enter valid retention and capacity values."));continue;}
+            if(![ds scanLongLong:&d]||!ds.isAtEnd||![cs scanLongLong:&c]||!cs.isAtEnd||d<1||d>3650||c<1||c>16||!SCSetHistoryLimits((NSUInteger)d,(NSUInteger)c*1024*1024)){Error(SCBilingual(@"请填写有效的保留天数和容量。",@"Enter valid retention and capacity values."));continue;}
             NSArray *themes=@[@"system",@"light",@"dark"];NSInteger index=theme.indexOfSelectedItem;if(index<0||index>2)index=0;
             [NSUserDefaults.standardUserDefaults setObject:themes[(NSUInteger)index] forKey:@"SCTheme"];SCApplyAppearance();if(refresh)refresh();return;
         }

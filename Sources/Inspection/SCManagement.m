@@ -1,3 +1,4 @@
+#import "SCLocalization.h"
 #import "SCRecovery.h"
 #import "SCManagement.h"
 #import "SCInspection.h"
@@ -13,7 +14,7 @@
 
 static void SCNotice(NSWindow *window, NSString *title, NSString *detail) {
     NSAlert *a=[NSAlert new]; a.messageText=title; a.informativeText=detail;
-    [a addButtonWithTitle:SCL(@"好",@"OK")]; [a beginSheetModalForWindow:window completionHandler:nil];
+    [a addButtonWithTitle:SCBilingual(@"好",@"OK")]; [a beginSheetModalForWindow:window completionHandler:nil];
 }
 static NSString *SCTeam(NSString *path) {
     SecStaticCodeRef code=NULL;
@@ -33,7 +34,7 @@ static BOOL SCRunning(NSDictionary *row) {
     return NO;
 }
 static BOOL SCValidApp(NSDictionary *row, NSArray *protections, NSString **team) {
-    if(![row[@"category"] isEqual:@"应用"]||!SCInspectionRowCanManage(row,protections))return NO;
+    if(![row[@"category"] isEqual:SCCategoryApplication]||!SCInspectionRowCanManage(row,protections))return NO;
     NSString *bid=row[@"bundleID"], *path=row[@"path"];
     struct stat st;
     if(![bid isKindOfClass:NSString.class]||!bid.length||[bid isEqual:@"未知"]||
@@ -71,7 +72,11 @@ static void SCTrashRows(NSWindow *window, NSArray *rows, NSDictionary *retained,
         if(![SCLoadProtections() isEqual:policy]||!SCInspectionRowCanReveal(row,current)||SCRunning(row)){skipped++;continue;}
         NSError *error=nil; NSURL *result=nil;
         BOOL indexFailed=NO;
+#ifdef SC_TRASH_TESTING
+        BOOL success=NO;
+#else
         BOOL success=[[NSFileManager defaultManager] trashItemAtURL:[NSURL fileURLWithPath:row[@"path"] isDirectory:YES] resultingItemURL:&result error:&error];
+#endif
         if(success){
             struct stat found;
             if(lstat([row[@"path"] fileSystemRepresentation],&found)<0&&errno==ENOENT&&result.isFileURL&&lstat(result.path.fileSystemRepresentation,&found)==0&&
@@ -79,7 +84,7 @@ static void SCTrashRows(NSWindow *window, NSArray *rows, NSDictionary *retained,
                (uint64_t)found.st_ino==[row[@"inspectionInode"] unsignedLongLongValue]){
                 moved++;
                 indexFailed=!SCRecoveryRecord(row[@"path"],result.path,batch);
-                if(indexFailed)[errors insertObject:SCL(@"未能保存原位置，已停止后续移动。请检查 Finder 废纸篓。",@"Original location not saved. Further moves stopped. Check Trash in Finder.") atIndex:0];
+                if(indexFailed)[errors insertObject:SCBilingual(@"未能保存原位置，已停止后续移动。请检查 Finder 废纸篓。",@"Original location not saved. Further moves stopped. Check Trash in Finder.") atIndex:0];
             }
             else uncertain++;
         }
@@ -90,20 +95,20 @@ static void SCTrashRows(NSWindow *window, NSArray *rows, NSDictionary *retained,
     }
     dispatch_async(dispatch_get_main_queue(),^{
     if(refresh)refresh();
-    NSString *detail=[NSString stringWithFormat:SCL(@"已移到废纸篓：%lu；跳过或失败：%lu；结果未核验：%lu。%@",@"Moved to Trash: %lu; skipped or failed: %lu; result unverified: %lu. %@"),(unsigned long)moved,(unsigned long)skipped,(unsigned long)uncertain,errors.firstObject?:@""];
-    SCNotice(window,SCL(@"应用操作完成",@"Application action complete"),detail);
+    NSString *detail=[NSString stringWithFormat:SCBilingual(@"已移到废纸篓：%lu；跳过或失败：%lu；结果未核验：%lu。%@",@"Moved to Trash: %lu; skipped or failed: %lu; result unverified: %lu. %@"),(unsigned long)moved,(unsigned long)skipped,(unsigned long)uncertain,errors.firstObject?:@""];
+    SCNotice(window,SCBilingual(@"应用操作完成",@"Application action complete"),detail);
     });
 }
 static void SCConfirmApps(NSWindow *window, NSArray *candidates, NSDictionary *retained, NSArray *policy, NSString *heading, void (^refresh)(void)) {
-    if(!candidates.count){SCNotice(window,SCL(@"没有可操作的应用",@"No eligible applications"),SCL(@"项目可能受到保护、正在运行、签名无法验证或已变化。",@"The items may be protected, running, unsigned, or changed."));return;}
+    if(!candidates.count){SCNotice(window,SCBilingual(@"没有可操作的应用",@"No eligible applications"),SCBilingual(@"项目可能受到保护、正在运行、签名无法验证或已变化。",@"The items may be protected, running, unsigned, or changed."));return;}
     NSMutableArray *paths=[NSMutableArray array];for(NSDictionary *r in candidates)[paths addObject:r[@"path"]];
     NSAlert *a=[NSAlert new];a.messageText=heading;
-    a.informativeText=[NSString stringWithFormat:SCL(@"将以下应用移到废纸篓，可通过 Finder 恢复。应用关联数据不会移除。\n\n%@",@"Move these applications to Trash. They can be restored in Finder. Associated data is not removed.\n\n%@"),[paths componentsJoinedByString:@"\n"]];
-    if(retained)a.informativeText=[a.informativeText stringByAppendingFormat:SCL(@"\n\n保留：%@（版本 %@）",@"\n\nKeep: %@ (version %@)"),retained[@"path"],retained[@"version"]];
-    [a addButtonWithTitle:SCL(@"取消",@"Cancel")];[a addButtonWithTitle:SCL(@"移到废纸篓",@"Move to Trash")];
+    a.informativeText=[NSString stringWithFormat:SCBilingual(@"将以下应用移到废纸篓，可通过 Finder 恢复。应用关联数据不会移除。\n\n%@",@"Move these applications to Trash. They can be restored in Finder. Associated data is not removed.\n\n%@"),[paths componentsJoinedByString:@"\n"]];
+    if(retained)a.informativeText=[a.informativeText stringByAppendingFormat:SCBilingual(@"\n\n保留：%@（版本 %@）",@"\n\nKeep: %@ (version %@)"),retained[@"path"],retained[@"version"]];
+    [a addButtonWithTitle:SCBilingual(@"取消",@"Cancel")];[a addButtonWithTitle:SCBilingual(@"移到废纸篓",@"Move to Trash")];
     [a beginSheetModalForWindow:window completionHandler:^(NSModalResponse response){if(response!=NSAlertSecondButtonReturn)return;
-        NSAlert *wait=[NSAlert new];wait.messageText=SCL(@"正在复核并移动应用…",@"Verifying and moving applications…");
-        [wait addButtonWithTitle:SCL(@"请稍候",@"Please wait")].enabled=NO;
+        NSAlert *wait=[NSAlert new];wait.messageText=SCBilingual(@"正在复核并移动应用…",@"Verifying and moving applications…");
+        [wait addButtonWithTitle:SCBilingual(@"请稍候",@"Please wait")].enabled=NO;
         [wait beginSheetModalForWindow:window completionHandler:nil];
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
             SCTrashRows(window,candidates,retained,policy,^{[window endSheet:wait.window];if(refresh)refresh();});
@@ -118,9 +123,9 @@ static void SCReviewAppData(NSWindow *window,NSDictionary *app,NSArray *policy,v
         struct stat st;
         if(lstat(path.fileSystemRepresentation,&st)==0 && S_ISDIR(st.st_mode) && st.st_uid==geteuid()) [directories addObject:path];
     }
-    if(!directories.count){SCNotice(window,SCL(@"没有关联缓存或日志",@"No associated caches or logs"),SCL(@"未找到名称与 Bundle ID 完全匹配的目录。",@"No directory exactly matching the Bundle ID was found."));return;}
-    NSAlert *wait=[NSAlert new]; wait.messageText=SCL(@"正在检查关联缓存和日志…",@"Inspecting associated cache and logs…");
-    [wait addButtonWithTitle:SCL(@"请稍候",@"Please wait")].enabled=NO;
+    if(!directories.count){SCNotice(window,SCBilingual(@"没有关联缓存或日志",@"No associated caches or logs"),SCBilingual(@"未找到名称与 Bundle ID 完全匹配的目录。",@"No directory exactly matching the Bundle ID was found."));return;}
+    NSAlert *wait=[NSAlert new]; wait.messageText=SCBilingual(@"正在检查关联缓存和日志…",@"Inspecting associated cache and logs…");
+    [wait addButtonWithTitle:SCBilingual(@"请稍候",@"Please wait")].enabled=NO;
     [wait beginSheetModalForWindow:window completionHandler:nil];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
         __block BOOL partial=NO; NSMutableArray *issues=[NSMutableArray array];
@@ -135,28 +140,28 @@ static void SCReviewAppData(NSWindow *window,NSDictionary *app,NSArray *policy,v
         dispatch_async(dispatch_get_main_queue(),^{
             [window endSheet:wait.window];
             if(!valid || partial || !ids.count || ids.count>100) {
-                SCNotice(window,SCL(@"无法建立关联清理预览",@"Cannot prepare associated cleanup"),partial?(issues.firstObject?:@""):(ids.count>100?SCL(@"候选项超过 100 个，请使用系统清理逐项复核。",@"More than 100 candidates; review them individually in System Cleanup."):SCL(@"无可操作项目，或应用身份已变化。",@"No eligible items, or the application identity changed.")));return;
+                SCNotice(window,SCBilingual(@"无法建立关联清理预览",@"Cannot prepare associated cleanup"),partial?(issues.firstObject?:@""):(ids.count>100?SCBilingual(@"候选项超过 100 个，请使用系统清理逐项复核。",@"More than 100 candidates; review them individually in System Cleanup."):SCBilingual(@"无可操作项目，或应用身份已变化。",@"No eligible items, or the application identity changed.")));return;
             }
-            NSAlert *review=[NSAlert new];review.messageText=SCL(@"复核关联缓存和日志",@"Review associated cache and logs");
-            review.informativeText=[NSString stringWithFormat:SCL(@"名称与 Bundle ID 完全匹配，但可能包含仍需使用的数据。将单独复核以下 %lu 个文件，共 %llu 字节：\n\n%@",@"The directory name matches the Bundle ID, but may contain data still in use. Review these %lu files (%llu bytes) separately:\n\n%@"),(unsigned long)ids.count,bytes,[paths componentsJoinedByString:@"\n"]];
-            [review addButtonWithTitle:SCL(@"取消",@"Cancel")];[review addButtonWithTitle:SCL(@"创建清理预览",@"Create cleanup preview")];
+            NSAlert *review=[NSAlert new];review.messageText=SCBilingual(@"复核关联缓存和日志",@"Review associated cache and logs");
+            review.informativeText=[NSString stringWithFormat:SCBilingual(@"名称与 Bundle ID 完全匹配，但可能包含仍需使用的数据。将单独复核以下 %lu 个文件，共 %llu 字节：\n\n%@",@"The directory name matches the Bundle ID, but may contain data still in use. Review these %lu files (%llu bytes) separately:\n\n%@"),(unsigned long)ids.count,bytes,[paths componentsJoinedByString:@"\n"]];
+            [review addButtonWithTitle:SCBilingual(@"取消",@"Cancel")];[review addButtonWithTitle:SCBilingual(@"创建清理预览",@"Create cleanup preview")];
             [review beginSheetModalForWindow:window completionHandler:^(NSModalResponse response){
                 if(response!=NSAlertSecondButtonReturn)return;
                 dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
                     NSDictionary *plan=SCTrashPreview(scan,ids,policy,NO);
                     BOOL ready=[plan[@"ready"] boolValue]&&SCValidApp(app,policy,NULL)&&[SCLoadProtections() isEqual:policy];
                     dispatch_async(dispatch_get_main_queue(),^{
-                        if(!ready){SCTrashInvalidatePreview();SCNotice(window,SCL(@"预览不可执行",@"Preview cannot execute"),plan[@"detail"]?:@"");return;}
-                        NSAlert *confirm=[NSAlert new];confirm.messageText=SCL(@"确认移动关联缓存和日志？",@"Move associated cache and log files to Trash?");
-                        confirm.informativeText=[NSString stringWithFormat:SCL(@"将以上复核的 %lu 个文件移到废纸篓。应用本身不会在此步骤卸载。",@"Move the %lu reviewed files to Trash. This step does not uninstall the application."),(unsigned long)ids.count];
-                        [confirm addButtonWithTitle:SCL(@"取消",@"Cancel")];[confirm addButtonWithTitle:SCL(@"移到废纸篓",@"Move to Trash")];
+                        if(!ready){SCTrashInvalidatePreview();SCNotice(window,SCBilingual(@"预览不可执行",@"Preview cannot execute"),plan[@"detail"]?:@"");return;}
+                        NSAlert *confirm=[NSAlert new];confirm.messageText=SCBilingual(@"确认移动关联缓存和日志？",@"Move associated cache and log files to Trash?");
+                        confirm.informativeText=[NSString stringWithFormat:SCBilingual(@"将以上复核的 %lu 个文件移到废纸篓。应用本身不会在此步骤卸载。",@"Move the %lu reviewed files to Trash. This step does not uninstall the application."),(unsigned long)ids.count];
+                        [confirm addButtonWithTitle:SCBilingual(@"取消",@"Cancel")];[confirm addButtonWithTitle:SCBilingual(@"移到废纸篓",@"Move to Trash")];
                         [confirm beginSheetModalForWindow:window completionHandler:^(NSModalResponse answer){
                             if(answer!=NSAlertSecondButtonReturn){SCTrashInvalidatePreview();return;}
                             dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
                                 BOOL validNow=SCValidApp(app,policy,NULL)&&[SCLoadProtections() isEqual:policy];
                                 NSArray *out=validNow?SCTrashPerformPreview(plan,SCLoadProtections(),[SCCancellationToken new]):@[];
                                 if(!validNow)SCTrashInvalidatePreview();
-                                dispatch_async(dispatch_get_main_queue(),^{if(refresh)refresh();SCNotice(window,SCL(@"关联缓存和日志操作完成",@"Associated cache and logs action complete"),[NSString stringWithFormat:SCL(@"结果：%lu 项。请查看历史记录获取详情。",@"Results: %lu items. See History for details."),(unsigned long)out.count]);});
+                                dispatch_async(dispatch_get_main_queue(),^{if(refresh)refresh();SCNotice(window,SCBilingual(@"关联缓存和日志操作完成",@"Associated cache and logs action complete"),[NSString stringWithFormat:SCBilingual(@"结果：%lu 项。请查看历史记录获取详情。",@"Results: %lu items. See History for details."),(unsigned long)out.count]);});
                             });
                         }];
                     });
@@ -166,18 +171,18 @@ static void SCReviewAppData(NSWindow *window,NSDictionary *app,NSArray *policy,v
     });
 }
 static void SCAppMenu(NSWindow *window,NSArray *rows,NSDictionary *selected,NSArray *policy,void (^refresh)(void)) {
-    NSAlert *wait=[NSAlert new];wait.messageText=SCL(@"正在核验应用…",@"Verifying applications…");
-    [wait addButtonWithTitle:SCL(@"请稍候",@"Please wait")].enabled=NO;
+    NSAlert *wait=[NSAlert new];wait.messageText=SCBilingual(@"正在核验应用…",@"Verifying applications…");
+    [wait addButtonWithTitle:SCBilingual(@"请稍候",@"Please wait")].enabled=NO;
     [wait beginSheetModalForWindow:window completionHandler:nil];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
     NSString *team=nil;
     if(!SCValidApp(selected,policy,&team)){dispatch_async(dispatch_get_main_queue(),^{
-        [window endSheet:wait.window];SCNotice(window,SCL(@"无法管理此应用",@"Cannot manage this application"),SCL(@"只允许已验证签名、属于当前用户且未运行的应用。请检查保护设置并重新扫描。",@"Only verified, current-user-owned applications that are not running are eligible. Check protections and rescan."));});return;}
+        [window endSheet:wait.window];SCNotice(window,SCBilingual(@"无法管理此应用",@"Cannot manage this application"),SCBilingual(@"只允许已验证签名、属于当前用户且未运行的应用。请检查保护设置并重新扫描。",@"Only verified, current-user-owned applications that are not running are eligible. Check protections and rescan."));});return;}
     NSString *version=selected[@"version"],*bid=selected[@"bundleID"];
     NSMutableArray *group=[NSMutableArray array]; BOOL ambiguous=NO; NSUInteger sameBundleCount=0;
-    for(NSDictionary *r in rows) if([r[@"category"] isEqual:@"应用"] && [r[@"bundleID"] isEqual:bid]) sameBundleCount++;
+    for(NSDictionary *r in rows) if([r[@"category"] isEqual:SCCategoryApplication] && [r[@"bundleID"] isEqual:bid]) sameBundleCount++;
     if(SCNumericVersion(version))for(NSDictionary *r in rows){
-        if(![r[@"category"] isEqual:@"应用"]||![r[@"bundleID"] isEqual:bid])continue;
+        if(![r[@"category"] isEqual:SCCategoryApplication]||![r[@"bundleID"] isEqual:bid])continue;
         if(!SCNumericVersion(r[@"version"])){ambiguous=YES;continue;}
         [group addObject:r];
     }
@@ -189,15 +194,15 @@ static void SCAppMenu(NSWindow *window,NSArray *rows,NSDictionary *selected,NSAr
     }}
     dispatch_async(dispatch_get_main_queue(),^{
     [window endSheet:wait.window];
-    NSAlert *a=[NSAlert new];a.messageText=SCL(@"管理应用",@"Manage application");a.informativeText=selected[@"path"];
-    [a addButtonWithTitle:SCL(@"取消",@"Cancel")];
-    [a addButtonWithTitle:SCL(@"卸载此应用",@"Uninstall this app")];
+    NSAlert *a=[NSAlert new];a.messageText=SCBilingual(@"管理应用",@"Manage application");a.informativeText=selected[@"path"];
+    [a addButtonWithTitle:SCBilingual(@"取消",@"Cancel")];
+    [a addButtonWithTitle:SCBilingual(@"卸载此应用",@"Uninstall this app")];
     BOOL canReview=sameBundleCount==1;
-    if(old.count)[a addButtonWithTitle:SCL(@"清理旧版本",@"Remove older versions")];
-    if(canReview)[a addButtonWithTitle:SCL(@"复核关联缓存和日志",@"Review associated cache and logs")];
+    if(old.count)[a addButtonWithTitle:SCBilingual(@"清理旧版本",@"Remove older versions")];
+    if(canReview)[a addButtonWithTitle:SCBilingual(@"复核关联缓存和日志",@"Review associated cache and logs")];
     [a beginSheetModalForWindow:window completionHandler:^(NSModalResponse response){
-        if(response==NSAlertSecondButtonReturn)SCConfirmApps(window,@[selected],nil,policy,SCL(@"确认卸载应用",@"Confirm application uninstall"),refresh);
-        else if(old.count&&response==NSAlertThirdButtonReturn)SCConfirmApps(window,old,newest,policy,SCL(@"确认清理旧版本",@"Confirm removal of older versions"),refresh);
+        if(response==NSAlertSecondButtonReturn)SCConfirmApps(window,@[selected],nil,policy,SCBilingual(@"确认卸载应用",@"Confirm application uninstall"),refresh);
+        else if(old.count&&response==NSAlertThirdButtonReturn)SCConfirmApps(window,old,newest,policy,SCBilingual(@"确认清理旧版本",@"Confirm removal of older versions"),refresh);
         else if(canReview&&response==(old.count?NSAlertThirdButtonReturn+1:NSAlertThirdButtonReturn))SCReviewAppData(window,selected,policy,refresh);
     }];
     });
@@ -216,7 +221,7 @@ static BOOL SCValidLabel(NSString *label) {
         [[NSCharacterSet alphanumericCharacterSet] characterIsMember:[label characterAtIndex:0]];
 }
 static BOOL SCValidAgent(NSDictionary *agent, NSArray *rows, NSArray *policy) {
-    if(![agent[@"category"] isEqual:@"LaunchAgent"]||!SCValidLabel(agent[@"bundleID"])||
+    if(![agent[@"category"] isEqual:SCCategoryLaunchAgent]||!SCValidLabel(agent[@"bundleID"])||
        !SCInspectionRowCanManage(agent,policy))return NO;
     NSString *path=agent[@"path"], *target=agent[@"targetPath"], *bid=agent[@"targetBundle"];
     struct stat st;
@@ -237,13 +242,13 @@ static BOOL SCValidAgent(NSDictionary *agent, NSArray *rows, NSArray *policy) {
 static void SCAgentChange(NSWindow *window,NSDictionary *row,NSArray *rows,NSArray *policy,BOOL enable,void (^refresh)(void)) {
     NSArray *current=SCLoadProtections();
     if(![current isEqual:policy]||!SCValidAgent(row,rows,current)){
-        SCNotice(window,SCL(@"启动项已变化",@"Startup item changed"),SCL(@"保护设置或项目身份无法验证，请重新扫描。",@"The protections or item identity could not be verified. Rescan and try again."));return;
+        SCNotice(window,SCBilingual(@"启动项已变化",@"Startup item changed"),SCBilingual(@"保护设置或项目身份无法验证，请重新扫描。",@"The protections or item identity could not be verified. Rescan and try again."));return;
     }
     NSString *service=[NSString stringWithFormat:@"gui/%u/%@",(unsigned)getuid(),row[@"bundleID"]];
     NSTask *task=[NSTask new];task.launchPath=@"/bin/launchctl";task.arguments=@[enable?@"enable":@"disable",service];
     NSPipe *pipe=[NSPipe pipe];task.standardOutput=pipe;task.standardError=pipe;
     @try {[task launch];} @catch(NSException *exception) {
-        SCNotice(window,SCL(@"启动项操作失败",@"Startup action failed"),exception.reason?:@"");return;
+        SCNotice(window,SCBilingual(@"启动项操作失败",@"Startup action failed"),exception.reason?:@"");return;
     }
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT,0),^{
         [[pipe fileHandleForReading] readDataToEndOfFile];[task waitUntilExit];int status=task.terminationStatus;
@@ -251,32 +256,32 @@ static void SCAgentChange(NSWindow *window,NSDictionary *row,NSArray *rows,NSArr
                           @"result":status?@"failed":(enable?@"enabled":@"disabled"),@"count":@1,@"issues":@(status!=0)},NULL);
         dispatch_async(dispatch_get_main_queue(),^{
             if(refresh)refresh();
-            SCNotice(window,status==0?SCL(@"设置已更新",@"Setting updated"):SCL(@"启动项操作失败",@"Startup action failed"),
-                status==0?SCL(@"此设置影响后续加载；当前已运行的进程不会被终止。可再次选择相反操作恢复。",@"This affects future loads; currently running processes are not stopped. Choose the opposite action to restore it."):[NSString stringWithFormat:SCL(@"launchctl 返回 %d。",@"launchctl returned %d."),status]);
+            SCNotice(window,status==0?SCBilingual(@"设置已更新",@"Setting updated"):SCBilingual(@"启动项操作失败",@"Startup action failed"),
+                status==0?SCBilingual(@"此设置影响后续加载；当前已运行的进程不会被终止。可再次选择相反操作恢复。",@"This affects future loads; currently running processes are not stopped. Choose the opposite action to restore it."):[NSString stringWithFormat:SCBilingual(@"launchctl 返回 %d。",@"launchctl returned %d."),status]);
         });
     });
 }
 static void SCAgentMenu(NSWindow *parent,NSDictionary *selected,NSArray *rows,NSArray *policy,void (^refresh)(void)) {
     NSArray *snapshot=[rows copy];
-    NSAlert *a=[NSAlert new];a.messageText=SCL(@"管理启动项",@"Manage startup item");
-    a.informativeText=[NSString stringWithFormat:SCL(@"%@\n选择更改后须再次确认。启动状态未知；更改不会终止运行中的进程。",@"%@\nConfirm the change on the next screen. Current state is unknown; running processes are not stopped."),selected[@"path"]];
-    [a addButtonWithTitle:SCL(@"取消",@"Cancel")];[a addButtonWithTitle:SCL(@"禁用",@"Disable")];[a addButtonWithTitle:SCL(@"启用",@"Enable")];
+    NSAlert *a=[NSAlert new];a.messageText=SCBilingual(@"管理启动项",@"Manage startup item");
+    a.informativeText=[NSString stringWithFormat:SCBilingual(@"%@\n选择更改后须再次确认。启动状态未知；更改不会终止运行中的进程。",@"%@\nConfirm the change on the next screen. Current state is unknown; running processes are not stopped."),selected[@"path"]];
+    [a addButtonWithTitle:SCBilingual(@"取消",@"Cancel")];[a addButtonWithTitle:SCBilingual(@"禁用",@"Disable")];[a addButtonWithTitle:SCBilingual(@"启用",@"Enable")];
     [a beginSheetModalForWindow:parent completionHandler:^(NSModalResponse response){
         if(response!=NSAlertSecondButtonReturn&&response!=NSAlertThirdButtonReturn)return;
         BOOL enable=response==NSAlertThirdButtonReturn;
-        NSAlert *confirm=[NSAlert new];confirm.messageText=enable?SCL(@"确认启用启动项？",@"Enable this startup item?"):SCL(@"确认禁用启动项？",@"Disable this startup item?");
+        NSAlert *confirm=[NSAlert new];confirm.messageText=enable?SCBilingual(@"确认启用启动项？",@"Enable this startup item?"):SCBilingual(@"确认禁用启动项？",@"Disable this startup item?");
         confirm.informativeText=selected[@"path"];
-        [confirm addButtonWithTitle:SCL(@"取消",@"Cancel")];[confirm addButtonWithTitle:SCL(@"确认",@"Confirm")];
+        [confirm addButtonWithTitle:SCBilingual(@"取消",@"Cancel")];[confirm addButtonWithTitle:SCBilingual(@"确认",@"Confirm")];
         [confirm beginSheetModalForWindow:parent completionHandler:^(NSModalResponse result){if(result==NSAlertSecondButtonReturn)SCAgentChange(parent,selected,snapshot,policy,enable,refresh);}];
     }];
 }
 void SCManageSelection(NSWindow *parent,NSString *page,NSArray *rows,NSDictionary *selected,void (^refresh)(void)) {
     if(!parent||![selected isKindOfClass:NSDictionary.class])return;
     NSArray *policy=SCLoadProtections();
-    if(!policy){SCNotice(parent,SCL(@"保护设置不可用",@"Protections unavailable"),SCL(@"未执行任何操作。",@"No action was taken."));return;}
+    if(!policy){SCNotice(parent,SCBilingual(@"保护设置不可用",@"Protections unavailable"),SCBilingual(@"未执行任何操作。",@"No action was taken."));return;}
     if([page isEqual:@"应用管理"]){SCAppMenu(parent,rows,selected,policy,refresh);return;}
     if(![page isEqual:@"启动项"])return;
-    if([selected[@"category"] isEqual:@"登录项"]||[selected[@"category"] isEqual:@"范围"]){SCOpenLoginSettings();return;}
+    if([selected[@"category"] isEqual:SCCategoryLogin]||[selected[@"category"] isEqual:SCCategoryScope]){SCOpenLoginSettings();return;}
     // Snapshot applications off the main queue: inspection captures running
     // application state on main and must never synchronously wait there.
     NSArray *initialRows=[rows copy];
@@ -286,7 +291,7 @@ void SCManageSelection(NSWindow *parent,NSString *page,NSArray *rows,NSDictionar
         NSArray *all=[initialRows arrayByAddingObjectsFromArray:apps];
         dispatch_async(dispatch_get_main_queue(),^{
             if(![SCLoadProtections() isEqual:policy]||!SCValidAgent(selected,all,policy)){
-                SCNotice(parent,SCL(@"无法管理此启动项",@"Cannot manage this startup item"),SCL(@"项目、目标应用或签名无法验证，或应用正在运行。",@"The item, target application, or signature could not be verified, or the application is running."));return;
+                SCNotice(parent,SCBilingual(@"无法管理此启动项",@"Cannot manage this startup item"),SCBilingual(@"项目、目标应用或签名无法验证，或应用正在运行。",@"The item, target application, or signature could not be verified, or the application is running."));return;
             }
             SCAgentMenu(parent,selected,all,policy,refresh);
         });

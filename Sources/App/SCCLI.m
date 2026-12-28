@@ -1,3 +1,4 @@
+#import "SCLocalization.h"
 #import "SCSnapshots.h"
 #import "SCRules.h"
 #import "SCIndex.h"
@@ -80,7 +81,7 @@ int SCCommand(NSArray<NSString *> *args){
             SCCancellationToken *token=[SCCancellationToken new];NSMutableArray *notes=[NSMutableArray array];
             __block BOOL partial=NO;
             SCIssueSink issue=^(NSString *message){
-                if([message hasPrefix:@"[不完整]"]||[message hasPrefix:@"[覆盖受限]"])partial=YES;
+                if(SCIsIncompleteIssue(message)||[message hasPrefix:@"[覆盖受限]"])partial=YES;
                 if(notes.count<300)[notes addObject:message];
             };
             NSArray *rows=folder?SCAnalyzeDirectory([NSURL fileURLWithPath:folder],@"空间分析",token,policy,1,1,issue):SCAnalyze(@"空间分析",token,policy,1,1,issue);
@@ -179,7 +180,7 @@ int SCCommand(NSArray<NSString *> *args){
     SCCancellationToken *token=[SCCancellationToken new];
     NSMutableArray *issues=[NSMutableArray array];__block BOOL partial=NO;
     SCIssueSink issue=^(NSString *message){
-        if([message hasPrefix:@"[不完整]"]||[message hasPrefix:@"[覆盖受限]"])partial=YES;
+        if(SCIsIncompleteIssue(message)||[message hasPrefix:@"[覆盖受限]"])partial=YES;
         if(issues.count<300)[issues addObject:message];
     };
     NSUserDefaults *prefs=NSUserDefaults.standardUserDefaults;
@@ -222,6 +223,10 @@ int SCCommand(NSArray<NSString *> *args){
     int status=0;
     for(NSDictionary *row in out){
         BOOL moved=[row[@"outcome"] isEqual:@"moved"];BOOL indexed=[row[@"recoveryRecorded"] boolValue];if(!moved||!indexed)status=3;
+        if([row[@"journalHandled"] boolValue]){
+            if(![row[@"journalPersisted"] boolValue])status=3;
+            continue;
+        }
         NSDictionary *record=@{@"page":@"CLI",@"path":row[@"path"]?:@"",@"planID":plan[@"planID"],
             @"timestamp":NSDate.date.description,@"result":row[@"status"]?:@"",@"movedBytes":row[@"movedBytes"]?:@0,
             @"issues":@(!moved||!indexed),@"detail":row[@"detail"]?:@"",@"count":@1};

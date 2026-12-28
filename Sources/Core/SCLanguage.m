@@ -1,17 +1,10 @@
 #import "SCLanguage.h"
-static BOOL english;
-static dispatch_once_t once;
-static void Resolve(void){
-    NSString *choice=[NSUserDefaults.standardUserDefaults stringForKey:@"SCLanguage"];
-    if(![@[@"zh",@"en"] containsObject:choice?:@""])choice=NSLocale.preferredLanguages.firstObject;
-    english=choice.length&&![choice hasPrefix:@"zh"];
-}
-BOOL SCEnglish(void){dispatch_once(&once,^{Resolve();});return english;}
+#import "SCLocalization.h"
+BOOL SCEnglish(void){return [SCActiveLanguage() isEqual:SCLanguageEnglish];}
 void SCSetLanguage(NSString *choice){
-    [NSUserDefaults.standardUserDefaults setObject:choice forKey:@"SCLanguage"];
-    Resolve();
+    SCSetLanguagePreference([choice isEqual:@"zh"]?SCLanguageChinese:choice);
 }
-NSString *SCL(NSString *zh,NSString *en){return SCEnglish()?en:zh;}
+NSString *SCBilingual(NSString *zh,NSString *en){return SCEnglish()?en:zh;}
 NSString *SCText(NSString *value){
     if(!SCEnglish()||!value.length)return value;
     static NSDictionary *labels;

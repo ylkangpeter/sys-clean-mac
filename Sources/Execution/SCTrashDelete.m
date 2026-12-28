@@ -149,11 +149,11 @@ static NSString *Execute(NSArray *plans,NSArray *policy,NSArray *times,SCCancell
         BOOL recorded=SCAppendHistory(@{@"page":@"永久删除",@"timestamp":NSDate.date.description,@"path":row[@"path"],
             @"planID":batch,@"confirmations":times,@"count":@(count),@"deletedBytes":@(groupBytes),@"recoverable":@NO,
             @"result":ok?@"deleted":@"stopped",@"issues":@(!ok)},NULL);
-        if(!recorded)return SCL(@"历史写入失败，已停止。请检查废纸篓。",@"History unavailable. Stopped. Check Trash.");
+        if(!recorded)return SCBilingual(@"历史写入失败，已停止。请检查废纸篓。",@"History unavailable. Stopped. Check Trash.");
         if(!ok)break;
     }
     if(success)*success=done==total;
-    return [NSString stringWithFormat:SCL(@"已永久删除 %lu / %lu 个文件和目录，共 %@（逻辑大小）。未完成项请重新扫描。",@"Permanently deleted %lu of %lu files and folders, %@ logical size. Rescan remaining items."),
+    return [NSString stringWithFormat:SCBilingual(@"已永久删除 %lu / %lu 个文件和目录，共 %@（逻辑大小）。未完成项请重新扫描。",@"Permanently deleted %lu of %lu files and folders, %@ logical size. Rescan remaining items."),
         (unsigned long)done,(unsigned long)total,[NSByteCountFormatter stringFromByteCount:bytes countStyle:NSByteCountFormatterCountStyleFile]];
 }
 static NSAlert *Dialog(NSString *message,NSString *detail){
@@ -167,44 +167,44 @@ static BOOL Review(NSArray *plans,NSUInteger excluded){
     NSData *data=[NSJSONSerialization dataWithJSONObject:paths options:NSJSONWritingPrettyPrinted error:NULL];
     NSString *list=data?[[NSString alloc]initWithData:data encoding:NSUTF8StringEncoding]:nil;
     if(!list)return NO;
-    NSAlert *a=Dialog(SCL(@"核对永久删除范围",@"Review permanent deletion"),
-        [NSString stringWithFormat:SCL(@"共 %lu 个文件和目录，%@。排除 %lu 个受保护或无法核验的项目。",@"%lu files and folders, %@. Excluded %lu protected or unverified items."),(unsigned long)count,[NSByteCountFormatter stringFromByteCount:size countStyle:NSByteCountFormatterCountStyleFile],(unsigned long)excluded]);
+    NSAlert *a=Dialog(SCBilingual(@"核对永久删除范围",@"Review permanent deletion"),
+        [NSString stringWithFormat:SCBilingual(@"共 %lu 个文件和目录，%@。排除 %lu 个受保护或无法核验的项目。",@"%lu files and folders, %@. Excluded %lu protected or unverified items."),(unsigned long)count,[NSByteCountFormatter stringFromByteCount:size countStyle:NSByteCountFormatterCountStyleFile],(unsigned long)excluded]);
     NSScrollView *scroll=[[NSScrollView alloc]initWithFrame:NSMakeRect(0,0,520,240)];scroll.hasVerticalScroller=YES;
     NSTextView *text=[[NSTextView alloc]initWithFrame:scroll.bounds];text.editable=NO;text.string=list;scroll.documentView=text;a.accessoryView=scroll;
-    [a addButtonWithTitle:SCL(@"取消",@"Cancel")].keyEquivalent=@"\r";
-    [a addButtonWithTitle:SCL(@"继续",@"Continue")].keyEquivalent=@"";
+    [a addButtonWithTitle:SCBilingual(@"取消",@"Cancel")].keyEquivalent=@"\r";
+    [a addButtonWithTitle:SCBilingual(@"继续",@"Continue")].keyEquivalent=@"";
     return [a runModal]==NSAlertSecondButtonReturn;
 }
 void SCConfirmPermanentDeletion(NSWindow *parent,NSArray *rows,void (^refresh)(void)){
     if(!rows.count||!parent)return;
     NSArray *policy=SCLoadProtections();NSArray *selection=[rows copy];
     SCCancellationToken *token=[SCCancellationToken new];
-    NSAlert *wait=Dialog(SCL(@"核对废纸篓内容…",@"Checking Trash…"),@"");
-    [wait addButtonWithTitle:SCL(@"取消",@"Cancel")];
+    NSAlert *wait=Dialog(SCBilingual(@"核对废纸篓内容…",@"Checking Trash…"),@"");
+    [wait addButtonWithTitle:SCBilingual(@"取消",@"Cancel")];
     [wait beginSheetModalForWindow:parent completionHandler:^(NSModalResponse answer){if(answer==NSAlertFirstButtonReturn)[token cancel];}];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
         NSArray *plans=Plans(selection,policy,token);
         dispatch_async(dispatch_get_main_queue(),^{
             if(token.cancelled||!wait.window.sheetParent)return;
             [parent endSheet:wait.window returnCode:NSModalResponseStop];
-            if(!plans.count){[Dialog(SCL(@"没有可永久删除的项目",@"No eligible items"),SCL(@"请检查保护规则、文件身份、归属和访问权限。",@"Check protections, file identity, ownership and permissions.")) runModal];return;}
+            if(!plans.count){[Dialog(SCBilingual(@"没有可永久删除的项目",@"No eligible items"),SCBilingual(@"请检查保护规则、文件身份、归属和访问权限。",@"Check protections, file identity, ownership and permissions.")) runModal];return;}
             if(!Review(plans,selection.count-plans.count))return;
             NSNumber *first=@(NSDate.date.timeIntervalSince1970);
-            NSAlert *confirm=Dialog(SCL(@"确定永久删除清单中的项目？",@"Permanently delete the reviewed items?"),
-                SCL(@"删除后无法通过本软件或废纸篓恢复。",@"You cannot restore these files through this app or Trash."));
+            NSAlert *confirm=Dialog(SCBilingual(@"确定永久删除清单中的项目？",@"Permanently delete the reviewed items?"),
+                SCBilingual(@"删除后无法通过本软件或废纸篓恢复。",@"You cannot restore these files through this app or Trash."));
             confirm.alertStyle=NSAlertStyleCritical;
-            [confirm addButtonWithTitle:SCL(@"取消",@"Cancel")].keyEquivalent=@"\r";
-            [confirm addButtonWithTitle:SCL(@"永久删除",@"Delete permanently")].keyEquivalent=@"";
+            [confirm addButtonWithTitle:SCBilingual(@"取消",@"Cancel")].keyEquivalent=@"\r";
+            [confirm addButtonWithTitle:SCBilingual(@"永久删除",@"Delete permanently")].keyEquivalent=@"";
             if([confirm runModal]!=NSAlertSecondButtonReturn)return;
             NSArray *times=@[first,@(NSDate.date.timeIntervalSince1970)];
-            NSAlert *progress=Dialog(SCL(@"正在永久删除…",@"Deleting permanently…"),SCL(@"取消将保留尚未处理的项目。",@"Cancel to keep remaining items."));
-            [progress addButtonWithTitle:SCL(@"取消",@"Cancel")];
+            NSAlert *progress=Dialog(SCBilingual(@"正在永久删除…",@"Deleting permanently…"),SCBilingual(@"取消将保留尚未处理的项目。",@"Cancel to keep remaining items."));
+            [progress addButtonWithTitle:SCBilingual(@"取消",@"Cancel")];
             [progress beginSheetModalForWindow:parent completionHandler:^(NSModalResponse response){if(response==NSAlertFirstButtonReturn)[token cancel];}];
             dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
                 NSString *result=Execute(plans,policy,times,token,NULL);
                 dispatch_async(dispatch_get_main_queue(),^{
                     if(progress.window.sheetParent)[parent endSheet:progress.window returnCode:NSModalResponseStop];
-                    if(refresh)refresh();[Dialog(SCL(@"永久删除结果",@"Permanent deletion result"),result) runModal];
+                    if(refresh)refresh();[Dialog(SCBilingual(@"永久删除结果",@"Permanent deletion result"),result) runModal];
                 });
             });
         });

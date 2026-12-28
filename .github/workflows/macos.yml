@@ -17,7 +17,7 @@ jobs:
       matrix:
         os: [macos-15-intel, macos-15]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - name: Check out source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -29,6 +29,8 @@ jobs:
           uname -m
           xcodebuild -version
           xcrun --sdk macosx --show-sdk-version
+      - name: Check localization catalogs and bilingual placeholders
+        run: python3 Scripts/check-localizations.py
       - name: Check SQLite index queries
         run: python3 Tests/index_sql.py
       - name: Check recovery records and replacement handling
@@ -39,6 +41,20 @@ jobs:
         run: bash build.sh
       - name: Run isolated synthetic tests
         run: bash test.sh
+      - name: Run native CLI fixture tests
+        run: python3 Tests/test-cli.py --binary build/SysCleanMac.app/Contents/MacOS/SysCleanMac
+      - name: Run native network-denied 100,000-file benchmark
+        if: matrix.os == 'macos-15-intel' && github.event_name != 'pull_request'
+        timeout-minutes: 7
+        env:
+          SYSCLEAN_CI_PERFORMANCE: I_ACCEPT_DISPOSABLE_SYNTHETIC_FILES
+        run: python3 Tests/test-native-performance.py --binary build/SysCleanMac.app/Contents/MacOS/SysCleanMac
+      - name: Run native Trash API acceptance on disposable runner
+        if: matrix.os == 'macos-15-intel' && github.event_name != 'pull_request'
+        timeout-minutes: 2
+        env:
+          SYSCLEAN_CI_NATIVE_TRASH: I_ACCEPT_DISPOSABLE_SYNTHETIC_TRASH
+        run: bash Scripts/native-trash-acceptance.sh
       - name: Verify application bundle
         run: |
           set -euo pipefail
@@ -64,4 +80,22 @@ jobs:
             build/SysCleanMac.dmg
             build/checksums.txt
           if-no-files-found: error
+          retention-days: 14
+      - name: Render bilingual native AppKit sample screens
+        if: matrix.os == 'macos-15-intel'
+        run: |
+          bash Scripts/render-screenshots.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always() && matrix.os == 'macos-15-intel'
+        with:
+          name: SysCleanMac-bilingual-ui-samples
+          path: build/ui-screenshots/*.png
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always() && matrix.os == 'macos-15-intel'
+        with:
+          name: SysCleanMac-native-ui-diagnostics
+          path: build/ui-diagnostics/*.png
+          if-no-files-found: ignore
           retention-days: 14

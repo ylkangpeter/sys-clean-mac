@@ -8,6 +8,78 @@ static unsigned failures;
 #define CHECK(e) do{if(!(e)){fprintf(stderr,"FAIL line %d: %s\n",__LINE__,#e);++failures;}}while(0)
 static void PutBE32(unsigned char *p,uint32_t n){p[0]=(unsigned char)(n>>24);p[1]=(unsigned char)(n>>16);p[2]=(unsigned char)(n>>8);p[3]=(unsigned char)n;}
 static void TestPure(void){
+    struct stat ordinary={0};ordinary.st_uid=geteuid();ordinary.st_mode=S_IFREG|0600;ordinary.st_nlink=1;
+    CHECK(SCIActionStatOK(&ordinary,NO));
+    ordinary.st_nlink=2;CHECK(!SCIActionStatOK(&ordinary,NO));
+    ordinary.st_nlink=1;ordinary.st_mode=S_IFREG|0666;CHECK(!SCIActionStatOK(&ordinary,NO));
+    ordinary.st_mode=S_IFREG|0600;ordinary.st_flags=UF_IMMUTABLE;CHECK(!SCIActionStatOK(&ordinary,NO));
+    CHECK(SCInspectionUserAppFingerprint(@{},@[],[[SCCancellationToken alloc]init])==nil);
+    CHECK(!SCInspectionRemoveConfirmedLoginItem(@{},@[],^{return @[];})); // malformed row returns before any OS API
+    CHECK([SCInspectionRestoreConfirmedLoginItem(@{},@[],^{return @[];}) isEqual:@"inspection.login.restore_refused"]);
+    CHECK(!SCInspectionForgetLoginRecoveryRecord(@{},@[]));
+    NSString *home=@"/Users/fixture",*digest=SCILoginFingerprintDigest(@{@"":@[@1,@2]});
+    CHECK(digest.length==64);CHECK(([digest isEqual:SCILoginFingerprintDigest(@{@"":@[@1,@2]})]));
+    CHECK((![digest isEqual:SCILoginFingerprintDigest(@{@"":@[@1,@3]})]));
+    NSDictionary *record=@{@"schema":@1,@"state":@"removed",@"id":@"64A3E8C6-9A03-4EDD-8580-D40740D6EA5A",
+        @"path":@"/Users/fixture/Applications/Example.app",@"bundleID":@"test.fixture",@"device":@1,@"inode":@2,@"owner":@501,
+        @"fingerprint":digest,@"removedAt":@100};
+    CHECK(SCILoginRecordValid(record,home,501));
+    CHECK(SCILoginRecoveryValidate(@[record],home,501).count==1);
+    CHECK(SCILoginRecoveryValidate(@[record,record],home,501)==nil);
+    NSArray *pendingRestore=SCILoginRecoveryChanged(@[record],record,@"pendingRestore",home,501);
+    CHECK([[pendingRestore.firstObject objectForKey:@"state"] isEqual:@"pendingRestore"]);
+    CHECK(SCILoginRecoveryChanged(pendingRestore,record,nil,home,501)==nil); // stale expected record
+    CHECK(SCILoginRecoveryChanged(pendingRestore,pendingRestore.firstObject,@"removed",home,501)==nil); // no retry
+    CHECK(SCILoginRecoveryChanged(pendingRestore,pendingRestore.firstObject,nil,home,501).count==0);
+    NSUInteger matching=0;UInt32 matchedID=0;
+    CHECK(SCILoginCountCandidate(record[@"path"],record[@"path"],1,&matching,&matchedID)&&matching==1);
+    CHECK(SCILoginCountCandidate(record[@"path"],record[@"path"],2,&matching,&matchedID)&&matching==2);
+    CHECK(!SCILoginCountCandidate(nil,record[@"path"],3,&matching,&matchedID));
+    NSMutableDictionary *changed=[record mutableCopy];changed[@"path"]=@"/Applications/Example.app";
+    CHECK(!SCILoginRecordValid(changed,home,501));
+    changed=[record mutableCopy];changed[@"bundleID"]=@"com.apple.system";
+    CHECK(!SCILoginRecordValid(changed,home,501));
+    changed=[record mutableCopy];changed[@"owner"]=@502;CHECK(!SCILoginRecordValid(changed,home,501));
+    changed=[record mutableCopy];changed[@"state"]=@"forged";CHECK(!SCILoginRecordValid(changed,home,501));
+    changed=[record mutableCopy];changed[@"inode"]=@YES;CHECK(!SCILoginRecordValid(changed,home,501));
+    CHECK(SCILoginSamePath(@"/Users/fixture/Applications/Example.app",@"/Users/fixture/Applications/example.app"));
+    CHECK(!SCILoginSamePath(@"/Users/fixture/Applications/Example.app",@"/Users/fixture/Applications/Example.app/Contents"));
+    CHECK(!SCILoginSamePath(@"/Users/fixture/Applications/Example.app",@"/Users/fixture/Applications/../Example.app"));
+    CHECK(SCIVersionParts(@"2.1.0")!=nil);CHECK(SCIVersionParts(@"2.1-beta")==nil);
+    CHECK(SCIVersionCompare(SCIVersionParts(@"2.10"),SCIVersionParts(@"2.9"))==NSOrderedDescending);
+    CHECK(SCIVersionCompare(SCIVersionParts(@"1.2"),SCIVersionParts(@"1.2.0"))==NSOrderedSame);
+    NSMutableDictionary *old=[@{@"bundleID":@"test.fixture",@"version":@"1.0",@"detail":@""} mutableCopy];
+    NSMutableDictionary *latest=[@{@"bundleID":@"test.fixture",@"version":@"2.0",@"detail":@""} mutableCopy];
+    NSMutableDictionary *copy=[latest mutableCopy];
+    SCIGroupAppVersions(@[old,latest]);CHECK([old[@"versionGroupStatus"] isEqual:@"inspection.parity.version_older"]);CHECK([latest[@"versionGroupStatus"] isEqual:@"inspection.parity.version_latest"]);
+    SCIGroupAppVersions(@[old,latest,copy]);CHECK([latest[@"versionGroupStatus"] isEqual:@"inspection.parity.version_parallel"]);
+    copy[@"version"]=@"unknown";SCIGroupAppVersions(@[old,latest,copy]);CHECK([old[@"versionGroupStatus"] isEqual:@"inspection.parity.version_unknown"]);
+    CHECK(!SCInspectionRowCanGuideUninstall(@{@"category":SCCategoryApplication},@[]));
+    NSString *schedule=SCIScheduleSummary(@{@"StartCalendarInterval":@{@"Hour":@7},@"WatchPaths":@[@"PRIVATE_MARKER"],@"MachServices":@{@"PRIVATE_MARKER":@YES}});
+    CHECK([schedule containsString:SCL(@"inspection.parity.schedule_calendar")]);CHECK(![schedule containsString:@"PRIVATE_MARKER"]);
+    NSDictionary *paths=SCIPathCounts(@"/known:/known:/missing::private:/other",^SCIPathState(NSString *path){
+        return [path isEqual:@"/known"]?SCIPathPresent:([path isEqual:@"/missing"]?SCIPathMissing:SCIPathUnknown);
+    });
+    CHECK([paths[@"present"] unsignedIntegerValue]==1);CHECK([paths[@"duplicate"] unsignedIntegerValue]==1);
+    CHECK([paths[@"missing"] unsignedIntegerValue]==1);CHECK([paths[@"relative"] unsignedIntegerValue]==2);CHECK([paths[@"unknown"] unsignedIntegerValue]==1);
+    NSArray *ext=SCIPolicy(@[@"ext:plist"],@"/Users/fixture",nil);
+    CHECK(ext!=nil&&SCIProtected(@"/example/Info.PLIST",ext));CHECK(!SCIProtected(@"/example/info.txt",ext));
+    CHECK(SCIPolicy(@[@"ext:PLIST"],@"/Users/fixture",nil)==nil);
+    CHECK(SCIProtected(@"/example/.ENV",SCIPolicy(@[@"ext:env"],@"/Users/fixture",nil)));
+    NSArray *p=SCIPolicy(@[@"/System",@"/Library"],@"/Users/fixture",nil);
+    CHECK(SCIProtected(@"/System/Applications",SCIFixedInventoryPolicy(p,@"/System")));
+    CHECK(SCIProtected(@"/Library/LaunchAgents",SCIFixedInventoryPolicy(p,@"/Library")));
+    p=SCIPolicy(@[],@"/Users/fixture",nil);
+    CHECK(!SCIProtected(@"/System/Applications",SCIFixedInventoryPolicy(p,@"/System")));
+    CHECK(SCIProtected(@"/System/Applications",p));
+    CHECK(SCIProxyFlag(@1).boolValue);CHECK(!SCIProxyFlag(@0).boolValue);
+    CHECK(SCIProxyFlag(@"1")==nil);CHECK(SCIProxyFlag(@2)==nil);
+    NSArray *proxyRows=SCIProxyRows(@{@"HTTPEnable":@1,@"HTTPProxy":@"PRIVATE_MARKER",@"ProxyAutoConfigURLString":@"PRIVATE_MARKER"});
+    CHECK(proxyRows.count==2);CHECK(![[proxyRows description] containsString:@"PRIVATE_MARKER"]);
+    NSArray *admins=SCIAdminRows(@[@"fixture-admin",@"PRIVATE_MARKER@example.invalid"],@[@"PRIVATE_MARKER"]);
+    CHECK(admins.count==2);CHECK(![[admins description] containsString:@"PRIVATE_MARKER"]);
+    CHECK(SCIAdminRows(nil,nil).count==1);
+
     NSMutableArray *notices=[NSMutableArray array];SCIIssue tell=^(NSString *s){[notices addObject:s];};
     NSArray *protect=SCIPolicy(@[@"~/Library/Caches/Keep",@"bundle:example.App",@"rule:cache.example"],@"/Users/fixture",tell);
     CHECK(protect!=nil);
@@ -31,12 +103,12 @@ static void TestPure(void){
     CHECK(!SCIRowProtected(@{@"category":@"LaunchAgent",@"path":@"/Users/fixture/Library/LaunchAgents/a.plist",@"targetPath":@"/Applications/A.app/Contents/MacOS/tool"},@[@"ext:pdf"]));
     CHECK(notices.count==3);
     NSOperatingSystemVersion fixtureOS={13,2,0};
-    CHECK([SCICompatibility(SCIIntel64,@"14.0",SCIIntel64,fixtureOS) containsString:SCL(@"高于",@"exceeds")]);
-    CHECK([SCICompatibility(SCIIntel64,@"13.2",SCIIntel64,fixtureOS) containsString:SCL(@"符合",@"match")]);
+    CHECK([SCICompatibility(SCIIntel64,@"14.0",SCIIntel64,fixtureOS) containsString:SCBilingual(@"高于",@"exceeds")]);
+    CHECK([SCICompatibility(SCIIntel64,@"13.2",SCIIntel64,fixtureOS) containsString:SCBilingual(@"符合",@"match")]);
     CHECK([SCICompatibility(SCIIntel64,@"12.0",SCIARM64,fixtureOS) containsString:@"Rosetta"]);
-    CHECK([SCICompatibility(SCIARM64,@"bad",SCIARM64,fixtureOS) containsString:SCL(@"未知",@"unknown")]);
+    CHECK([SCICompatibility(SCIARM64,@"bad",SCIARM64,fixtureOS) containsString:SCBilingual(@"未知",@"unknown")]);
     CHECK([SCIBatterySummary(@{@"CycleCount":@42,@"AppleRawMaxCapacity":@80,@"DesignCapacity":@100}) containsString:@"80%"]);
-    CHECK([SCIBatterySummary(@{}) containsString:SCL(@"未知",@"unknown")]);
+    CHECK([SCIBatterySummary(@{}) containsString:SCBilingual(@"未知",@"unknown")]);
     CHECK(SCIValidAbsolutePath(@"/Applications/App.app/Contents/MacOS/Main"));
     CHECK(!SCIValidAbsolutePath(@"/Applications/../private/test"));
     CHECK(!SCIValidAbsolutePath(@"/Applications//x"));
@@ -84,7 +156,7 @@ static void TestPure(void){
     CHECK(SCIProxySummary(@{}).length>0);
     CHECK(SCIMultiply(2,3,&(uint64_t){0}));CHECK(!SCIMultiply(UINT64_MAX,2,&(uint64_t){0}));
     SCCancellationToken *cancel=[SCCancellationToken new];[cancel cancel];
-    CHECK(SCInspect(@"应用管理",cancel,@[],tell).count==0);
+    CHECK(SCInspect(SCPageApplications,cancel,@[],tell).count==0);
 }
 static BOOL WriteFixture(int fd,const char *name,NSData *data){
     int f=openat(fd,name,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0600);
@@ -134,8 +206,8 @@ static void TestFixture(void){
     n=issues.count;CHECK(SCIPlist(fd,@"large.plist",[folder stringByAppendingPathComponent:@"large.plist"],@[],t,log,NULL)==nil&&issues.count>n);
     [t cancel];n=issues.count;CHECK(SCIPlist(fd,@"invalid.plist",[folder stringByAppendingPathComponent:@"invalid.plist"],@[],t,log,NULL)==nil&&issues.count==n);
     NSMutableArray *observed=[NSMutableArray array];
-    SCIObserveFolder(observed,folder,@"fixture",@[@"plist"],[SCCancellationToken new],log);
-    CHECK(observed.count>=1);
+    SCIObserveFolder(observed,folder,@"fixture",@[@"plist"],@[folder],[SCCancellationToken new],log);
+    CHECK(observed.count==0);
     for(NSDictionary *row in observed){
         CHECK([row[@"readOnlyObservation"] boolValue]);
         CHECK(!SCInspectionRowCanManage(row,@[]));

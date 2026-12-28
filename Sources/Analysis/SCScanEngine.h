@@ -14,10 +14,16 @@ FOUNDATION_EXPORT NSArray<NSDictionary *> *SCAnalyzeDirectory(NSURL *directory, 
 // A fresh manual observation of one file. An index row is never cleanup authority.
 FOUNDATION_EXPORT NSArray<NSDictionary *> *SCAnalyzeFile(NSURL *file,SCCancellationToken *token,
     NSArray *protections,SCIssueSink issue);
+// Bridge original metadata rows into freshly issued file observations. Returns
+// nil unless every selection and required unselected duplicate survivor passes.
+FOUNDATION_EXPORT NSArray<NSDictionary *> *_Nullable SCObserveMetadataSelection(
+    NSArray<NSDictionary *> *rows, NSSet<NSString *> *selected,
+    NSArray<NSString *> *protections, SCCancellationToken *token);
 FOUNDATION_EXPORT NSArray<NSDictionary *> *SCAnalyzeRule(NSURL *directory,BOOL recursive,
     SCCancellationToken *token,NSArray *protections,SCIssueSink issue);
 FOUNDATION_EXPORT NSDictionary<NSString *,NSString *> *SCDeveloperRoots(NSString *home);
 FOUNDATION_EXPORT BOOL SCOriginalIsProtected(NSString *path, NSArray<NSString *> *protections);
+FOUNDATION_EXPORT NSArray<NSDictionary *> *SCReviewedRules(void);
 FOUNDATION_EXPORT BOOL SCPathIsProtected(NSString *path, NSArray<NSString *> *protections);
 FOUNDATION_EXPORT BOOL SCScanRowCanReveal(NSDictionary *row, NSArray<NSString *> *protections);
 FOUNDATION_EXPORT NSString *_Nullable SCCurrentHome(void);

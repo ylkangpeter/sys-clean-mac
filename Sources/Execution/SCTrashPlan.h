@@ -31,6 +31,8 @@ typedef NS_ENUM(NSInteger, SCTrashSyntheticResult) {
     SCTrashSyntheticUncertain = 2
 };
 typedef SCTrashSyntheticResult (^SCTrashSyntheticMove)(NSDictionary *);
+FOUNDATION_EXPORT NSDictionary *SCTrashTestJournalOrdering(BOOL (^begin)(void),
+    SCTrashSyntheticResult (^move)(void), BOOL (^finish)(SCTrashSyntheticResult));
 FOUNDATION_EXPORT NSDictionary *SCTrashSyntheticPreview(NSArray<NSDictionary *> *scanRows,
     NSSet<NSString *> *selected, NSArray<NSString *> *protections, BOOL partial,
     SCTrashSyntheticReviewer reviewer);

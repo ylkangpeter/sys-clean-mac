@@ -1,0 +1,27 @@
+"inspection.actions.brew_detail" = "观察到包管理目录：%@；版本目录：%@。不代表当前启用。请使用正常 Homebrew 流程进行更改；不执行 brew 或发现的脚本。";
+"inspection.actions.brew_partial" = "元数据盘点不完整：保护、权限、链接或上限。";
+"inspection.actions.brew_scope" = "仅查看可见包和版本目录名称；未读取包文件或可执行脚本。";
+"inspection.actions.brew_unknown" = "固定 Homebrew 包目录不存在、受保护或无法读取；盘点未知。";
+"inspection.actions.cli_detail" = "观察到 %@ 的命令行条目：%@。未核实目标、版本或 shell 实际解析。";
+"inspection.actions.cli_executable" = "可执行文件元数据";
+"inspection.actions.cli_link" = "符号链接（未解析）";
+"inspection.actions.cli_scope" = "仅可见命令名称；不启动 shell、执行命令或遍历链接目标。";
+"inspection.actions.login_candidate" = "已核实当前用户应用目标。经用户明确确认并重新检查后可考虑移除登录项，不改变应用本身。";
+"inspection.actions.login_confirm" = "仅移除此当前用户登录项：%@？不修改应用本身或系统服务。移除前会保存本机私有恢复记录。重新扫描后可以审核普通可见登录项恢复，或使用 macOS 登录项。";
+"inspection.actions.login_done" = "刷新后的登录项列表已不含选定条目。本机恢复记录已保存。刷新启动项页面后可选择已移除记录审核恢复。";
+"inspection.actions.login_remove" = "移除登录项";
+"inspection.actions.login_title" = "移除普通登录项";
+"inspection.actions.login_uncertain" = "移除被拒绝或结果未核实。条目、管理状态、应用身份、恢复记录或列表可能已变化。再次尝试前请检查 macOS 登录项；不确定的本机记录不会自动重试。";
+"inspection.actions.pkg_detail" = "观察到安装包收据，不代表其所有文件仍已安装。请使用厂商官方卸载说明；不遗忘收据或执行脚本。";
+"inspection.actions.pkg_receipts" = "安装包收据";
+"inspection.actions.pkg_scope" = "观察到收据标识：%lu；省略：%lu。未核实版本及已安装内容。";
+"inspection.actions.pkg_unknown" = "内置收据列表不可用。";
+"inspection.actions.refused" = "无法确认所有必要条件：所有权、管理状态可见性、应用身份、普通文件、保护设置或未观察到占用。未移动应用；如适用，请通过 Finder 或厂商官方卸载工具处理。";
+"inspection.actions.tcc_unknown" = "隐私权限（TCC）未核实；请查看系统隐私设置。不修改或绕过权限。";
+"inspection.actions.title" = "将普通用户应用移到废纸篓";
+"inspection.actions.trash_confirm" = "将此应用包移到系统废纸篓？\n%@\n仅移动选定应用包，不处理独立的资源库或文档文件；这不是厂商完整卸载。可见状态检查可能过时，系统废纸篓仍存在路径竞态。需要时请在 Finder 中放回原处。";
+"inspection.actions.trash_now" = "移到废纸篓";
+"inspection.actions.trashed" = "已将选定应用包移到废纸篓，并核实移动后的身份。可通过 Finder 放回原处。";
+"inspection.actions.uncertain" = "废纸篓操作失败或无法核实结果。请先在 Finder 和废纸篓中核查，不要直接重试。未使用永久删除后备方案。";
+
+"inspection.actions.unindexed" = "应用已移入废纸篓，但原位置记录未保存。请在 Finder 中核对。";

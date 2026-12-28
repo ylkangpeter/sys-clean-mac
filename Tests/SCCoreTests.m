@@ -1,3 +1,4 @@
+#import "SCLocalization.h"
 #import <Foundation/Foundation.h>
 #import "SCCore.h"
 
@@ -891,7 +892,7 @@ static void SCTestErrors(void)
     SC_CHECK(error.userInfo[NSUnderlyingErrorKey] == underlying);
 
     SC_CHECK(
-        [error.localizedDescription isEqualToString:@"无访问权限"]
+        [error.localizedDescription isEqualToString:SCL(@"core.access.denied")]
     );
 
     SCScanIssue *issue = [[SCScanIssue alloc]
@@ -903,7 +904,7 @@ static void SCTestErrors(void)
     SC_CHECK(issue != nil);
     SC_CHECK(issue.errorCode == 13);
     SC_CHECK([issue.errorDomain isEqualToString:NSPOSIXErrorDomain]);
-    SC_CHECK([issue.message isEqualToString:@"无访问权限"]);
+    SC_CHECK([issue.message isEqualToString:SCL(@"core.access.denied")]);
     SC_CHECK([issue copy] == issue);
 
     SCScanIssue *noUnderlying = [[SCScanIssue alloc]
@@ -918,7 +919,7 @@ static void SCTestErrors(void)
 
     SC_CHECK(
         [SCReasonDescription((SCReasonCode)100000)
-            isEqualToString:@"无法确认安全性"]
+            isEqualToString:SCL(@"core.safety.could.not.be.verified")]
     );
 }
 

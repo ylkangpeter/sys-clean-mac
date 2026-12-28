@@ -1,0 +1,10 @@
+"cache.expanded.changed" = "A registered cache directory changed or cannot be verified; rescan before cleanup.";
+"cache.expanded.limit" = "Registered cache scan reached its entry/file limit; no cleanup from this partial scan.";
+"cache.expanded.eligible" = "Reviewable old rebuildable cache file";
+"cache.expanded.blocked" = "Read-only: age, permissions or application activity not verified";
+"cache.expanded.detail" = "Recognized cache file layout; at least 30 days old. Close related apps, CLI tools and builds before moving to Trash. Re-download or rebuilding may be required; process names cannot prove all helpers are inactive.";
+"cache.expanded.blocked_detail" = "The file is young or current permissions/process evidence do not meet the cache rule. No Trash action is offered.";
+"cache.expanded.root_unverified" = "Could not verify the registered cache scope %@; no files from this scope are eligible.";
+"cache.expanded.scan" = "Review old developer caches";
+"cache.expanded.inventory" = "Scan inventory";
+"cache.expanded.mode_note" = "Preview of registered old developer caches. Close related tools before review. No files are selected automatically.";

@@ -64,7 +64,7 @@ static NSArray *Page(sqlite3 *db,NSUInteger offset,NSString *query){
     while(sqlite3_step(stmt)==SQLITE_ROW){
         const char *raw=(const char *)sqlite3_column_text(stmt,0); NSString *path=raw?[NSString stringWithUTF8String:raw]:nil;
         if(!path)continue;
-        [rows addObject:@{@"path":path,@"name":path.lastPathComponent,@"category":Category(path),@"status":@"仅查看",@"indexDevice":@(sqlite3_column_int64(stmt,4)),@"indexInode":@(sqlite3_column_int64(stmt,5)),@"detail":SCL(@"索引快照，清理前请重新扫描。",@"Index snapshot. Scan again before cleanup."),@"preview":@NO,@"bytes":@(sqlite3_column_int64(stmt,1)),@"allocated":@(sqlite3_column_int64(stmt,2)),@"modified":[NSDate dateWithTimeIntervalSince1970:sqlite3_column_double(stmt,3)]}];
+        [rows addObject:@{@"path":path,@"name":path.lastPathComponent,@"category":Category(path),@"status":@"仅查看",@"indexDevice":@(sqlite3_column_int64(stmt,4)),@"indexInode":@(sqlite3_column_int64(stmt,5)),@"detail":SCBilingual(@"索引快照，清理前请重新扫描。",@"Index snapshot. Scan again before cleanup."),@"preview":@NO,@"bytes":@(sqlite3_column_int64(stmt,1)),@"allocated":@(sqlite3_column_int64(stmt,2)),@"modified":[NSDate dateWithTimeIntervalSince1970:sqlite3_column_double(stmt,3)]}];
     }
     sqlite3_finalize(stmt);return rows;
 }

@@ -1,10 +1,10 @@
 // Exercise real AppKit layout and controller state without loading private records.
 #import "SCStorage.h"
 #include <assert.h>
-#define SCLoadProtections() (@[@"name:*.backup"])
+#define SCLoadSavedProtections() (@[@"name:*.backup"])
 #define SCReadHistory(error) ((void)(error), @[@{@"page":@"系统清理",@"count":@1}])
 #import "../Sources/UI/SCMainWindowController.m"
-#undef SCLoadProtections
+#undef SCLoadSavedProtections
 #undef SCReadHistory
 
 void SCManageSelection(NSWindow *w, NSString *p, NSArray *rows, NSDictionary *item, void (^refresh)(void)){

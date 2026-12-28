@@ -8,11 +8,16 @@ fi
 app=build/SysCleanMac.app
 mkdir -p "$app/Contents/MacOS"
 cp Resources/Info.plist "$app/Contents/Info.plist"
+for language in en zh-Hans; do
+  mkdir -p "$app/Contents/Resources/$language.lproj"
+  cp "Resources/$language.lproj/"*.strings "$app/Contents/Resources/$language.lproj/"
+done
+cp Resources/LegacyHistory.plist "$app/Contents/Resources/LegacyHistory.plist"
 flags=(-fobjc-arc -fblocks -Werror=unguarded-availability-new -Wall -Wextra -Os
- -I Sources/Core -I Sources/Safety -I Sources/FileSystem -I Sources/Analysis -I Sources/Inspection -I Sources/Storage -I Sources/UI -I Sources/Execution)
-sources=(Sources/{App,Analysis,Core,Execution,FileSystem,Inspection,Safety,Storage,UI}/*.m)
+ -I Sources/Localization -I Sources/Core -I Sources/Safety -I Sources/FileSystem -I Sources/Analysis -I Sources/Inspection -I Sources/Storage -I Sources/UI -I Sources/Execution)
+sources=(Sources/{App,Analysis,Localization,Core,Execution,FileSystem,Inspection,Safety,Storage,UI}/*.m)
 frameworks=(-framework Foundation -framework AppKit -framework CoreServices -framework SystemConfiguration
- -framework IOKit -framework Security -framework Quartz -framework ImageIO -framework CoreGraphics -lsqlite3)
+ -framework OpenDirectory -framework QuartzCore -framework CoreFoundation -framework IOKit -framework Security -framework Quartz -framework ImageIO -framework CoreGraphics -lsqlite3)
 for arch in x86_64 arm64; do
   min=10.15
   if [[ $arch == arm64 ]]; then min=11.0; fi

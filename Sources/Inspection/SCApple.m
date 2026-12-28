@@ -66,7 +66,7 @@ static void SCAFolder(NSMutableArray *rows, NSString *home, NSString *relative, 
     NSString *path=[home stringByAppendingPathComponent:relative]; struct stat st;
     if(lstat(path.fileSystemRepresentation,&st)!=0||!S_ISDIR(st.st_mode))return;
     BOOL partial=NO;NSNumber *size=SCASize(path,protect,home,token,&partial);
-    [rows addObject:SCARow(name,SCL(@"Apple 数据",@"Apple data"),path,size,partial?SCL(@"部分统计",@"Partial"):SCL(@"已统计",@"Measured"),SCL(@"本地分配空间；不删除数据。",@"Local allocated space; no data is deleted."),nil)];
+    [rows addObject:SCARow(name,SCBilingual(@"Apple 数据",@"Apple data"),path,size,partial?SCBilingual(@"部分统计",@"Partial"):SCBilingual(@"已统计",@"Measured"),SCBilingual(@"本地分配空间；不删除数据。",@"Local allocated space; no data is deleted."),nil)];
 }
 // Restrict actions to verified descendants of the current iCloud Drive root.
 // Never read file contents or accept an action URL from a row.
@@ -93,14 +93,14 @@ static void SCACloudRows(NSMutableArray *rows, NSString *home, NSArray *policy, 
     NSDirectoryEnumerator *items=[NSFileManager.defaultManager enumeratorAtURL:[NSURL fileURLWithPath:root isDirectory:YES] includingPropertiesForKeys:keys options:NSDirectoryEnumerationSkipsPackageDescendants errorHandler:^BOOL(NSURL *url,NSError *error){
         if(issue)issue([NSString stringWithFormat:@"%@ · %@",url.path,error.localizedDescription]);return YES;
     }];
-    if(!items){if(issue)issue(SCL(@"无法读取 iCloud Drive",@"Cannot access iCloud Drive"));return;}
+    if(!items){if(issue)issue(SCBilingual(@"无法读取 iCloud Drive",@"Cannot access iCloud Drive"));return;}
     for(NSURL *u in items)@autoreleasepool{
         if(token.isCancelled)break;
         struct stat st;if(!SCACloudValid(u.path,home,@[],&st))continue;
         NSNumber *ubiquitous=nil,*uploaded=nil,*allocated=nil,*size=nil;NSString *status=nil;
         if(![u getResourceValue:&ubiquitous forKey:NSURLIsUbiquitousItemKey error:nil]||!ubiquitous.boolValue){
             if([u.lastPathComponent hasPrefix:@"."]&&[u.pathExtension.lowercaseString isEqual:@"icloud"]){
-                NSMutableDictionary *placeholder=[SCARow(u.lastPathComponent,@"iCloud Drive",u.path,@(st.st_size),SCL(@"占位文件（只读）",@"Placeholder (read only)"),SCL(@"无法确认此占位文件的同步状态。",@"The sync state of this placeholder cannot be verified."),nil) mutableCopy];
+                NSMutableDictionary *placeholder=[SCARow(u.lastPathComponent,@"iCloud Drive",u.path,@(st.st_size),SCBilingual(@"占位文件（只读）",@"Placeholder (read only)"),SCBilingual(@"无法确认此占位文件的同步状态。",@"The sync state of this placeholder cannot be verified."),nil) mutableCopy];
                 [rows addObject:placeholder];
             }continue;
         }
@@ -110,10 +110,10 @@ static void SCACloudRows(NSMutableArray *rows, NSString *home, NSArray *policy, 
         [u getResourceValue:&size forKey:NSURLFileSizeKey error:nil];
         BOOL current=[status isEqualToString:NSURLUbiquitousItemDownloadingStatusCurrent];
         BOOL local=current||[status isEqualToString:NSURLUbiquitousItemDownloadingStatusDownloaded];
-        NSString *state=local?SCL(@"已下载",@"Downloaded"):([status isEqualToString:NSURLUbiquitousItemDownloadingStatusNotDownloaded]?SCL(@"仅云端",@"Cloud only"):SCL(@"状态未知",@"Status unknown"));
-        NSMutableDictionary *r=[SCARow(u.lastPathComponent,@"iCloud Drive",u.path,allocated?:@0,state,[NSString stringWithFormat:SCL(@"文件大小 %@；%@",@"File size %@; %@"),[NSByteCountFormatter stringFromByteCount:size.longLongValue countStyle:NSByteCountFormatterCountStyleFile],uploaded.boolValue?SCL(@"已上传",@"Uploaded"):SCL(@"上传状态未确认",@"Upload status unconfirmed")],local&&current&&uploaded.boolValue?@"cloudEvict":(!local&&[status isEqualToString:NSURLUbiquitousItemDownloadingStatusNotDownloaded]?@"cloudDownload":nil)) mutableCopy];
+        NSString *state=local?SCBilingual(@"已下载",@"Downloaded"):([status isEqualToString:NSURLUbiquitousItemDownloadingStatusNotDownloaded]?SCBilingual(@"仅云端",@"Cloud only"):SCBilingual(@"状态未知",@"Status unknown"));
+        NSMutableDictionary *r=[SCARow(u.lastPathComponent,@"iCloud Drive",u.path,allocated?:@0,state,[NSString stringWithFormat:SCBilingual(@"文件大小 %@；%@",@"File size %@; %@"),[NSByteCountFormatter stringFromByteCount:size.longLongValue countStyle:NSByteCountFormatterCountStyleFile],uploaded.boolValue?SCBilingual(@"已上传",@"Uploaded"):SCBilingual(@"上传状态未确认",@"Upload status unconfirmed")],local&&current&&uploaded.boolValue?@"cloudEvict":(!local&&[status isEqualToString:NSURLUbiquitousItemDownloadingStatusNotDownloaded]?@"cloudDownload":nil)) mutableCopy];
         if(SCAProtected(u.path,policy,home)||SCOriginalIsProtected(u.path,policy)){
-            [r removeObjectForKey:@"appleAction"];r[@"protected"]=@YES;r[@"status"]=SCL(@"已保护",@"Protected");
+            [r removeObjectForKey:@"appleAction"];r[@"protected"]=@YES;r[@"status"]=SCBilingual(@"已保护",@"Protected");
         }
         if(allocated)r[@"allocated"]=allocated;
         if(size)r[@"bytes"]=size;else [r removeObjectForKey:@"bytes"];
@@ -125,7 +125,7 @@ static void SCACloudRows(NSMutableArray *rows, NSString *home, NSArray *policy, 
 static void SCAInventoryRow(NSMutableArray *rows, NSString *path, NSString *category, SCCancellationToken *token) {
     struct stat st;if(lstat(path.fileSystemRepresentation,&st)||!S_ISDIR(st.st_mode))return;
     BOOL partial=NO;NSNumber *size=SCASize(path,@[],NSHomeDirectory(),token,&partial);
-    NSMutableDictionary *r=[SCARow(path.lastPathComponent,category,path,size,partial?SCL(@"部分统计",@"Partial"):SCL(@"只读",@"Read only"),SCL(@"本地分配空间；通过访达管理。",@"Local allocated space; manage in Finder."),@"inventoryReveal") mutableCopy];
+    NSMutableDictionary *r=[SCARow(path.lastPathComponent,category,path,size,partial?SCBilingual(@"部分统计",@"Partial"):SCBilingual(@"只读",@"Read only"),SCBilingual(@"本地分配空间；通过访达管理。",@"Local allocated space; manage in Finder."),@"inventoryReveal") mutableCopy];
     r[@"appleDevice"]=@((unsigned long long)st.st_dev);r[@"appleInode"]=@((unsigned long long)st.st_ino);[rows addObject:r];
 }
 static BOOL SCAInventoryAllowed(NSString *path, NSString *home) {
@@ -137,13 +137,13 @@ static BOOL SCAInventoryAllowed(NSString *path, NSString *home) {
 }
 static void SCAAttachmentRows(NSMutableArray *rows,NSString *home,BOOL mail,SCCancellationToken *token,SCIssueSink issue) {
     NSString *root=[home stringByAppendingPathComponent:mail?@"Library/Mail":@"Library/Messages/Attachments"];
-    if(!mail){SCAInventoryRow(rows,root,SCL(@"信息附件",@"Messages attachments"),token);return;}
+    if(!mail){SCAInventoryRow(rows,root,SCBilingual(@"信息附件",@"Messages attachments"),token);return;}
     NSDirectoryEnumerator *en=[NSFileManager.defaultManager enumeratorAtURL:[NSURL fileURLWithPath:root isDirectory:YES] includingPropertiesForKeys:@[NSURLIsDirectoryKey,NSURLIsSymbolicLinkKey] options:NSDirectoryEnumerationSkipsPackageDescendants errorHandler:^BOOL(NSURL *u,NSError *e){if(issue)issue([NSString stringWithFormat:@"%@ · %@",u.path,e.localizedDescription]);return YES;}];
     for(NSURL *u in en)@autoreleasepool {
         if(token.cancelled)break;NSNumber *dir=nil,*sym=nil;
         if(![u getResourceValue:&sym forKey:NSURLIsSymbolicLinkKey error:NULL]||sym.boolValue){[en skipDescendants];continue;}
         if(![u getResourceValue:&dir forKey:NSURLIsDirectoryKey error:NULL]||!dir.boolValue)continue;
-        if([u.lastPathComponent caseInsensitiveCompare:@"Attachments"]==NSOrderedSame){SCAInventoryRow(rows,u.path,SCL(@"邮件附件",@"Mail attachments"),token);[en skipDescendants];}
+        if([u.lastPathComponent caseInsensitiveCompare:@"Attachments"]==NSOrderedSame){SCAInventoryRow(rows,u.path,SCBilingual(@"邮件附件",@"Mail attachments"),token);[en skipDescendants];}
     }
 }
 static void SCAPhotoRows(NSMutableArray *rows,NSString *home,SCCancellationToken *token,SCIssueSink issue) {
@@ -151,22 +151,22 @@ static void SCAPhotoRows(NSMutableArray *rows,NSString *home,SCCancellationToken
     NSDirectoryEnumerator *en=[NSFileManager.defaultManager enumeratorAtURL:[NSURL fileURLWithPath:root isDirectory:YES] includingPropertiesForKeys:@[NSURLIsSymbolicLinkKey] options:NSDirectoryEnumerationSkipsPackageDescendants errorHandler:^BOOL(NSURL *u,NSError *e){if(issue)issue([NSString stringWithFormat:@"%@ · %@",u.path,e.localizedDescription]);return YES;}];
     for(NSURL *u in en)@autoreleasepool {
         if(token.cancelled)break;NSNumber *sym=nil;if(![u getResourceValue:&sym forKey:NSURLIsSymbolicLinkKey error:NULL]||sym.boolValue){[en skipDescendants];continue;}
-        if([u.pathExtension.lowercaseString isEqualToString:@"photoslibrary"]){SCAInventoryRow(rows,u.path,SCL(@"照片图库",@"Photos library"),token);[en skipDescendants];}
+        if([u.pathExtension.lowercaseString isEqualToString:@"photoslibrary"]){SCAInventoryRow(rows,u.path,SCBilingual(@"照片图库",@"Photos library"),token);[en skipDescendants];}
     }
-    [rows addObject:SCARow(@"Photos",SCL(@"照片图库",@"Photos library"),@"",@0,SCL(@"打开",@"Open"),SCL(@"在照片中管理图库。",@"Manage libraries in Photos."),@"photos")];
+    [rows addObject:SCARow(@"Photos",SCBilingual(@"照片图库",@"Photos library"),@"",@0,SCBilingual(@"打开",@"Open"),SCBilingual(@"在照片中管理图库。",@"Manage libraries in Photos."),@"photos")];
 }
 static NSString *SCASysctl(const char *key) {
-    size_t size=0;if(sysctlbyname(key,NULL,&size,NULL,0)!=0||size==0||size>4096)return SCL(@"未知",@"Unknown");
-    char *buffer=calloc(size+1,1);if(!buffer)return SCL(@"未知",@"Unknown");
+    size_t size=0;if(sysctlbyname(key,NULL,&size,NULL,0)!=0||size==0||size>4096)return SCBilingual(@"未知",@"Unknown");
+    char *buffer=calloc(size+1,1);if(!buffer)return SCBilingual(@"未知",@"Unknown");
     NSString *value=sysctlbyname(key,buffer,&size,NULL,0)==0?[NSString stringWithUTF8String:buffer]:nil;
-    free(buffer);return value?:SCL(@"未知",@"Unknown");
+    free(buffer);return value?:SCBilingual(@"未知",@"Unknown");
 }
 static void SCAPermission(NSMutableArray *rows, NSString *home, NSString *relative, NSString *name) {
     NSString *path=[home stringByAppendingPathComponent:relative];
     DIR *d=opendir(path.fileSystemRepresentation);int e=errno;
     if(d)closedir(d);
-    NSString *status=d?SCL(@"可访问",@"Accessible"):(e==ENOENT?SCL(@"不存在",@"Not present"):SCL(@"不可访问",@"Inaccessible"));
-    [rows addObject:SCARow(name,SCL(@"目录访问",@"Folder access"),path,@0,status,SCL(@"仅检查本应用能否打开目录；系统权限可在隐私设置中更改。",@"Checks whether this app can open the folder; permissions can be changed in Privacy settings."),@"privacy")];
+    NSString *status=d?SCBilingual(@"可访问",@"Accessible"):(e==ENOENT?SCBilingual(@"不存在",@"Not present"):SCBilingual(@"不可访问",@"Inaccessible"));
+    [rows addObject:SCARow(name,SCBilingual(@"目录访问",@"Folder access"),path,@0,status,SCBilingual(@"仅检查本应用能否打开目录；系统权限可在隐私设置中更改。",@"Checks whether this app can open the folder; permissions can be changed in Privacy settings."),@"privacy")];
 }
 #include <sys/attr.h>
 #include <sys/snapshot.h>
@@ -188,12 +188,12 @@ static void SCASnapshots(NSMutableArray *rows,NSString *home,SCCancellationToken
     struct statfs fs;
     if(statfs(home.fileSystemRepresentation,&fs)||strcmp(fs.f_fstypename,"apfs"))return;
     int fd=open(fs.f_mntonname,O_DIRECTORY|O_RDONLY|O_CLOEXEC|O_NOFOLLOW);
-    if(fd<0){issue(SCL(@"无法查看 APFS 宗卷",@"APFS volume unavailable"));return;}
+    if(fd<0){issue(SCBilingual(@"无法查看 APFS 宗卷",@"APFS volume unavailable"));return;}
     struct attrlist attrs={0};attrs.bitmapcount=ATTR_BIT_MAP_COUNT;attrs.commonattr=ATTR_CMN_NAME;
     uint8_t buffer[32768];NSMutableSet *seen=[NSMutableSet set];
     while(!token.cancelled){
         int n=fs_snapshot_list(fd,&attrs,buffer,sizeof(buffer),0);
-        if(n<0){issue(SCL(@"无法列出本地快照，请在磁盘工具中查看。",@"Snapshot list unavailable. Check Disk Utility."));break;}
+        if(n<0){issue(SCBilingual(@"无法列出本地快照，请在磁盘工具中查看。",@"Snapshot list unavailable. Check Disk Utility."));break;}
         if(!n)break;
         size_t offset=0;NSUInteger previous=seen.count;
         for(int i=0;i<n&&offset+4<=sizeof(buffer);i++){
@@ -203,8 +203,8 @@ static void SCASnapshots(NSMutableArray *rows,NSString *home,SCCancellationToken
             if(!name||[seen containsObject:name])continue;
             [seen addObject:name];
             BOOL tm=[name hasPrefix:@"com.apple.TimeMachine."];
-            NSMutableDictionary *row=[SCARow(name,tm?@"Time Machine":@"APFS",@"",nil,SCL(@"只读",@"Read only"),
-                SCL(@"本地快照可能共享磁盘块，不计入可清理容量。",@"Local snapshots may share blocks and are excluded from cleanup estimates."),@"disk") mutableCopy];
+            NSMutableDictionary *row=[SCARow(name,tm?@"Time Machine":@"APFS",@"",nil,SCBilingual(@"只读",@"Read only"),
+                SCBilingual(@"本地快照可能共享磁盘块，不计入可清理容量。",@"Local snapshots may share blocks and are excluded from cleanup estimates."),@"disk") mutableCopy];
             [row removeObjectForKey:@"bytes"];[rows addObject:row];
         }
         if(seen.count==previous)break;
@@ -224,7 +224,7 @@ static void SCADeviceBackups(NSMutableArray *rows,NSString *home,NSArray *policy
     NSString *root=[home stringByAppendingPathComponent:@"Library/Application Support/MobileSync/Backup"];
     char real[PATH_MAX];
     if(!realpath(root.fileSystemRepresentation,real)||![[NSString stringWithUTF8String:real] isEqual:root]){
-        if(errno!=ENOENT)issue(SCL(@"备份目录不可访问",@"Backup folder inaccessible"));return;
+        if(errno!=ENOENT)issue(SCBilingual(@"备份目录不可访问",@"Backup folder inaccessible"));return;
     }
     NSError *error=nil;
     NSArray *names=[NSFileManager.defaultManager contentsOfDirectoryAtPath:root error:&error];
@@ -239,10 +239,10 @@ static void SCADeviceBackups(NSMutableArray *rows,NSString *home,NSArray *policy
         NSString *version=[info[@"Product Version"] isKindOfClass:NSString.class]?info[@"Product Version"]:@"—";
         NSDate *date=[info[@"Last Backup Date"] isKindOfClass:NSDate.class]?info[@"Last Backup Date"]:nil;
         NSNumber *flag=manifest[@"IsEncrypted"];
-        NSString *encryption=[flag isKindOfClass:NSNumber.class]?(flag.boolValue?SCL(@"加密",@"Encrypted"):SCL(@"未加密",@"Unencrypted")):SCL(@"加密状态未知",@"Encryption unknown");
+        NSString *encryption=[flag isKindOfClass:NSNumber.class]?(flag.boolValue?SCBilingual(@"加密",@"Encrypted"):SCBilingual(@"未加密",@"Unencrypted")):SCBilingual(@"加密状态未知",@"Encryption unknown");
         BOOL partial=NO;NSNumber *size=SCASize(path,policy,home,token,&partial);
-        NSMutableDictionary *r=[SCARow(device,SCL(@"设备备份",@"Device backup"),path,size,partial?SCL(@"部分统计",@"Partial"):SCL(@"只读",@"Read only"),
-            [NSString stringWithFormat:SCL(@"系统版本 %@ · %@ · 请通过访达管理整个备份。",@"OS %@ · %@ · Manage the entire backup in Finder."),version,encryption],nil) mutableCopy];
+        NSMutableDictionary *r=[SCARow(device,SCBilingual(@"设备备份",@"Device backup"),path,size,partial?SCBilingual(@"部分统计",@"Partial"):SCBilingual(@"只读",@"Read only"),
+            [NSString stringWithFormat:SCBilingual(@"系统版本 %@ · %@ · 请通过访达管理整个备份。",@"OS %@ · %@ · Manage the entire backup in Finder."),version,encryption],nil) mutableCopy];
         if(date)r[@"modified"]=date;[rows addObject:r];
     }
 }
@@ -253,10 +253,10 @@ NSArray<NSDictionary *> *SCAppleInspect(NSString *page, SCCancellationToken *tok
     if([page isEqual:@"Apple 生态"]){
         SCADeviceBackups(rows,home,protections,token,issue);
         SCASnapshots(rows,home,token,issue);
-        NSArray *folders=@[@[@"Pictures/Photos Library.photoslibrary",SCL(@"照片图库",@"Photos library")],@[@"Library/Mail",SCL(@"邮件",@"Mail")],@[@"Library/Messages",SCL(@"信息",@"Messages")],@[@"Music",SCL(@"音乐",@"Music")],@[@"Movies",SCL(@"影片与专业媒体",@"Movies and professional media")],@[@"Library/Group Containers/243LU875E5.groups.com.apple.podcasts",@"Podcasts"],@[@"Library/Application Support/GarageBand",@"GarageBand"],@[@"Library/Application Support/Logic",@"Logic Pro"],@[@"Library/Application Support/Final Cut Pro",@"Final Cut Pro"]];
+        NSArray *folders=@[@[@"Pictures/Photos Library.photoslibrary",SCBilingual(@"照片图库",@"Photos library")],@[@"Library/Mail",SCBilingual(@"邮件",@"Mail")],@[@"Library/Messages",SCBilingual(@"信息",@"Messages")],@[@"Music",SCBilingual(@"音乐",@"Music")],@[@"Movies",SCBilingual(@"影片与专业媒体",@"Movies and professional media")],@[@"Library/Group Containers/243LU875E5.groups.com.apple.podcasts",@"Podcasts"],@[@"Library/Application Support/GarageBand",@"GarageBand"],@[@"Library/Application Support/Logic",@"Logic Pro"],@[@"Library/Application Support/Final Cut Pro",@"Final Cut Pro"]];
         for(NSArray *entry in folders){if(token.isCancelled)break;SCAFolder(rows,home,entry[0],entry[1],protections,token);}
-        [rows addObject:SCARow(@"iCloud",SCL(@"云服务",@"Cloud services"),@"",@0,SCL(@"系统设置",@"System Settings"),SCL(@"在 Apple ID 设置中查看云空间和同步状态。",@"View cloud storage and sync status in Apple ID settings."),@"icloud")];
-        [rows addObject:SCARow(@"Time Machine",SCL(@"备份",@"Backups"),@"",@0,SCL(@"系统设置",@"System Settings"),SCL(@"通过 Time Machine 查看备份及备份磁盘。",@"View backups and disks in Time Machine."),@"timeMachine")];
+        [rows addObject:SCARow(@"iCloud",SCBilingual(@"云服务",@"Cloud services"),@"",@0,SCBilingual(@"系统设置",@"System Settings"),SCBilingual(@"在 Apple ID 设置中查看云空间和同步状态。",@"View cloud storage and sync status in Apple ID settings."),@"icloud")];
+        [rows addObject:SCARow(@"Time Machine",SCBilingual(@"备份",@"Backups"),@"",@0,SCBilingual(@"系统设置",@"System Settings"),SCBilingual(@"通过 Time Machine 查看备份及备份磁盘。",@"View backups and disks in Time Machine."),@"timeMachine")];
     } else if([page isEqual:@"邮件附件"]){
         SCAAttachmentRows(rows,home,YES,token,issue);
     } else if([page isEqual:@"信息附件"]){
@@ -264,40 +264,40 @@ NSArray<NSDictionary *> *SCAppleInspect(NSString *page, SCCancellationToken *tok
     } else if([page isEqual:@"照片图库"]){
         SCAPhotoRows(rows,home,token,issue);
     } else if([page isEqual:@"媒体资源"]){
-        for(NSString *relative in @[@"Music",@"Movies",@"Library/Application Support/GarageBand",@"Library/Application Support/Logic",@"Library/Application Support/Final Cut Pro",@"Library/Group Containers/243LU875E5.groups.com.apple.podcasts"]){if(token.cancelled)break;SCAInventoryRow(rows,[home stringByAppendingPathComponent:relative],SCL(@"媒体资源",@"Media"),token);}
+        for(NSString *relative in @[@"Music",@"Movies",@"Library/Application Support/GarageBand",@"Library/Application Support/Logic",@"Library/Application Support/Final Cut Pro",@"Library/Group Containers/243LU875E5.groups.com.apple.podcasts"]){if(token.cancelled)break;SCAInventoryRow(rows,[home stringByAppendingPathComponent:relative],SCBilingual(@"媒体资源",@"Media"),token);}
     } else if([page isEqual:@"iCloud"]){
         SCACloudRows(rows,home,protections,token,issue);
     } else if([page isEqual:@"系统工具"]){
-        [rows addObject:SCARow(SCL(@"硬件型号",@"Hardware model"),SCL(@"硬件",@"Hardware"),@"",@0,SCASysctl("hw.model"),SCL(@"由系统提供的型号标识。",@"Model identifier reported by the system."),@"system")];
-        [rows addObject:SCARow(SCL(@"处理器架构",@"Processor architecture"),SCL(@"硬件",@"Hardware"),@"",@0,SCASysctl("hw.machine"),SCL(@"由系统提供的架构标识。",@"Architecture identifier reported by the system."),@"system")];
-        [rows addObject:SCARow(SCL(@"存储空间",@"Storage"),SCL(@"系统工具",@"System tools"),@"",@0,SCL(@"打开",@"Open"),SCL(@"管理 Mac 存储空间。",@"Manage Mac storage."),@"storage")];
-        [rows addObject:SCARow(SCL(@"磁盘工具",@"Disk Utility"),SCL(@"系统工具",@"System tools"),@"",@0,SCL(@"打开",@"Open"),SCL(@"查看磁盘、宗卷与 APFS 容器。",@"View disks, volumes and APFS containers."),@"disk")];
-        [rows addObject:SCARow(SCL(@"活动监视器",@"Activity Monitor"),SCL(@"系统工具",@"System tools"),@"",@0,SCL(@"打开",@"Open"),SCL(@"查看进程与资源使用情况。",@"View processes and resource usage."),@"activity")];
-        [rows addObject:SCARow(SCL(@"系统信息",@"System Information"),SCL(@"系统工具",@"System tools"),@"",@0,SCL(@"打开",@"Open"),SCL(@"查看硬件、软件及安全信息。",@"View hardware, software and security information."),@"system")];
+        [rows addObject:SCARow(SCBilingual(@"硬件型号",@"Hardware model"),SCBilingual(@"硬件",@"Hardware"),@"",@0,SCASysctl("hw.model"),SCBilingual(@"由系统提供的型号标识。",@"Model identifier reported by the system."),@"system")];
+        [rows addObject:SCARow(SCBilingual(@"处理器架构",@"Processor architecture"),SCBilingual(@"硬件",@"Hardware"),@"",@0,SCASysctl("hw.machine"),SCBilingual(@"由系统提供的架构标识。",@"Architecture identifier reported by the system."),@"system")];
+        [rows addObject:SCARow(SCBilingual(@"存储空间",@"Storage"),SCBilingual(@"系统工具",@"System tools"),@"",@0,SCBilingual(@"打开",@"Open"),SCBilingual(@"管理 Mac 存储空间。",@"Manage Mac storage."),@"storage")];
+        [rows addObject:SCARow(SCBilingual(@"磁盘工具",@"Disk Utility"),SCBilingual(@"系统工具",@"System tools"),@"",@0,SCBilingual(@"打开",@"Open"),SCBilingual(@"查看磁盘、宗卷与 APFS 容器。",@"View disks, volumes and APFS containers."),@"disk")];
+        [rows addObject:SCARow(SCBilingual(@"活动监视器",@"Activity Monitor"),SCBilingual(@"系统工具",@"System tools"),@"",@0,SCBilingual(@"打开",@"Open"),SCBilingual(@"查看进程与资源使用情况。",@"View processes and resource usage."),@"activity")];
+        [rows addObject:SCARow(SCBilingual(@"系统信息",@"System Information"),SCBilingual(@"系统工具",@"System tools"),@"",@0,SCBilingual(@"打开",@"Open"),SCBilingual(@"查看硬件、软件及安全信息。",@"View hardware, software and security information."),@"system")];
     } else if([page isEqual:@"权限中心"]){
         SCAPermission(rows,home,@"Library/Mail",@"Mail");
         SCAPermission(rows,home,@"Library/Messages",@"Messages");
         SCAPermission(rows,home,@"Library/Application Support/MobileSync/Backup",@"MobileSync");
-        SCAPermission(rows,home,@"Desktop",SCL(@"桌面",@"Desktop"));
-        SCAPermission(rows,home,@"Documents",SCL(@"文稿",@"Documents"));
-        SCAPermission(rows,home,@"Downloads",SCL(@"下载",@"Download"));
-        [rows addObject:SCARow(SCL(@"隐私与安全性",@"Privacy & Security"),SCL(@"权限",@"Permissions"),@"",@0,SCL(@"系统设置",@"System Settings"),SCL(@"在系统设置中查看和更改应用权限。",@"View and change app permissions in System Settings."),@"privacy")];
+        SCAPermission(rows,home,@"Desktop",SCBilingual(@"桌面",@"Desktop"));
+        SCAPermission(rows,home,@"Documents",SCBilingual(@"文稿",@"Documents"));
+        SCAPermission(rows,home,@"Downloads",SCBilingual(@"下载",@"Download"));
+        [rows addObject:SCARow(SCBilingual(@"隐私与安全性",@"Privacy & Security"),SCBilingual(@"权限",@"Permissions"),@"",@0,SCBilingual(@"系统设置",@"System Settings"),SCBilingual(@"在系统设置中查看和更改应用权限。",@"View and change app permissions in System Settings."),@"privacy")];
     } else if([page isEqual:@"外接磁盘"]){
         NSArray *keys=@[NSURLVolumeIsInternalKey,NSURLVolumeNameKey,NSURLVolumeTotalCapacityKey,NSURLVolumeAvailableCapacityKey,NSURLVolumeLocalizedFormatDescriptionKey];
         for(NSURL *u in [NSFileManager.defaultManager mountedVolumeURLsIncludingResourceValuesForKeys:keys options:NSVolumeEnumerationSkipHiddenVolumes]){
             if(token.isCancelled)break;NSNumber *internal=nil,*total=nil,*available=nil;NSString *name=nil,*format=nil;
             [u getResourceValue:&internal forKey:NSURLVolumeIsInternalKey error:nil];if(!internal||internal.boolValue)continue;
             [u getResourceValue:&name forKey:NSURLVolumeNameKey error:nil];[u getResourceValue:&total forKey:NSURLVolumeTotalCapacityKey error:nil];[u getResourceValue:&available forKey:NSURLVolumeAvailableCapacityKey error:nil];[u getResourceValue:&format forKey:NSURLVolumeLocalizedFormatDescriptionKey error:nil];
-            NSString *detail=[NSString stringWithFormat:SCL(@"%@；可用 %@ / 总计 %@",@"%@: %@ available / %@ total"),format?:SCL(@"格式未知",@"Format unknown"),[NSByteCountFormatter stringFromByteCount:available.longLongValue countStyle:NSByteCountFormatterCountStyleFile],[NSByteCountFormatter stringFromByteCount:total.longLongValue countStyle:NSByteCountFormatterCountStyleFile]];
-            [rows addObject:SCARow(name?:u.lastPathComponent,SCL(@"外接磁盘",@"External disk"),u.path,total,SCL(@"已挂载",@"Mounted"),detail,@"disk")];
+            NSString *detail=[NSString stringWithFormat:SCBilingual(@"%@；可用 %@ / 总计 %@",@"%@: %@ available / %@ total"),format?:SCBilingual(@"格式未知",@"Format unknown"),[NSByteCountFormatter stringFromByteCount:available.longLongValue countStyle:NSByteCountFormatterCountStyleFile],[NSByteCountFormatter stringFromByteCount:total.longLongValue countStyle:NSByteCountFormatterCountStyleFile]];
+            [rows addObject:SCARow(name?:u.lastPathComponent,SCBilingual(@"外接磁盘",@"External disk"),u.path,total,SCBilingual(@"已挂载",@"Mounted"),detail,@"disk")];
         }
-    } else if(issue)issue(SCL(@"未知的 Apple 检查页面。",@"Unknown Apple inspection page."));
+    } else if(issue)issue(SCBilingual(@"未知的 Apple 检查页面。",@"Unknown Apple inspection page."));
     return token.isCancelled?@[]:rows;
 }
 static void SCACloudUnavailable(NSWindow *parent) {
-    if(!parent)return;NSAlert *a=[NSAlert new];a.messageText=SCL(@"iCloud 操作未完成",@"iCloud request not completed");
-    a.informativeText=SCL(@"文件、权限或同步状态已变化，或无法确认。请刷新后重试。",@"The file, permissions or sync state changed or could not be verified. Refresh and try again.");
-    [a addButtonWithTitle:SCL(@"好",@"OK")];[a beginSheetModalForWindow:parent completionHandler:nil];
+    if(!parent)return;NSAlert *a=[NSAlert new];a.messageText=SCBilingual(@"iCloud 操作未完成",@"iCloud request not completed");
+    a.informativeText=SCBilingual(@"文件、权限或同步状态已变化，或无法确认。请刷新后重试。",@"The file, permissions or sync state changed or could not be verified. Refresh and try again.");
+    [a addButtonWithTitle:SCBilingual(@"好",@"OK")];[a beginSheetModalForWindow:parent completionHandler:nil];
 }
 static void SCACloudAction(NSWindow *parent, NSDictionary *row, NSString *action, void (^refresh)(void)) {
     if(!parent)return;
@@ -308,9 +308,9 @@ static void SCACloudAction(NSWindow *parent, NSDictionary *row, NSString *action
        (unsigned long long)before.st_dev!=[row[@"appleDevice"] unsignedLongLongValue]||
        (unsigned long long)before.st_ino!=[row[@"appleInode"] unsignedLongLongValue]){SCACloudUnavailable(parent);return;}
     BOOL evict=[action isEqualToString:@"cloudEvict"];
-    NSAlert *a=[NSAlert new];a.messageText=evict?SCL(@"移除本地下载？",@"Remove local download?"):SCL(@"下载 iCloud 文件？",@"Download iCloud file?");
-    a.informativeText=evict?SCL(@"将请求 macOS 移除此文件的本地副本；云端副本会保留。请先确认文件已完成上传。",@"Ask macOS to remove the local copy. The cloud copy remains. First confirm the upload is complete."):SCL(@"将请求 macOS 下载此文件的本地副本。",@"Ask macOS to download a local copy of this file.");
-    [a addButtonWithTitle:SCL(@"取消",@"Cancel")];[a addButtonWithTitle:evict?SCL(@"移除下载",@"Remove download"):SCL(@"下载",@"Download")];
+    NSAlert *a=[NSAlert new];a.messageText=evict?SCBilingual(@"移除本地下载？",@"Remove local download?"):SCBilingual(@"下载 iCloud 文件？",@"Download iCloud file?");
+    a.informativeText=evict?SCBilingual(@"将请求 macOS 移除此文件的本地副本；云端副本会保留。请先确认文件已完成上传。",@"Ask macOS to remove the local copy. The cloud copy remains. First confirm the upload is complete."):SCBilingual(@"将请求 macOS 下载此文件的本地副本。",@"Ask macOS to download a local copy of this file.");
+    [a addButtonWithTitle:SCBilingual(@"取消",@"Cancel")];[a addButtonWithTitle:evict?SCBilingual(@"移除下载",@"Remove download"):SCBilingual(@"下载",@"Download")];
     [a beginSheetModalForWindow:parent completionHandler:^(NSModalResponse response){
         if(response!=NSAlertSecondButtonReturn)return;
         NSArray *current=SCLoadProtections();struct stat now;
@@ -330,7 +330,7 @@ static void SCACloudAction(NSWindow *parent, NSDictionary *row, NSString *action
         struct stat final;if(!SCACloudValid(path,home,current,&final)||final.st_dev!=before.st_dev||final.st_ino!=before.st_ino){SCACloudUnavailable(parent);return;}
         NSError *error=nil;BOOL ok=evict?[NSFileManager.defaultManager evictUbiquitousItemAtURL:url error:&error]:[NSFileManager.defaultManager startDownloadingUbiquitousItemAtURL:url error:&error];
         SCAppendHistory(@{@"page":@"iCloud",@"path":path,@"action":action,@"result":ok?@"requested":@"failed",@"timestamp":NSDate.date.description},NULL);
-        if(!ok){NSAlert *notice=[NSAlert new];notice.messageText=SCL(@"iCloud 操作未完成",@"iCloud request not completed");notice.informativeText=error.localizedDescription?:SCL(@"系统未接受此请求。",@"The system did not accept the request.");[notice addButtonWithTitle:SCL(@"好",@"OK")];[notice beginSheetModalForWindow:parent completionHandler:nil];}
+        if(!ok){NSAlert *notice=[NSAlert new];notice.messageText=SCBilingual(@"iCloud 操作未完成",@"iCloud request not completed");notice.informativeText=error.localizedDescription?:SCBilingual(@"系统未接受此请求。",@"The system did not accept the request.");[notice addButtonWithTitle:SCBilingual(@"好",@"OK")];[notice beginSheetModalForWindow:parent completionHandler:nil];}
         if(refresh)refresh();
     }];
 }
@@ -345,5 +345,5 @@ void SCAppleManage(NSWindow *parent, NSDictionary *row, void (^refresh)(void)) {
     }
     NSString *target=SCATools()[action];if(!target)return;
     NSURL *url=[target hasPrefix:@"/"]?[NSURL fileURLWithPath:target]:[NSURL URLWithString:target];
-    if(![NSWorkspace.sharedWorkspace openURL:url]&&parent){NSAlert *a=[NSAlert new];a.messageText=SCL(@"无法打开系统工具",@"Cannot open system tool");a.informativeText=SCL(@"此 macOS 版本可能使用了不同的系统设置位置。",@"This macOS version may use a different settings location.");[a addButtonWithTitle:SCL(@"好",@"OK")];[a beginSheetModalForWindow:parent completionHandler:nil];}
+    if(![NSWorkspace.sharedWorkspace openURL:url]&&parent){NSAlert *a=[NSAlert new];a.messageText=SCBilingual(@"无法打开系统工具",@"Cannot open system tool");a.informativeText=SCBilingual(@"此 macOS 版本可能使用了不同的系统设置位置。",@"This macOS version may use a different settings location.");[a addButtonWithTitle:SCBilingual(@"好",@"OK")];[a beginSheetModalForWindow:parent completionHandler:nil];}
 }

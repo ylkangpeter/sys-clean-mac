@@ -10,6 +10,37 @@ static void Check(BOOL good,const char *expression,int line) {
 }
 #define CHECK(...) Check((__VA_ARGS__),#__VA_ARGS__,__LINE__)
 
+static void JournalOrderingFixture(void){
+    NSMutableArray *order=[NSMutableArray array];
+    NSDictionary *r=SCTrashTestJournalOrdering(^BOOL{
+        [order addObject:@"pending"];return NO;
+    },^SCTrashSyntheticResult{
+        [order addObject:@"move"];return SCTrashSyntheticSucceeded;
+    },^BOOL(SCTrashSyntheticResult result){
+        (void)result;[order addObject:@"finish"];return YES;
+    });
+    CHECK([order isEqual:@[@"pending"]]);CHECK(![r[@"began"] boolValue]&&! [r[@"persisted"] boolValue]);
+    [order removeAllObjects];
+    r=SCTrashTestJournalOrdering(^BOOL{[order addObject:@"pending"];return YES;},
+        ^SCTrashSyntheticResult{[order addObject:@"move"];return SCTrashSyntheticSucceeded;},
+        ^BOOL(SCTrashSyntheticResult result){[order addObject:@"finish"];CHECK(result==SCTrashSyntheticSucceeded);return NO;});
+    CHECK([order isEqual:@[@"pending",@"move",@"finish"]]);
+    CHECK([r[@"began"] boolValue]&&! [r[@"persisted"] boolValue]&&[r[@"result"] integerValue]==SCTrashSyntheticUncertain);
+    for(NSNumber *state in @[@(SCTrashSyntheticSucceeded),@(SCTrashSyntheticFailed),@(SCTrashSyntheticUncertain)]){
+        [order removeAllObjects];
+        r=SCTrashTestJournalOrdering(^BOOL{[order addObject:@"pending"];return YES;},
+            ^SCTrashSyntheticResult{[order addObject:@"move"];return (SCTrashSyntheticResult)state.integerValue;},
+            ^BOOL(SCTrashSyntheticResult result){[order addObject:@"finish"];CHECK(result==state.integerValue);return YES;});
+        CHECK([order isEqual:@[@"pending",@"move",@"finish"]]);
+        CHECK([r[@"persisted"] boolValue]&&[r[@"result"] isEqual:state]);
+    }
+    [order removeAllObjects];
+    r=SCTrashTestJournalOrdering(^BOOL{[order addObject:@"pending"];return YES;},
+        ^SCTrashSyntheticResult{[order addObject:@"move"];@throw [NSException exceptionWithName:@"fixture" reason:@"fixture" userInfo:nil];},
+        ^BOOL(SCTrashSyntheticResult result){[order addObject:@"finish"];CHECK(result==SCTrashSyntheticUncertain);return YES;});
+    CHECK([order isEqual:@[@"pending",@"move",@"finish"]]);
+    CHECK([r[@"persisted"] boolValue]&&[r[@"result"] integerValue]==SCTrashSyntheticUncertain);
+}
 static NSMutableDictionary *Row(NSString *ident,NSString *name,NSUInteger inode,BOOL cache,NSUInteger age) {
     int64_t now=(int64_t)[NSDate date].timeIntervalSince1970;
     SCFileTimestamp time=SCFileTimestampMake(now-(int64_t)age*86400-30,0);
@@ -239,6 +270,7 @@ int main(void) {
         CHECK(![prod[@"ready"] boolValue]);
         out=SCTrashPerformPreview(prod,@[],[SCCancellationToken new]);
         CHECK(NoRealMoves(out)); CHECK(moves==2);
+        JournalOrderingFixture();
         const char *scope="synthetic suite, no native trash calls";
         printf("SCTrashPlanTests: %lu passed, %lu failed (%s)\n",
             (unsigned long)passed,(unsigned long)failed,scope);

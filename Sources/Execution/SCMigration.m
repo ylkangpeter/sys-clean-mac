@@ -147,9 +147,9 @@ static NSString *Transfer(NSString *source,NSString *key,NSDictionary *job,NSInt
        ![dest isKindOfClass:NSString.class]||![dest.lastPathComponent isEqual:[@"SysClean-" stringByAppendingString:uuid]]||
        !LocalFolder(source.stringByDeletingLastPathComponent)||!LocalFolder(dest.stringByDeletingLastPathComponent)||
        SCPathIsProtected(source,policy)||SCPathIsProtected(dest,policy)||![SCLoadProtections() isEqual:policy])
-        return SCL(@"路径、身份或保护设置无法确认。",@"Path, identity or protection check failed.");
+        return SCBilingual(@"路径、身份或保护设置无法确认。",@"Path, identity or protection check failed.");
     NSString *backup=[source stringByAppendingFormat:@".SysClean-%@",uuid];
-    NSString *failure=SCL(@"未完成。请检查访问权限、磁盘空间、受保护文件、链接或正在变化的文件。已有副本保留在原位。",@"Could not finish. Check permissions, disk space, protections, links and changing files. Existing copies were preserved.");
+    NSString *failure=SCBilingual(@"未完成。请检查访问权限、磁盘空间、受保护文件、链接或正在变化的文件。已有副本保留在原位。",@"Could not finish. Check permissions, disk space, protections, links and changing files. Existing copies were preserved.");
     NSFileManager *fm=NSFileManager.defaultManager;
     NSString *rule=[source hasSuffix:@"/.npm/_cacache"]?@"rule:dev.npm":
         [source hasSuffix:@"/Library/Caches/pip"]?@"rule:dev.pip":nil;
@@ -177,7 +177,7 @@ static NSString *Transfer(NSString *source,NSString *key,NSDictionary *job,NSInt
         }
         NSMutableDictionary *active=[job mutableCopy];active[@"active"]=@YES;
         if(!SaveJob(key,active))return failure;
-        return SCL(@"迁移已完成。原路径指向目标，原目录作为备份保留。确认工作正常后，可在此核对并将备份移入废纸篓。",@"Migrated. The original path now links to the destination. After testing, return here to verify and trash the backup.");
+        return SCBilingual(@"迁移已完成。原路径指向目标，原目录作为备份保留。确认工作正常后，可在此核对并将备份移入废纸篓。",@"Migrated. The original path now links to the destination. After testing, return here to verify and trash the backup.");
     }
     if(action==1){
         // A restore interrupted after moving the link must never revert to stale backup data.
@@ -191,7 +191,7 @@ static NSString *Transfer(NSString *source,NSString *key,NSDictionary *job,NSInt
                 if(!current||![current isEqual:Manifest(dest,policy)]||!MatchesLink(oldLink,dest)||
                    unlink(oldLink.fileSystemRepresentation)!=0)return failure;
                 SaveJob(key,nil);
-                return SCL(@"恢复已完成，保留目标副本。",@"Restore complete. Destination retained.");
+                return SCBilingual(@"恢复已完成，保留目标副本。",@"Restore complete. Destination retained.");
             }
         }
         // Recover a crash between the two exclusive namespace changes.
@@ -200,16 +200,16 @@ static NSString *Transfer(NSString *source,NSString *key,NSDictionary *job,NSInt
                symlink(dest.fileSystemRepresentation,source.fileSystemRepresentation)!=0)return failure;
         }
         if(Unoccupied(source)&&Manifest(backup,policy)&&MoveExclusive(backup,source)){
-            SaveJob(key,nil);return SCL(@"已恢复原目录，目标副本保留。",@"Original directory restored. Destination retained.");
+            SaveJob(key,nil);return SCBilingual(@"已恢复原目录，目标副本保留。",@"Original directory restored. Destination retained.");
         }
         if(!MatchesLink(source,dest)){
             if(Manifest(source,policy)&&[job[@"active"] isEqual:@YES]){
                 NSDictionary *restored=Manifest(source,policy);
                 if(!restored||![restored isEqual:Manifest(dest,policy)]||!SaveJob(key,nil))return failure;
-                return SCL(@"已确认恢复完成。",@"Restore verified.");
+                return SCBilingual(@"已确认恢复完成。",@"Restore verified.");
             }
             if(Manifest(source,policy)&&Unoccupied(backup)){
-                SaveJob(key,nil);return SCL(@"原目录未切换，已结束待处理记录。目标副本保留。",@"The original directory was not switched. Pending record cleared. Destination retained.");
+                SaveJob(key,nil);return SCBilingual(@"原目录未切换，已结束待处理记录。目标副本保留。",@"The original directory was not switched. Pending record cleared. Destination retained.");
             }
             return failure;
         }
@@ -222,7 +222,7 @@ static NSString *Transfer(NSString *source,NSString *key,NSDictionary *job,NSInt
         if(!MatchesLink(oldLink,dest)||!MoveExclusive(staging,source)){MoveExclusive(oldLink,source);return failure;}
         if(!MatchesLink(oldLink,dest)||unlink(oldLink.fileSystemRepresentation)!=0)return failure;
         SaveJob(key,nil);
-        return SCL(@"已按目标当前内容恢复原路径。目标和已有备份均保留。",@"Original path restored with current data. Destination and any backup were retained.");
+        return SCBilingual(@"已按目标当前内容恢复原路径。目标和已有备份均保留。",@"Original path restored with current data. Destination and any backup were retained.");
     }
 #ifndef SC_TRASH_TESTING
     if(action==2&&MatchesLink(source,dest)){
@@ -237,10 +237,10 @@ static NSString *Transfer(NSString *source,NSString *key,NSDictionary *job,NSInt
         if(![fm trashItemAtURL:[NSURL fileURLWithPath:backup] resultingItemURL:&trashed error:NULL]||
            !Unoccupied(backup)||!trashed.isFileURL||lstat(trashed.path.fileSystemRepresentation,&after)!=0||
            before.st_dev!=after.st_dev||before.st_ino!=after.st_ino)
-            return SCL(@"无法确认备份移动结果，请核对原路径与废纸篓。",@"Backup move unverified. Check the original path and Trash.");
+            return SCBilingual(@"无法确认备份移动结果，请核对原路径与废纸篓。",@"Backup move unverified. Check the original path and Trash.");
         if(!SCRecoveryRecord(backup,trashed.path,NSUUID.UUID.UUIDString))
-            return SCL(@"备份已移入废纸篓，但未能保存原位置。请在 Finder 中检查。",@"Backup moved to Trash, but its original location was not saved. Check Finder.");
-        return SCL(@"已将核对一致的备份移入废纸篓。",@"Verified backup moved to Trash.");
+            return SCBilingual(@"备份已移入废纸篓，但未能保存原位置。请在 Finder 中检查。",@"Backup moved to Trash, but its original location was not saved. Check Finder.");
+        return SCBilingual(@"已将核对一致的备份移入废纸篓。",@"Verified backup moved to Trash.");
     }
 #endif
     return failure;
@@ -255,29 +255,29 @@ static NSString *Transfer(NSString *source,NSString *key,NSDictionary *job,NSInt
 static void Message(NSString *s){NSAlert *a=[NSAlert new];a.messageText=s;[a runModal];}
 void SCShowMigration(NSWindow *parent,void (^refresh)(void)){
     NSString *home=SCCurrentHome();NSArray *policy=SCLoadProtections();
-    if(!home||!policy){Message(SCL(@"无法核验保护设置。",@"Cannot verify protection settings."));return;}
+    if(!home||!policy){Message(SCBilingual(@"无法核验保护设置。",@"Cannot verify protection settings."));return;}
     NSAlert *pick=[NSAlert new];
-    pick.messageText=SCL(@"迁移目录或恢复原位置",@"Move a directory or restore it");
-    pick.informativeText=SCL(@"关闭正在使用目录的应用。迁移将复制并逐文件核对内容，再用符号链接指向目标。目标磁盘必须保持连接。",@"Close apps using this folder. Migration verifies a copy of each file and redirects the original path with a symbolic link. Keep the destination disk connected.");
+    pick.messageText=SCBilingual(@"迁移目录或恢复原位置",@"Move a directory or restore it");
+    pick.informativeText=SCBilingual(@"关闭正在使用目录的应用。迁移将复制并逐文件核对内容，再用符号链接指向目标。目标磁盘必须保持连接。",@"Close apps using this folder. Migration verifies a copy of each file and redirects the original path with a symbolic link. Keep the destination disk connected.");
     NSPopUpButton *popup=[[NSPopUpButton alloc]initWithFrame:NSMakeRect(0,0,370,28) pullsDown:NO];
     NSArray *folders=@[@"Downloads",@".npm/_cacache",@"Library/Caches/pip"];
     [popup addItemsWithTitles:folders];
-    [popup addItemWithTitle:SCL(@"选择其他文件或目录…",@"Choose another file or folder…")];
-    [popup addItemWithTitle:SCL(@"管理自选迁移记录…",@"Manage custom migrations…")];
-    [popup addItemWithTitle:SCL(@"应用管理选项…",@"App-managed storage options…")];
+    [popup addItemWithTitle:SCBilingual(@"选择其他文件或目录…",@"Choose another file or folder…")];
+    [popup addItemWithTitle:SCBilingual(@"管理自选迁移记录…",@"Manage custom migrations…")];
+    [popup addItemWithTitle:SCBilingual(@"应用管理选项…",@"App-managed storage options…")];
     pick.accessoryView=popup;
-    [pick addButtonWithTitle:SCL(@"继续",@"Continue")];[pick addButtonWithTitle:SCL(@"取消",@"Cancel")];
+    [pick addButtonWithTitle:SCBilingual(@"继续",@"Continue")];[pick addButtonWithTitle:SCBilingual(@"取消",@"Cancel")];
     if([pick runModal]!=NSAlertFirstButtonReturn)return;
     NSInteger choice=popup.indexOfSelectedItem;
     if(choice==5){
-        Message(SCL(@"对于 Xcode，请使用 Xcode 设置和 Apple 文档管理下载与模拟器；对于照片，请使用照片 App 和 Apple 的照片图库迁移指南；对于 Docker，请使用 Docker Desktop 设置中的磁盘映像位置。迁移前请退出相关应用并备份。", @"For Xcode, use Xcode settings and Apple documentation to manage downloads and simulators. For Photos, use Photos and Apple's library migration guide. For Docker, use Docker Desktop settings to change the disk image location. Quit the app and back up first."));return;
+        Message(SCBilingual(@"对于 Xcode，请使用 Xcode 设置和 Apple 文档管理下载与模拟器；对于照片，请使用照片 App 和 Apple 的照片图库迁移指南；对于 Docker，请使用 Docker Desktop 设置中的磁盘映像位置。迁移前请退出相关应用并备份。", @"For Xcode, use Xcode settings and Apple documentation to manage downloads and simulators. For Photos, use Photos and Apple's library migration guide. For Docker, use Docker Desktop settings to change the disk image location. Quit the app and back up first."));return;
     }
     NSString *source=nil,*key=nil;
     NSUserDefaults *defaults=NSUserDefaults.standardUserDefaults;
     if(choice<3){NSString *folder=folders[choice];source=[home stringByAppendingPathComponent:folder];key=[@"SCMigration." stringByAppendingString:folder];}
     else if(choice==3){
         NSOpenPanel *picker=[NSOpenPanel openPanel];picker.canChooseDirectories=YES;picker.canChooseFiles=YES;picker.allowsMultipleSelection=NO;
-        picker.message=SCL(@"选择普通文件或目录。请勿选择应用管理的资料库。",@"Choose an ordinary file or folder, not an app-managed library.");
+        picker.message=SCBilingual(@"选择普通文件或目录。请勿选择应用管理的资料库。",@"Choose an ordinary file or folder, not an app-managed library.");
         if([picker runModal]!=NSModalResponseOK)return;
         source=picker.URL.path;
         for(NSString *existingKey in defaults.dictionaryRepresentation){
@@ -288,11 +288,11 @@ void SCShowMigration(NSWindow *parent,void (^refresh)(void)){
         NSMutableArray *keys=[NSMutableArray array];
         for(NSString *candidate in defaults.dictionaryRepresentation)if([candidate hasPrefix:@"SCMigration.Custom."]&&[defaults.dictionaryRepresentation[candidate] isKindOfClass:NSDictionary.class]&&[defaults.dictionaryRepresentation[candidate][@"source"] isKindOfClass:NSString.class])[keys addObject:candidate];
         [keys sortUsingSelector:@selector(compare:)];
-        if(!keys.count){Message(SCL(@"没有自选迁移记录。",@"No custom migration records."));return;}
-        NSAlert *records=[NSAlert new];records.messageText=SCL(@"选择迁移记录",@"Choose a migration record");
+        if(!keys.count){Message(SCBilingual(@"没有自选迁移记录。",@"No custom migration records."));return;}
+        NSAlert *records=[NSAlert new];records.messageText=SCBilingual(@"选择迁移记录",@"Choose a migration record");
         NSPopUpButton *list=[[NSPopUpButton alloc]initWithFrame:NSMakeRect(0,0,420,28) pullsDown:NO];
         for(NSString *candidate in keys)[list addItemWithTitle:[defaults dictionaryForKey:candidate][@"source"]];
-        records.accessoryView=list;[records addButtonWithTitle:SCL(@"继续",@"Continue")];[records addButtonWithTitle:SCL(@"取消",@"Cancel")];
+        records.accessoryView=list;[records addButtonWithTitle:SCBilingual(@"继续",@"Continue")];[records addButtonWithTitle:SCBilingual(@"取消",@"Cancel")];
         if([records runModal]!=NSAlertFirstButtonReturn)return;
         key=keys[list.indexOfSelectedItem];source=[defaults dictionaryForKey:key][@"source"];
     }
@@ -300,38 +300,38 @@ void SCShowMigration(NSWindow *parent,void (^refresh)(void)){
     NSInteger action=0;
     if(!job){
         NSOpenPanel *panel=[NSOpenPanel openPanel];panel.canChooseDirectories=YES;panel.canChooseFiles=NO;
-        panel.message=SCL(@"选择本地目标父目录。程序会创建独立子目录。",@"Choose a local parent folder for the new destination directory.");
+        panel.message=SCBilingual(@"选择本地目标父目录。程序会创建独立子目录。",@"Choose a local parent folder for the new destination directory.");
         if([panel runModal]!=NSModalResponseOK||!panel.URL.path.length)return;
         NSString *uuid=NSUUID.UUID.UUIDString;
         job=@{@"uuid":uuid,@"source":source,@"destination":[panel.URL.path stringByAppendingPathComponent:[@"SysClean-" stringByAppendingString:uuid]]};
     }else{
-        NSAlert *pending=[NSAlert new];pending.messageText=SCL(@"已有迁移记录",@"Existing migration");
+        NSAlert *pending=[NSAlert new];pending.messageText=SCBilingual(@"已有迁移记录",@"Existing migration");
         pending.informativeText=[NSString stringWithFormat:@"%@\n→ %@\n%@",source,job[@"destination"],
-            SCL(@"回滚会恢复目标当前内容并保留副本。只有内容一致时才允许移除旧备份。",@"Restore copies back current data. Only a verified identical backup can be moved to Trash.")];
-        [pending addButtonWithTitle:SCL(@"取消",@"Cancel")];[pending addButtonWithTitle:SCL(@"恢复原路径",@"Restore")];
-        [pending addButtonWithTitle:SCL(@"核对并回收备份",@"Verify and trash backup")];
+            SCBilingual(@"回滚会恢复目标当前内容并保留副本。只有内容一致时才允许移除旧备份。",@"Restore copies back current data. Only a verified identical backup can be moved to Trash.")];
+        [pending addButtonWithTitle:SCBilingual(@"取消",@"Cancel")];[pending addButtonWithTitle:SCBilingual(@"恢复原路径",@"Restore")];
+        [pending addButtonWithTitle:SCBilingual(@"核对并回收备份",@"Verify and trash backup")];
         NSModalResponse answer=[pending runModal];if(answer!=NSAlertSecondButtonReturn&&answer!=NSAlertThirdButtonReturn)return;
         action=answer==NSAlertSecondButtonReturn?1:2;
     }
     NSAlert *confirm=[NSAlert new];
-    confirm.messageText=action==0?SCL(@"确认迁移并切换目录？",@"Migrate and redirect this folder?"):
-        action==1?SCL(@"确认恢复原目录？",@"Restore this folder?"):SCL(@"确认将旧备份移入废纸篓？",@"Move the old backup to Trash?");
+    confirm.messageText=action==0?SCBilingual(@"确认迁移并切换目录？",@"Migrate and redirect this folder?"):
+        action==1?SCBilingual(@"确认恢复原目录？",@"Restore this folder?"):SCBilingual(@"确认将旧备份移入废纸篓？",@"Move the old backup to Trash?");
     confirm.informativeText=[NSString stringWithFormat:@"%@\n%@\n%@.SysClean-%@",source,job[@"destination"],source,job[@"uuid"]];
-    [confirm addButtonWithTitle:SCL(@"取消",@"Cancel")];[confirm addButtonWithTitle:SCL(@"确认",@"Confirm")];
+    [confirm addButtonWithTitle:SCBilingual(@"取消",@"Cancel")];[confirm addButtonWithTitle:SCBilingual(@"确认",@"Confirm")];
     if([confirm runModal]!=NSAlertSecondButtonReturn)return;
-    NSAlert *wait=[NSAlert new];wait.messageText=SCL(@"正在核验并处理文件…",@"Verifying and processing files…");
+    NSAlert *wait=[NSAlert new];wait.messageText=SCBilingual(@"正在核验并处理文件…",@"Verifying and processing files…");
     NSProgressIndicator *spinner=[[NSProgressIndicator alloc]initWithFrame:NSMakeRect(0,0,350,20)];
     spinner.indeterminate=YES;[spinner startAnimation:nil];wait.accessoryView=spinner;
     SCCancellationToken *token=[SCCancellationToken new];
     SCMigrationCancelTarget *cancelTarget=[SCMigrationCancelTarget new];cancelTarget.token=token;
-    NSButton *cancelButton=[wait addButtonWithTitle:SCL(@"取消",@"Cancel")];
+    NSButton *cancelButton=[wait addButtonWithTitle:SCBilingual(@"取消",@"Cancel")];
     cancelButton.target=cancelTarget;cancelButton.action=@selector(cancel:);
     [wait beginSheetModalForWindow:parent completionHandler:nil];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY,0),^{@autoreleasepool{
         NSThread.currentThread.threadDictionary[@"SCMigrationCancel"]=token;
         NSString *result=Transfer(source,key,job,action,policy);
         [NSThread.currentThread.threadDictionary removeObjectForKey:@"SCMigrationCancel"];
-        if(token.cancelled)result=[result stringByAppendingString:SCL(@"\n已请求取消；请查看迁移记录并保留现有副本。",@"\nCancellation requested; review the migration record and retain existing copies.")];
+        if(token.cancelled)result=[result stringByAppendingString:SCBilingual(@"\n已请求取消；请查看迁移记录并保留现有副本。",@"\nCancellation requested; review the migration record and retain existing copies.")];
         SCAppendHistory(@{@"page":@"空间迁移",@"path":source,@"timestamp":NSDate.date.description,@"result":result},NULL);
         dispatch_async(dispatch_get_main_queue(),^{
             (void)cancelTarget;[parent endSheet:wait.window];if(refresh)refresh();Message(result);
