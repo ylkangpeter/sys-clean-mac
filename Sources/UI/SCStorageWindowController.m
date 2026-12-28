@@ -953,7 +953,7 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
 }
 - (void)presentPlan:(NSDictionary *)plan{
     NSArray *valid=plan[@"targets"]?:@[],*skipped=plan[@"skipped"]?:@[];
-    if(!valid.count){SCTrashInvalidatePreview();[self alert:SCL(@"ui.no.previewable.items") info:plan[@"detail"]?:SCL(@"ui.selected.items.may.have.changed.scan.again")];return;}
+    if(!valid.count&&!skipped.count){SCTrashInvalidatePreview();[self alert:SCL(@"ui.no.previewable.items") info:plan[@"detail"]?:SCL(@"ui.selected.items.may.have.changed.scan.again")];return;}
     uint64_t allocated=0;NSMutableArray *lines=[NSMutableArray array];
     for(NSDictionary *r in valid){
         uint64_t m=[r[@"allocated"] unsignedLongLongValue];allocated=UINT64_MAX-allocated<m?UINT64_MAX:allocated+m;
@@ -1286,6 +1286,10 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
             [entry[@"cancelled"] boolValue]?SCL(@"common.yes"):SCL(@"common.no"),SCHistoryResultLabel(entry)];
         if([entry[@"metadataOnly"] boolValue])detail=[detail stringByAppendingFormat:@"\n%@",
             [NSString stringWithFormat:SCL(@"history.metadata_summary"),SizeText(entry[@"logicalBytes"]),SizeText(entry[@"allocatedBytes"])]];
+        if([entry[@"page"] isEqual:@"page.trash_restore"]&&[entry[@"review"] isKindOfClass:NSDictionary.class]&&[entry[@"review"][@"destination"] isKindOfClass:NSString.class])
+            detail=[detail stringByAppendingFormat:@"\n%@",[NSString stringWithFormat:SCL(@"journal.restore_destination"),entry[@"review"][@"destination"]]];
+        if([entry[@"page"] isEqual:@"page.trash_delete"]&&[entry[@"review"] isKindOfClass:NSDictionary.class]&&[entry[@"review"][@"plannedCount"] isKindOfClass:NSNumber.class])
+            detail=[detail stringByAppendingFormat:@"\n%@",[NSString stringWithFormat:SCL(@"journal.deletion_count"),entry[@"review"][@"plannedCount"]]];
         BOOL pending=SCTrashJournalNeedsReview(entry);
         if(pending)detail=[detail stringByAppendingFormat:@"\n%@",SCL(@"journal.review_note")];
         NSMutableDictionary *row=[@{@"name":name,@"category":SCCategoryHistory,
@@ -1304,7 +1308,10 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
     NSDictionary *record=self.visible[selected][@"journalRecord"];
     if(!SCTrashJournalNeedsReview(record))return;
     NSAlert *a=[NSAlert new];a.messageText=SCL(@"journal.review_action");
-    a.informativeText=[NSString stringWithFormat:SCL(@"journal.review_confirm"),record[@"path"]?:@""];
+    NSString *reviewPath=record[@"path"]?:@"";
+    if([record[@"page"] isEqual:@"page.trash_restore"]&&[record[@"review"][@"destination"] isKindOfClass:NSString.class])
+        reviewPath=[reviewPath stringByAppendingFormat:@"\n%@",[NSString stringWithFormat:SCL(@"journal.restore_destination"),record[@"review"][@"destination"]]];
+    a.informativeText=[NSString stringWithFormat:SCL(@"journal.review_confirm"),reviewPath];
     [a addButtonWithTitle:SCL(@"journal.acknowledge")];[a addButtonWithTitle:SCL(@"ui.cancel")];
     [a beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response){
         if(response!=NSAlertFirstButtonReturn)return;

@@ -164,7 +164,7 @@ static BOOL ChainOK(Store f,NSString *home){
       DirOK(f.support,getuid(),NO)&&Same(f.lib,"Application Support",f.support)&&SameFS(f.lib,f.support)&&
       DirOK(f.data,getuid(),YES)&&Same(f.support,"SysClean",f.data)&&SameFS(f.support,f.data);
 }
-static BOOL OpenStore(BOOL write,const char *name,Store *out,NSString **error){
+static BOOL OpenStoreWithLock(BOOL write,const char *name,Store *out,NSString **error,BOOL useFlock){
     Store f={-1,-1,-1,-1,-1,-1,-1,name};NSString *home=SCCurrentHome();NSNumber *internal=nil;struct stat st;
     if(!home||![[NSURL fileURLWithPath:home] getResourceValue:&internal forKey:NSURLVolumeIsInternalKey error:NULL]||!internal.boolValue)goto fail;
     f.root=open("/",flags);if(!DirOK(f.root,0,NO))goto fail;
@@ -184,10 +184,11 @@ static BOOL OpenStore(BOOL write,const char *name,Store *out,NSString **error){
         f.file=openat(f.data,name,(write?O_RDWR:O_RDONLY)|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC);
     }else if(errno==ENOENT&&write)f.file=openat(f.data,name,O_RDWR|O_CREAT|O_EXCL|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC,0600);
     else if(errno==ENOENT&&!write){Close(f);return NO;}
-    if(!FileOK(f)||!ChainOK(f,home)||flock(f.file,(write?LOCK_EX:LOCK_SH)|LOCK_NB)<0||!FileOK(f)||!ChainOK(f,home))goto fail;
+    if(!FileOK(f)||!ChainOK(f,home)||(useFlock&&flock(f.file,(write?LOCK_EX:LOCK_SH)|LOCK_NB)<0)||!FileOK(f)||!ChainOK(f,home))goto fail;
     *out=f;return YES;
 fail: if(error)*error=@"历史文件路径、权限、身份或锁无法验证，已停止历史操作。";Close(f);return NO;
 }
+static BOOL OpenStore(BOOL write,const char *name,Store *out,NSString **error){return OpenStoreWithLock(write,name,out,error,YES);}
 // Protection metadata is kept separately from defaults, so a missing defaults
 // value after initialization is an error, rather than an empty allowlist.
 static NSData *ProtectionDigest(NSArray *list) {
@@ -413,23 +414,52 @@ static BOOL JournalUnsigned(id raw){
 static BOOL JournalPath(id raw){
     return [raw isKindOfClass:NSString.class]&&[raw hasPrefix:@"/"]&&![raw isEqual:@"/"]&&
       [raw lengthOfBytesUsingEncoding:NSUTF8StringEncoding]<=2048&&
-      [raw isEqual:[raw stringByStandardizingPath]]&&
+      [raw isEqual:[NSString pathWithComponents:[raw pathComponents]]]&&
+      ![[raw pathComponents] containsObject:@"."]&&![[raw pathComponents] containsObject:@".."]&&
       [raw rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location==NSNotFound;
+}
+static BOOL JournalPage(id page){
+    return [@[@"page.review",@"page.trash_delete",@"page.trash_restore"] containsObject:page?:@""];
+}
+static BOOL JournalSuccess(NSString *page,id code){
+    return [page isEqual:@"page.review"]?[code isEqual:@"moved"]:
+        [page isEqual:@"page.trash_delete"]?[code isEqual:@"deleted"]:
+        [page isEqual:@"page.trash_restore"]?[@[@"restored",@"copied"] containsObject:code?:@""]:NO;
+}
+static BOOL JournalTerminal(NSString *page,id code){
+    return JournalSuccess(page,code)||[@[@"failed",@"uncertain"] containsObject:code?:@""];
+}
+// New Trash operations carry their exact confirmation or destination in the
+// pending event, not a second best-effort history row. Old v1 cleanup chains
+// have no review field. Older applications reject unfamiliar pages safely.
+static BOOL JournalReviewValid(NSString *page,id review){
+    if([page isEqual:@"page.review"])return review==nil;
+    if(![review isKindOfClass:NSDictionary.class])return NO;
+    if([page isEqual:@"page.trash_restore"])
+        return [review count]==1&&JournalPath(review[@"destination"]);
+    if(![page isEqual:@"page.trash_delete"]||[review count]!=2||!JournalUnsigned(review[@"plannedCount"])||
+       [review[@"plannedCount"] unsignedLongLongValue]<1||[review[@"plannedCount"] unsignedLongLongValue]>100000)return NO;
+    id times=review[@"confirmations"];
+    if(![times isKindOfClass:NSArray.class]||[times count]!=2)return NO;
+    for(id t in times)if(![t isKindOfClass:NSNumber.class]||CFGetTypeID((__bridge CFTypeRef)t)==CFBooleanGetTypeID()||
+        !isfinite([t doubleValue])||[t doubleValue]<0)return NO;
+    return [times[0] doubleValue]<=[times[1] doubleValue];
 }
 static BOOL JournalValidUsingFormatter(NSDictionary *r,NSISO8601DateFormatter *formatter){
     if(!SafeHistoryRecord(r)||!JournalMarked(r))return NO;
     static NSSet *keys;static dispatch_once_t once;
     dispatch_once(&once,^{keys=[NSSet setWithArray:@[@"journalVersion",@"journalID",@"planID",@"path",@"page",
       @"timestamp",@"outcome",@"movedBytes",@"count",@"issues",@"cancelled"]];});
-    if(![[NSSet setWithArray:r.allKeys] isEqualToSet:keys]||
+    NSSet *expected=[r[@"page"] isEqual:@"page.review"]?keys:[keys setByAddingObject:@"review"];
+    if(![[NSSet setWithArray:r.allKeys] isEqualToSet:expected]||
         !JournalUnsigned(r[@"journalVersion"])||![r[@"journalVersion"] isEqualToNumber:@1]||
         !JournalUUID(r[@"journalID"])||!JournalUUID(r[@"planID"])||!JournalPath(r[@"path"])||
-        ![r[@"page"] isEqual:@"page.review"]||![r[@"count"] isEqualToNumber:@1]||
+        !JournalPage(r[@"page"])||!JournalReviewValid(r[@"page"],r[@"review"])||![r[@"count"] isEqualToNumber:@1]||
         ![r[@"issues"] isEqualToNumber:@0]||![r[@"cancelled"] isEqualToNumber:@NO]||
         !JournalUnsigned(r[@"movedBytes"]))return NO;
     id code=r[@"outcome"];
-    if(![@[@"pending",@"moved",@"failed",@"uncertain",@"reviewed"] containsObject:code?:@""]||
-        (![code isEqual:@"moved"]&&![r[@"movedBytes"] isEqualToNumber:@0]))return NO;
+    if(!(JournalTerminal(r[@"page"],code)||[@[@"pending",@"reviewed"] containsObject:code?:@""])||
+        (!JournalSuccess(r[@"page"],code)&&![r[@"movedBytes"] isEqualToNumber:@0]))return NO;
     return [r[@"timestamp"] length]<=128&&[formatter dateFromString:r[@"timestamp"]]!=nil;
 }
 static BOOL JournalValid(NSDictionary *record){
@@ -461,10 +491,11 @@ static NSDictionary *ParseJournal(NSData *data){
             if(!previous){
                 if(![state isEqual:@"pending"])return nil;
             }else{
-                if(![r[@"path"] isEqual:previous[@"path"]]||![r[@"planID"] isEqual:previous[@"planID"]])return nil;
+                if(![r[@"path"] isEqual:previous[@"path"]]||![r[@"planID"] isEqual:previous[@"planID"]]||![r[@"page"] isEqual:previous[@"page"]]||
+                   (r[@"review"]&&![r[@"review"] isEqual:previous[@"review"]]))return nil;
                 NSString *prior=previous[@"outcome"];
                 if([prior isEqual:@"pending"]){
-                    if(![@[@"moved",@"failed",@"uncertain",@"reviewed"] containsObject:state])return nil;
+                    if(!JournalTerminal(r[@"page"],state)&&![state isEqual:@"reviewed"])return nil;
                 }else if([prior isEqual:@"uncertain"]){
                     if(![state isEqual:@"reviewed"])return nil;
                 }else return nil;
@@ -502,10 +533,11 @@ static NSData *JournalLine(NSDictionary *record){
     NSMutableData *line=[json mutableCopy];[line appendBytes:"\n" length:1];
     return [line copy];
 }
-static NSDictionary *JournalRecord(NSString *ident,NSString *planID,NSString *path,NSString *outcome,uint64_t movedBytes){
-    return @{@"journalVersion":@1,@"journalID":ident?:@"",@"planID":planID?:@"",
-      @"path":path?:@"",@"page":@"page.review",@"timestamp":SCHistoryTimestampNow(),
-      @"outcome":outcome?:@"",@"movedBytes":@(movedBytes),@"count":@1,@"issues":@0,@"cancelled":@NO};
+static NSDictionary *JournalRecord(NSString *ident,NSString *planID,NSString *path,NSString *page,NSDictionary *review,NSString *outcome,uint64_t movedBytes){
+    NSMutableDictionary *r=[@{@"journalVersion":@1,@"journalID":ident?:@"",@"planID":planID?:@"",
+      @"path":path?:@"",@"page":page?:@"",@"timestamp":SCHistoryTimestampNow(),
+      @"outcome":outcome?:@"",@"movedBytes":@(movedBytes),@"count":@1,@"issues":@0,@"cancelled":@NO} mutableCopy];
+    if(review)r[@"review"]=review;return [r copy];
 }
 static BOOL JournalAppend(Store f,NSData *line){
     struct stat before,after;
@@ -529,10 +561,18 @@ static BOOL JournalAppend(Store f,NSData *line){
 @implementation SCTrashJournalTransaction
 -(void)dealloc {if(_open)Close(_store);}
 @end
+static SCTrashJournalTransaction *SCTrashJournalBeginForPage(NSString *planID,NSString *path,NSString *page,NSDictionary *review,NSString **error);
 SCTrashJournalTransaction *SCTrashJournalBegin(NSString *planID,NSString *path,NSString **error){
+    return SCTrashJournalBeginForPage(planID,path,@"page.review",nil,error);
+}
+SCTrashJournalTransaction *SCTrashJournalBeginOperation(NSString *planID,NSString *path,NSString *page,NSDictionary *review,NSString **error){
+    return SCTrashJournalBeginForPage(planID,path,page,review,error);
+}
+static SCTrashJournalTransaction *SCTrashJournalBeginForPage(NSString *planID,NSString *path,NSString *page,NSDictionary *review,NSString **error){
     if(error)*error=nil;
+    if(!JournalPage(page)||!JournalReviewValid(page,review)){if(error)*error=SCL(@"journal.invalid_target");return nil;}
     if(!MaintainHistory([NSDate date],SCHistoryAutoRetentionEnabled()?SCHistoryDays():0,SCHistoryCapacity()-3*4097,NULL,error))return nil;
-    NSDictionary *pending=JournalRecord(NSUUID.UUID.UUIDString,planID,path,@"pending",0);
+    NSDictionary *pending=JournalRecord(NSUUID.UUID.UUIDString,planID,path,page,review,@"pending",0);
     NSData *line=JournalLine(pending);
     if(!line){if(error)*error=SCL(@"journal.invalid_target");return nil;}
     Store f;
@@ -565,8 +605,8 @@ BOOL SCTrashJournalFinish(SCTrashJournalTransaction *tx,NSString *outcome,uint64
     @synchronized(tx){
         if(!tx->_open){if(error)*error=SCL(@"journal.finish_failed");return NO;}
         NSDictionary *prior=tx->_pending;
-        NSDictionary *record=JournalRecord(prior[@"journalID"],prior[@"planID"],prior[@"path"],outcome,movedBytes);
-        NSData *line=[@[@"moved",@"failed",@"uncertain"] containsObject:outcome?:@""]?JournalLine(record):nil;
+        NSDictionary *record=JournalRecord(prior[@"journalID"],prior[@"planID"],prior[@"path"],prior[@"page"],prior[@"review"],outcome,movedBytes);
+        NSData *line=JournalTerminal(prior[@"page"],outcome)?JournalLine(record):nil;
         struct stat current;NSData *data=ReadHistoryData(tx->_store,&current,error);
         NSDictionary *parsed=ParseJournal(data);
         BOOL ok=parsed&&HistoryStatMatches(current,tx->_pendingStat)&&EndsInNewline(data)&&[parsed[@"latest"][prior[@"journalID"]] isEqual:prior]&&
@@ -590,7 +630,7 @@ BOOL SCTrashJournalAcknowledge(NSString *journalID,NSString *expectedOutcome,NSS
     BOOL valid=parsed&&SCTrashJournalNeedsReview(record)&&[record[@"outcome"] isEqual:expectedOutcome];
     BOOL ok=NO;
     if(valid){
-        NSData *line=JournalLine(JournalRecord(journalID,record[@"planID"],record[@"path"],@"reviewed",0));
+        NSData *line=JournalLine(JournalRecord(journalID,record[@"planID"],record[@"path"],record[@"page"],record[@"review"],@"reviewed",0));
         ok=JournalAppend(f,WithLineBoundary(data,line));
     }
     Close(f);
@@ -1003,7 +1043,12 @@ static BOOL RecoveryStoreOK(Store store,BOOL synthetic){
 }
 static NSDictionary *RecoveryWithStore(NSString *path,NSString *source,NSString *batch,Store store,NSString *dbPath,BOOL synthetic){
     NSString *identity=RecoveryIdentity(path);
-    if(!identity || !RecoveryStoreOK(store,synthetic))return nil;
+    if(!identity || !RecoveryStoreOK(store,synthetic)){
+#ifdef SC_STORAGE_TESTING
+        if(synthetic)fprintf(stderr,"Recovery fixture initial identity=%d store=%d\n",identity!=nil,RecoveryStoreOK(store,synthetic));
+#endif
+        return nil;
+    }
     // Permit SQLite crash recovery only through private, single-link sidecars.
     struct stat database;
     if(fstat(store.file,&database))return nil;
@@ -1017,7 +1062,9 @@ static NSDictionary *RecoveryWithStore(NSString *path,NSString *source,NSString 
     }
     sqlite3 *db=NULL;sqlite3_stmt *q=NULL;NSDictionary *result=nil;
     if(sqlite3_open_v2(dbPath.fileSystemRepresentation,&db,source?SQLITE_OPEN_READWRITE:SQLITE_OPEN_READONLY,NULL)==SQLITE_OK&&RecoveryStoreOK(store,synthetic)){
-        BOOL schemaOK=!source || sqlite3_exec(db,"CREATE TABLE IF NOT EXISTS items(path TEXT PRIMARY KEY, identity TEXT, source TEXT,batch TEXT,time REAL)",NULL,NULL,NULL)==SQLITE_OK;
+        BOOL schemaOK=!source || (sqlite3_exec(db,"PRAGMA synchronous=FULL",NULL,NULL,NULL)==SQLITE_OK&&
+            sqlite3_exec(db,"PRAGMA fullfsync=ON",NULL,NULL,NULL)==SQLITE_OK&&
+            sqlite3_exec(db,"CREATE TABLE IF NOT EXISTS items(path TEXT PRIMARY KEY, identity TEXT, source TEXT,batch TEXT,time REAL)",NULL,NULL,NULL)==SQLITE_OK);
         const char *sql=source?"INSERT OR REPLACE INTO items VALUES(?,?,?,?,?)":"SELECT source,batch,time FROM items WHERE path=? AND identity=?";
         if(schemaOK && sqlite3_prepare_v2(db,sql,-1,&q,NULL)==SQLITE_OK &&
            sqlite3_bind_text(q,1,path.UTF8String,-1,SQLITE_TRANSIENT)==SQLITE_OK &&
@@ -1042,20 +1089,31 @@ static NSDictionary *RecoveryWithStore(NSString *path,NSString *source,NSString 
             }
         }
     }
+    #ifdef SC_STORAGE_TESTING
+    if(synthetic&&!result)fprintf(stderr,"Recovery fixture SQLite result: %d (%d)\n",db?sqlite3_errcode(db):-1,db?sqlite3_extended_errcode(db):-1);
+#endif
     sqlite3_finalize(q);if(db && sqlite3_close(db)!=SQLITE_OK)result=nil;
-    if(!RecoveryStoreOK(store,synthetic)||![identity isEqual:RecoveryIdentity(path)])result=nil;
+    if((source&&(fsync(store.file)||fsync(store.data)))||!RecoveryStoreOK(store,synthetic)||![identity isEqual:RecoveryIdentity(path)]){
+#ifdef SC_STORAGE_TESTING
+        if(synthetic)fprintf(stderr,"Recovery fixture binding changed.\n");
+#endif
+        result=nil;
+    }
     return result;
 }
 static NSDictionary *RecoveryEntry(NSString *path,NSString *source,NSString *batch){
     Store store;
     NSString *failure=nil;
-    if(!OpenStore(source!=nil,"Recovery.sqlite",&store,&failure))return !source&&!failure?@{}:nil;
+    // SQLite itself supplies transaction locking. A second flock on the same
+    // database can conflict with its Darwin VFS locks; retain the descriptor
+    // and no-follow identity checks but never acquire a second database lock.
+    if(!OpenStoreWithLock(source!=nil,"Recovery.sqlite",&store,&failure,NO))return !source&&!failure?@{}:nil;
     NSString *dbPath=[SCCurrentHome() stringByAppendingPathComponent:@"Library/Application Support/SysClean/Recovery.sqlite"];
     NSDictionary *result=RecoveryWithStore(path,source,batch,store,dbPath,NO);
     Close(store);return result;
 }
 BOOL SCRecoveryRecord(NSString *original,NSString *destination,NSString *batch){
-    return [original isKindOfClass:NSString.class]&&original.isAbsolutePath&&[batch isKindOfClass:NSString.class]&&batch.length&&RecoveryEntry(destination,original,batch)!=nil;
+    return JournalPath(original)&&JournalPath(destination)&&[batch isKindOfClass:NSString.class]&&batch.length&&RecoveryEntry(destination,original,batch)!=nil;
 }
 NSDictionary *SCRecoveryLookup(NSString *destination){return RecoveryEntry(destination,nil,nil);}
 #ifdef SC_STORAGE_TESTING
@@ -1065,7 +1123,9 @@ NSDictionary *SCRecoveryInDirectoryForTest(NSString *directory,NSString *path,NS
     if(store.data<0)return nil;
     store.file=openat(store.data,store.name,(source?O_RDWR|O_CREAT:O_RDONLY)|O_NOFOLLOW|O_CLOEXEC,0600);
     NSDictionary *result=nil;
-    if(FileOK(store)&&flock(store.file,(source?LOCK_EX:LOCK_SH)|LOCK_NB)==0)
+    struct stat fixture;
+    if(DirOK(store.data,getuid(),YES)&&!lstat(directory.fileSystemRepresentation,&fixture)&&
+       ![directory isEqual:@"/"]&&[path.stringByDeletingLastPathComponent isEqual:directory]&&FileOK(store))
         result=RecoveryWithStore(path,source,batch,store,[directory stringByAppendingPathComponent:@"Recovery.sqlite"],YES);
     Close(store);return result;
 }

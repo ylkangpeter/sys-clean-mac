@@ -38,6 +38,20 @@ int main(void){@autoreleasepool{
     CHECK([SCMigrationTestResume(URL(source),URL(dest),URL(fixture),NO,[SCCancellationToken new])[@"status"] isEqual:@"rejected"]);
     NSDictionary *isolated=SCMigrationIsolateCopy(resume,YES);CHECK([isolated[@"status"] isEqual:@"isolated"]);CHECK([isolated[@"createdPath"] hasPrefix:[dest stringByAppendingString:@"/SysClean-Recovery-"]]);CHECK(Content([isolated[@"createdPath"] stringByAppendingPathComponent:@"a.txt"],"abc",3));CHECK(Content(a,"abc",3));CHECK([SCMigrationIsolateCopy(ok,YES)[@"status"] isEqual:@"rejected"]);
     CHECK([SCMigrationTestResume(URL(source),URL(dest),URL(fixture),YES,[SCCancellationToken new])[@"status"] isEqual:@"rejected"]);
+    // A v1 receipt from the pre-attribute implementation remains recognizable
+    // but can never be presented as a v2 full-metadata migration.
+    NSString *legacyDest=Dir(fixture,@"legacy-dest");NEED(legacyDest);
+    NSDictionary *legacyCopy=Copy(source,legacyDest,YES,NSUIntegerMax);NEED([legacyCopy[@"status"] isEqual:@"verified"]);
+    NSString *generatedName=[legacyCopy[@"createdPath"] lastPathComponent];
+    NSString *identifier=[generatedName substringFromIndex:[@"SysClean-Copy-" length]];
+    NSString *receiptPath=[legacyDest stringByAppendingPathComponent:[NSString stringWithFormat:@"SysClean-Migration-%@.json",identifier]];
+    NSMutableDictionary *receipt=[[NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfFile:receiptPath] options:0 error:NULL] mutableCopy];
+    NEED([receipt[@"version"] isEqual:@2]);receipt[@"version"]=@1;
+    NSData *legacyReceiptData=[NSJSONSerialization dataWithJSONObject:receipt options:0 error:NULL];
+    int receiptFD=open(receiptPath.fileSystemRepresentation,O_WRONLY|O_TRUNC|O_NOFOLLOW|O_CLOEXEC);
+    NEED(receiptFD>=0&&write(receiptFD,legacyReceiptData.bytes,legacyReceiptData.length)==(ssize_t)legacyReceiptData.length&&fsync(receiptFD)==0);close(receiptFD);
+    NSDictionary *legacyResume=SCMigrationTestResume(URL(source),URL(legacyDest),URL(fixture),YES,[SCCancellationToken new]);
+    CHECK([legacyResume[@"status"] isEqual:@"verified"]);CHECK([legacyResume[@"legacyReceipt"] boolValue]);CHECK(![legacyResume[@"metadataVerified"] boolValue]);
     NSDictionary *failed=Copy(source,partial,YES,1);CHECK([failed[@"status"] isEqual:@"partial"]);CHECK([failed[@"verifiedFiles"] isEqual:@1]);CHECK([failed[@"recoveryAvailable"] boolValue]);CHECK(![failed[@"journalSaved"] boolValue]);CHECK([SCMigrationTestResume(URL(source),URL(partial),URL(fixture),YES,[SCCancellationToken new])[@"status"] isEqual:@"rejected"]);CHECK(Content(a,"abc",3));CHECK([SCMigrationIsolateCopy(failed,YES)[@"status"] isEqual:@"isolated"]);
     NSDictionary *changed=Copy(source,altered,YES,NSUIntegerMax);CHECK([changed[@"status"] isEqual:@"verified"]);NSString *extra=[changed[@"createdPath"] stringByAppendingPathComponent:@"added.txt"];NEED(File(extra,"user",4));CHECK([SCMigrationIsolateCopy(changed,YES)[@"status"] isEqual:@"rejected"]);CHECK([SCMigrationTestResume(URL(source),URL(altered),URL(fixture),YES,[SCCancellationToken new])[@"status"] isEqual:@"rejected"]);CHECK(Content(extra,"user",4));
     NSString *npmRoot=Dir(fixture,@".npm"),*npmCache=Dir(npmRoot,@"_cacache"),*npmDest=Dir(fixture,@"npm-dest");NEED(npmRoot&&npmCache&&npmDest);

@@ -84,7 +84,7 @@ static BOOL SCAppNoOpenEvidence(NSString *path,SCCancellationToken *token){
     return ok&&eof&&reaped&&WIFEXITED(status)&&WEXITSTATUS(status)==1;
 }
 static NSDictionary *SCAppReview(NSDictionary *row,NSArray *protections,SCCancellationToken *token){
-    if(token.isCancelled||!SCAppTrashCandidate(row)||!SCManagementAllowsOrdinaryMigration(token))return nil;
+    if(token.isCancelled||!SCAppTrashCandidate(row)||!SCManagementAllowsOrdinaryMigration(token)||!SCInspectionVersionRemovalAllowed(row,protections,token))return nil;
     NSDictionary *first=SCInspectionUserAppFingerprint(row,protections,token);
     if(!first||!SCAppNotObservedRunning(row)||!SCAppNoOpenEvidence(row[@"path"],token))return nil;
     NSDictionary *second=SCInspectionUserAppFingerprint(row,protections,token);

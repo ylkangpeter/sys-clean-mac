@@ -67,7 +67,7 @@ static int LocalStorageTests(void) { @autoreleasepool {
     damaged=NO;result=SCStorageRecentHistoryForTest(fd,2400000,2*1024*1024,&damaged);
     Require(result!=nil&&result.length<=2*1024*1024&&result.length>2000000,@"bounded oversized history");
     close(fd);
-    char fixture[]="/tmp/sc-recovery-test-XXXXXX";
+    char fixture[]="/private/tmp/sc-recovery-test-XXXXXX";
     Require(mkdtemp(fixture)!=NULL,@"recovery fixture");
     NSString *dir=[NSString stringWithUTF8String:fixture];
     NSString *item=[dir stringByAppendingPathComponent:@"item"];
@@ -90,13 +90,26 @@ static int LocalStorageTests(void) { @autoreleasepool {
     Require(SCRecoveryInDirectoryForTest(dir,item,@"/other/item",batch2)!=nil,@"record replacement");
     recovery=SCRecoveryInDirectoryForTest(dir,item,nil,nil);
     Require([recovery[@"originalPath"] isEqual:@"/other/item"]&&[recovery[@"batch"] isEqual:batch2],@"replacement receives new metadata");
+    // A record write must fail without changing an existing record if the
+    // validated private database is not writable.
+    Require(!chmod(db.fileSystemRepresentation,0400),@"database read-only fixture");
+    Require(!SCRecoveryInDirectoryForTest(dir,item,@"/cannot-write",NSUUID.UUID.UUIDString),@"record write denied");
+    Require(!chmod(db.fileSystemRepresentation,0600),@"restore private fixture permissions");
+    Require([SCRecoveryInDirectoryForTest(dir,item,nil,nil) isEqual:recovery],@"failed write cannot replace record");
+    NSString *corruptDir=[dir stringByAppendingPathComponent:@"corrupt"];
+    Require(!mkdir(corruptDir.fileSystemRepresentation,0700),@"create private corrupt DB fixture");
+    NSString *corruptItem=[corruptDir stringByAppendingPathComponent:@"item"];
+    Require([[NSData data] writeToFile:corruptItem atomically:NO],@"create corrupt DB item");
+    int corrupt=open([[corruptDir stringByAppendingPathComponent:@"Recovery.sqlite"] fileSystemRepresentation],O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW,0600);
+    Require(corrupt>=0&&write(corrupt,"not a SQLite database",21)==21,@"write synthetic corrupt DB");close(corrupt);
+    Require(!SCRecoveryInDirectoryForTest(corruptDir,corruptItem,nil,nil),@"corrupt DB is not a missing record");
     NSString *link=[dir stringByAppendingPathComponent:@"db-link"];
     Require(linkat(AT_FDCWD,db.fileSystemRepresentation,AT_FDCWD,link.fileSystemRepresentation,0)==0,@"hard link database fixture");
     Require(SCRecoveryInDirectoryForTest(dir,item,nil,nil)==nil,@"reject linked database");
     Require(unlink(link.fileSystemRepresentation)==0&&unlink(db.fileSystemRepresentation)==0,@"remove database fixture");
     Require(symlink(item.fileSystemRepresentation,db.fileSystemRepresentation)==0,@"symlink database fixture");
     Require(SCRecoveryInDirectoryForTest(dir,item,nil,nil)==nil,@"reject symlink database");
-    Require(unlink(db.fileSystemRepresentation)==0&&unlink(item.fileSystemRepresentation)==0&&rmdir(fixture)==0,@"clean recovery fixture");
+    // Synthetic fixture retained; no broad or recursive cleanup.
     NSLog(@"SCStorage tests passed");
 }return 0;}
 
@@ -193,6 +206,24 @@ static void TestJournal(NSDate *now,NSDate *since){
     assert(!SCStorageTestHistoryDisplay(torn)&&!SCStorageTestJournalAllowsMove(torn));
     NSMutableData *damaged=[data mutableCopy];[damaged appendBytes:"{" length:1];
     assert(!SCStorageTestHistoryDisplay(damaged)&&!SCStorageTestJournalAllowsClear(damaged));
+    // New operation kinds retain their reviewed parameters throughout the
+    // chain and do not accept another operation's success state.
+    for(NSString *page in @[@"page.trash_delete",@"page.trash_restore"]){
+        NSMutableDictionary *intent=[pending mutableCopy];intent[@"page"]=page;
+        NSDictionary *review=[page isEqual:@"page.trash_delete"]?@{@"confirmations":@[@1,@2],@"plannedCount":@2}:@{@"destination":@"/synthetic-root/restored"};
+        intent[@"review"]=review;
+        NSMutableDictionary *terminal=[intent mutableCopy];terminal[@"outcome"]=[page isEqual:@"page.trash_delete"]?@"deleted":@"restored";
+        terminal[@"movedBytes"]=@5;
+        NSData *operation=FixtureJSONL(@[intent,terminal]);
+        assert(SCStorageTestJournalAllowsMove(operation)&&!SCTrashJournalNeedsReview(SCStorageTestHistoryDisplay(operation).firstObject));
+        assert(![SCHistoryPageLabel(page) isEqual:SCL(@"common.unknown")]);
+        assert(![SCHistoryResultLabel(terminal) isEqual:SCL(@"history.unknown_result")]);
+        assert(!SCStorageTestJournalAllowsMove(FixtureJSONL(@[intent])));
+        terminal[@"outcome"]=@"moved";
+        assert(!SCStorageTestHistoryDisplay(FixtureJSONL(@[intent,terminal])));
+        terminal[@"outcome"]=@"failed";terminal[@"movedBytes"]=@0;terminal[@"review"]=@{};
+        assert(!SCStorageTestHistoryDisplay(FixtureJSONL(@[intent,terminal])));
+    }
     // Explicit acknowledgement API rejects fabricated IDs or invalid status;
     // SCCurrentHome is nil in this test, so no production history is reached.
     assert(!SCTrashJournalAcknowledge(@"invalid",@"pending",NULL));

@@ -29,6 +29,10 @@
 #import <dispatch/dispatch.h>
 #include <stdlib.h>
 #include <string.h>
+#include <poll.h>
+#include <signal.h>
+#include <spawn.h>
+#include <sys/wait.h>
 
 // Scope is independent of cleanup eligibility. Never interpret plist data as
 // commands; never open arbitrary targets or follow symbolic links. Only fixed
@@ -487,11 +491,16 @@ static NSArray<NSMutableDictionary *> *SCIApps(NSString *root,NSArray<NSString *
             NSString *intelMinimum=SCIText(archMinimum[@"x86_64"]?:info[@"LSMinimumSystemVersion"]);
             NSString *armMinimum=SCIText(archMinimum[@"arm64"]?:info[@"LSMinimumSystemVersion"]);
             NSString *display=SCIText(info[@"CFBundleDisplayName"]?:info[@"CFBundleName"]?:name.stringByDeletingPathExtension);
-            BOOL observedRunning=NO;
-            for(NSDictionary *a in runningMetadata) if([a[@"path"] isEqualToString:path]){observedRunning=YES;break;}
+            BOOL observedRunning=NO,sameBundleRunning=NO;
+            for(NSDictionary *a in runningMetadata){
+                if([a[@"path"] isEqualToString:path])observedRunning=YES;
+                if(bid.length&&[a[@"bundle"] isEqual:bid])sameBundleRunning=YES;
+            }
             NSString *runningText=observedRunning?SCL(@"inspection.running.instance.found.in.the.system.application"):SCL(@"inspection.no.running.instance.observed.background.state.unknown");
             NSString *detail=[NSString stringWithFormat:SCL(@"inspection.bundle.id.version.architecture.minimum.os"),SCIText(bid),version,SCIArchText(arch),minVersion,SCICompatibility(arch,SCINativeArchitecture()==SCIARM64?armMinimum:intelMinimum,SCINativeArchitecture(),NSProcessInfo.processInfo.operatingSystemVersion),runningText,size.partial?SCL(@"inspection.logical.size.includes.only.verified.regular.files"):SCL(@"inspection.logical.size.estimate.not.reclaimable.space")];
             NSMutableDictionary *row=SCIRow(display,path,SCCategoryApplication,detail,SCL(@"inspection.read.only"),SCL(@"inspection.unknown"));
+            if(sameBundleRunning&&!observedRunning)row[@"detail"]=[row[@"detail"] stringByAppendingString:SCBilingual(@"；另一路径有同 Bundle ID 的运行实例。",@"; a matching Bundle ID is running at another path.")];
+            row[@"appRunningExactPath"]=@(observedRunning);row[@"appRunningSameBundle"]=@(sameBundleRunning);
             row[@"bundleID"]=bid;row[@"version"]=version;row[@"architecture"]=SCIArchText(arch);row[@"bytes"]=@(size.total);NSDate *lastAccess=nil;[[NSURL fileURLWithPath:path] getResourceValue:&lastAccess forKey:NSURLContentAccessDateKey error:NULL]; if([lastAccess isKindOfClass:NSDate.class])row[@"lastAccess"]=lastAccess;SCIRecordIdentity(row,&bundleStat);[rows addObject:row];
         }
     }
@@ -570,28 +579,50 @@ static BOOL SCIReverseDomain(NSString *name){
     return YES;
 }
 // Observe directory names and metadata only; a name match never proves ownership.
+static NSDictionary *SCIAssociationIDs(NSArray *apps){
+    NSMutableDictionary *ids=[NSMutableDictionary dictionary];
+    for(NSDictionary *app in apps){
+        NSString *bid=app[@"bundleID"];if(!SCIReverseDomain(bid))continue;
+        if(!ids[bid])ids[bid]=[NSMutableArray array];
+        [ids[bid] addObject:app];
+    }
+    return ids;
+}
 static NSArray *SCIAppAssociations(NSString *home,NSArray *apps,NSArray *protect,SCCancellationToken *token,SCIIssue issue){
-    NSMutableDictionary *ids=[NSMutableDictionary dictionary];for(NSDictionary *app in apps){NSString *bid=app[@"bundleID"];if(SCIReverseDomain(bid))ids[bid]=app[@"name"]?:bid;}
-    NSMutableArray *rows=[NSMutableArray array];NSUInteger count=0;
+    NSDictionary *ids=SCIAssociationIDs(apps);
+    NSMutableArray *rows=[NSMutableArray array];NSUInteger count=0,total=0;
     for(NSString *relative in @[@"Library/Caches",@"Library/Application Support",@"Library/Containers",@"Library/Preferences",@"Library/Logs"]){
         if(token.cancelled)break;NSString *root=[home stringByAppendingPathComponent:relative];
         int fd=SCIOpenRoot(root,protect,issue,YES);if(fd<0)continue;
-        DIR *dir=fdopendir(fd);if(!dir){close(fd);continue;}struct dirent *entry;
+        DIR *dir=SCIStream(fd,root,issue);if(!dir){close(fd);continue;}
+        struct dirent *entry;
         while(!token.cancelled&&(entry=readdir(dir))){
             if(++count>SCIMaxEntries)break;NSString *name=SCIName(entry);if(!name)continue;
             NSString *bid=[name.pathExtension.lowercaseString isEqual:@"plist"]?name.stringByDeletingPathExtension:name;
             if(!SCIReverseDomain(bid))continue;
-            struct stat item;if(fstatat(dirfd(dir),name.fileSystemRepresentation,&item,AT_SYMLINK_NOFOLLOW)||S_ISLNK(item.st_mode))continue;
-            NSString *app=ids[bid],*path=[root stringByAppendingPathComponent:name];
+            struct stat item;if(fstatat(fd,name.fileSystemRepresentation,&item,AT_SYMLINK_NOFOLLOW)||S_ISLNK(item.st_mode))continue;
+            NSArray *matches=ids[bid];NSString *app=[matches.firstObject objectForKey:@"name"],*path=[root stringByAppendingPathComponent:name];
             if(SCIProtected(path,protect)||SCITokenProtected(@"bundle",bid,protect))continue;
-            NSString *detail=app?[NSString stringWithFormat:SCBilingual(@"与 %@ 的 Bundle ID 名称完全匹配；归属未验证。",@"Exact Bundle ID name match for %@; ownership unverified."),app]:SCBilingual(@"未在已检查的应用目录中匹配；可能来自其他位置或系统组件，归属未知。",@"No match in inspected app folders; may belong to an app elsewhere or a system component. Ownership unknown.");
-            NSMutableDictionary *row=SCIRow(name,path,app?SCBilingual(@"应用关联",@"App association"):SCBilingual(@"疑似残留",@"Possible leftover"),detail,SCBilingual(@"只读，归属未知",@"Read only; ownership unknown"),SCBilingual(@"未知",@"Unknown"));
-            row[@"readOnlyObservation"]=@YES;row[@"bundleID"]=bid;
+            NSString *detail=matches.count==1?[NSString stringWithFormat:SCBilingual(@"与 %@ 的 Bundle ID 名称完全匹配；归属未验证。",@"Exact Bundle ID name match for %@; ownership unverified."),app?:bid]:
+              (matches.count>1?[NSString stringWithFormat:SCBilingual(@"与 %@ 个可见安装的 Bundle ID 名称完全匹配；可能共享，不能自动移除。",@"Exact Bundle ID name match for %@ visible installations; may be shared, no automatic removal."),@(matches.count)]:SCBilingual(@"未在已检查的应用目录中匹配；可能来自其他位置或系统组件，归属未知。",@"No match in inspected app folders; may belong to an app elsewhere or a system component. Ownership unknown."));
+            NSMutableDictionary *row=SCIRow(name,path,matches.count?SCBilingual(@"应用关联",@"App association"):SCBilingual(@"疑似残留",@"Possible leftover"),detail,SCBilingual(@"只读，归属未知",@"Read only; ownership unknown"),SCBilingual(@"未知",@"Unknown"));
+            row[@"readOnlyObservation"]=@YES;row[@"bundleID"]=bid;row[@"associatedInstallations"]=@(matches.count);
             if(S_ISREG(item.st_mode)&&item.st_size>=0)row[@"bytes"]=@(item.st_size);
-            else row[@"detail"]=[detail stringByAppendingString:SCBilingual(@" 大小未知。",@" Size unknown.")];
+            else if(S_ISDIR(item.st_mode)&&total<SCIMaxTotalAppEntries){
+                int child=SCIOpenDirectoryChild(fd,name,path,protect,YES,nil,YES);struct stat opened;
+                if(child>=0&&fstat(child,&opened)==0&&opened.st_dev==item.st_dev&&opened.st_ino==item.st_ino){
+                    SCISize size={.global=&total};SCISizeTree(child,path,protect,0,&size,token);
+                    if(!token.cancelled&&SCIBinding(fd,name,child)&&SCIRootStable(fd,root,protect,nil)){
+                        row[@"bytes"]=@(size.total);
+                        row[@"detail"]=[detail stringByAppendingString:size.partial?SCBilingual(@"；部分逻辑大小，仅供复核。",@"; partial logical size, review only."):SCBilingual(@"；逻辑大小，仅供复核。",@"; logical size, review only.")];
+                    }
+                }
+                if(child>=0)close(child);
+                if(!row[@"bytes"])row[@"detail"]=[detail stringByAppendingString:SCBilingual(@" 大小未知。",@" Size unknown.")];
+            }else row[@"detail"]=[detail stringByAppendingString:SCBilingual(@" 大小未知。",@" Size unknown.")];
             [rows addObject:row];
         }
-        closedir(dir);if(count>SCIMaxEntries){SCIReport(issue,SCBilingual(@"关联目录条目达到上限。",@"Association entry limit reached."));break;}
+        closedir(dir);close(fd);if(count>SCIMaxEntries){SCIReport(issue,SCBilingual(@"关联目录条目达到上限。",@"Association entry limit reached."));break;}
     }return rows;
 }
 // Strict dotted numeric versions only. Unknown/vendor prerelease versions
@@ -636,7 +667,12 @@ static void SCIGroupAppVersions(NSArray<NSMutableDictionary *> *tracked){
             NSString *key=@"inspection.parity.version_unknown";
             if(allKnown){
                 NSComparisonResult order=SCIVersionCompare(SCIVersionParts(row[@"version"]),latest);
-                if(order==NSOrderedAscending)key=@"inspection.parity.version_older";
+                if(order==NSOrderedAscending){
+                    key=@"inspection.parity.version_older";
+                    for(NSDictionary *peer in group)if(SCIVersionCompare(SCIVersionParts(peer[@"version"]),latest)==NSOrderedSame&&[peer[@"path"] isKindOfClass:NSString.class]){
+                        row[@"newerPeerPath"]=peer[@"path"];break;
+                    }
+                }
                 else if(latestCount>1)key=@"inspection.parity.version_parallel";
                 else key=@"inspection.parity.version_latest";
             }
@@ -646,6 +682,60 @@ static void SCIGroupAppVersions(NSArray<NSMutableDictionary *> *tracked){
             row[@"detail"]=[row[@"detail"] stringByAppendingFormat:@" %@",SCL(@"inspection.parity.version_group_caution")];
         }
     }
+}
+// A verified nested package provides containment evidence, not proof that the
+// corresponding extension is installed, loaded, enabled, or safe to delete.
+static NSString *SCIEmbeddedKind(NSString *area,NSString *ext){
+    if([area isEqual:@"PlugIns"]&&[@[@"appex",@"plugin",@"bundle"] containsObject:ext])return @"plugin";
+    if([area isEqual:@"Library/SystemExtensions"]&&[ext isEqual:@"systemextension"])return @"systemextension";
+    if([area isEqual:@"Library/LoginItems"]&&[ext isEqual:@"app"])return @"loginhelper";
+    if([area isEqual:@"XPCServices"]&&[ext isEqual:@"xpc"])return @"xpc";
+    return nil;
+}
+static NSArray *SCIEmbeddedRows(NSArray *apps,NSArray *protect,SCCancellationToken *token,SCIIssue issue){
+    NSMutableArray *rows=[NSMutableArray array];NSUInteger count=0;
+    for(NSDictionary *app in apps){
+        if(token.cancelled||count>=SCIMaxEntries)break;
+        NSString *path=app[@"path"];if(![path isKindOfClass:NSString.class]||!path.length)continue;
+        NSArray *readPolicy=SCIUnder(path,@"/System")?SCIFixedInventoryPolicy(protect,@"/System"):protect;
+        int package=SCIOpenRoot(path,readPolicy,nil,NO);struct stat pkg;
+        if(package<0||fstat(package,&pkg)||!SCIRowIdentity(app,&pkg)){if(package>=0)close(package);continue;}
+        for(NSString *area in @[@"PlugIns",@"Library/SystemExtensions",@"Library/LoginItems",@"XPCServices"]){
+            if(token.cancelled||count>=SCIMaxEntries)break;
+            NSString *folder=[path stringByAppendingPathComponent:[@"Contents" stringByAppendingPathComponent:area]];
+            int parent=SCIOpenRoot(folder,readPolicy,nil,YES);struct stat parentStat;
+            if(parent<0)continue;
+            if(fstat(parent,&parentStat)||parentStat.st_dev!=pkg.st_dev){close(parent);continue;}
+            DIR *stream=SCIStream(parent,folder,nil);if(!stream){close(parent);continue;}
+            struct dirent *entry;NSMutableArray *local=[NSMutableArray array];
+            while(!token.cancelled&&count<SCIMaxEntries&&(entry=readdir(stream))){
+                if(!strcmp(entry->d_name,".")||!strcmp(entry->d_name,".."))continue;count++;
+                NSString *name=SCIName(entry);if(!name)continue;
+                NSString *kind=SCIEmbeddedKind(area,name.pathExtension.lowercaseString);if(!kind)continue;
+                NSString *childPath=[folder stringByAppendingPathComponent:name];int child=SCIOpenDirectoryChild(parent,name,childPath,readPolicy,YES,nil,NO);
+                if(child<0)continue;
+                NSString *contentsPath=[childPath stringByAppendingPathComponent:@"Contents"];
+                int contents=SCIOpenDirectoryChild(child,@"Contents",contentsPath,readPolicy,YES,nil,YES);
+                NSDictionary *info=contents>=0?SCIPlist(contents,@"Info.plist",[contentsPath stringByAppendingPathComponent:@"Info.plist"],readPolicy,token,nil,NULL):nil;
+                BOOL stable=contents<0||SCIBinding(child,@"Contents",contents);if(contents>=0)close(contents);
+                struct stat childStat;
+                if(stable&&fstat(child,&childStat)==0&&SCIBinding(parent,name,child)){
+                    NSString *bid=SCIRawText(info[@"CFBundleIdentifier"]),*version=SCIText(info[@"CFBundleShortVersionString"]?:info[@"CFBundleVersion"]);
+                    NSString *detail=[NSString stringWithFormat:SCBilingual(@"位于 %@ 的应用包中（父 Bundle ID %@）；子 Bundle ID %@，版本 %@。仅证实包内关系，不代表已注册、加载或运行。请使用应用自身设置、厂商卸载工具或系统设置。",@"Nested in %@ (parent Bundle ID %@); child Bundle ID %@, version %@. Containment only, not registration, loading or running evidence. Use app settings, vendor uninstaller or System Settings."),app[@"name"]?:app[@"path"],SCIText(app[@"bundleID"]),SCIText(bid),version];
+                    NSMutableDictionary *r=SCIRow(name,childPath,SCBilingual(@"应用内嵌组件",@"Embedded app component"),detail,SCBilingual(@"运行状态未知（只读）",@"Running state unknown (read only)"),SCL(@"inspection.unknown"));
+                    r[@"readOnlyObservation"]=@YES;r[@"embeddedKind"]=kind;r[@"targetBundle"]=app[@"bundleID"]?:@"";r[@"targetPath"]=path;if(bid)r[@"bundleID"]=bid;
+                    SCIRecordIdentity(r,&childStat);[local addObject:r];
+                }
+                close(child);
+            }
+            closedir(stream);
+            if(SCIRootStable(parent,folder,readPolicy,nil)&&SCIRootStable(package,path,readPolicy,nil)&&!token.cancelled)[rows addObjectsFromArray:local];
+            close(parent);
+        }
+        close(package);
+    }
+    if(count>=SCIMaxEntries)SCIReport(issue,SCBilingual(@"内嵌组件明细达到上限。",@"Embedded component inventory limit reached."));
+    return rows;
 }
 static NSArray<NSDictionary *> *SCIApplications(NSString *home,NSArray<NSString *> *protect,SCCancellationToken *token,SCIIssue issue) {
     NSUInteger total=0;BOOL complete=YES;NSMutableArray<NSMutableDictionary *> *tracked=[NSMutableArray array];
@@ -664,6 +754,7 @@ static NSArray<NSDictionary *> *SCIApplications(NSString *home,NSArray<NSString 
     NSMutableArray<NSDictionary *> *rows=[NSMutableArray array];
     [rows addObject:SCIRow(SCL(@"inspection.application.inspection.scope"),@"",SCCategoryScope,SCL(@"inspection.parity.application_scope"),SCL(@"inspection.read.only"),SCL(@"inspection.unknown"))];
     for(NSDictionary *row in tracked)[rows addObject:[row copy]];
+    if(!token.isCancelled)[rows addObjectsFromArray:SCIEmbeddedRows(tracked,protect,token,issue)];
     if(!token.isCancelled)[rows addObjectsFromArray:SCIResidualCandidates(home,protect,ids,complete,token,issue)];
     if(!token.isCancelled)[rows addObjectsFromArray:SCIAppAssociations(home,tracked,protect,token,issue)];
     if(!complete&&!token.isCancelled)SCIReport(issue,SCBilingual(@"[不完整] 未能完整检查所有应用目录。",@"[Incomplete] Could not fully inspect all application folders."));
@@ -762,7 +853,9 @@ static BOOL SCIReadLaunchJobs(NSMutableArray<NSDictionary *> *rows,NSString *roo
             NSString *detail=[NSString stringWithFormat:SCL(@"inspection.label.program.programarguments.lu.entries.values.not"),SCIText(label),programText,(unsigned long)args.count,SCIOption(info[@"RunAtLoad"]),SCIOption(info[@"KeepAlive"]),intervalText,target];
             if(!SCIRootStable(fd,root,protect,issue)){complete=NO;[local removeAllObjects];break;}
             NSMutableDictionary *row=SCIRow(SCIText(label?:name),path,SCCategoryLaunchAgent,[NSString stringWithFormat:SCL(@"inspection.parity.startup_detail"),scope,detail],SCL(@"inspection.configuration.read.only"),SCL(@"inspection.unknown"));
-            row[@"startupScope"]=scope;
+            row[@"startupScope"]=scope;row[@"startupDaemon"]=@([root.lastPathComponent isEqual:@"LaunchDaemons"]);
+            if(approvedProgram)row[@"targetPath"]=program;
+            if(targetBundle.length){row[@"targetBundle"]=targetBundle;row[@"detail"]=[row[@"detail"] stringByAppendingFormat:SCBilingual(@"；目标应用 Bundle ID：%@",@"; target application Bundle ID: %@"),SCIText(targetBundle)];}
             row[@"detail"]=[row[@"detail"] stringByAppendingFormat:@" %@",[NSString stringWithFormat:SCL(@"inspection.parity.schedule_detail"),SCIScheduleSummary(info)]];
             row[@"bundleID"]=SCIRawText(label)?:@"";row[@"bytes"]=@((uint64_t)st.st_size);SCIRecordIdentity(row,&st);[local addObject:[row copy]];
         }
@@ -826,7 +919,7 @@ static NSDictionary *SCIUserAppRow(NSString *path,NSString *home,NSArray<NSStrin
                !SCITokenProtected(@"bundle",bid,protect)&&fstat(app,&st)==0&&st.st_uid==geteuid()&&
                SCIBinding(app,@"Contents",contents)&&SCIBinding(fd,path.lastPathComponent,app)&&SCIRootStable(fd,root,protect,nil)){
                 row=SCIRow(SCIText(info[@"CFBundleDisplayName"]?:info[@"CFBundleName"]?:path.lastPathComponent),path,SCCategoryApplication,@"",SCL(@"inspection.read.only"),SCL(@"inspection.unknown"));
-                row[@"bundleID"]=bid;SCIRecordIdentity(row,&st);
+                row[@"bundleID"]=bid;row[@"version"]=SCIText(info[@"CFBundleShortVersionString"]?:info[@"CFBundleVersion"]);SCIRecordIdentity(row,&st);
             }
             close(contents);
         }
@@ -834,6 +927,40 @@ static NSDictionary *SCIUserAppRow(NSString *path,NSString *home,NSArray<NSStrin
     }
     close(fd);
     return token.isCancelled?nil:[row copy];
+}
+static BOOL SCIOlderVersionEvidence(NSString *bundle,NSString *oldVersion,NSDictionary *peer){
+    NSString *peerBundle=SCIRawText(peer[@"CFBundleIdentifier"]);
+    NSArray *old=SCIVersionParts(oldVersion),*newer=SCIVersionParts(peer[@"CFBundleShortVersionString"]?:peer[@"CFBundleVersion"]);
+    return bundle.length&&[bundle isEqual:peerBundle]&&old&&newer&&SCIVersionCompare(old,newer)==NSOrderedAscending;
+}
+BOOL SCInspectionVersionRemovalAllowed(NSDictionary *row,NSArray<NSString *> *protections,SCCancellationToken *token){
+    if(![row isKindOfClass:NSDictionary.class]||token.cancelled||![row[@"category"] isEqual:SCCategoryApplication]||!SCIValidAbsolutePath(row[@"path"])||![row[@"bundleID"] isKindOfClass:NSString.class]||![row[@"bundleID"] length])return NO;
+    id status=row[@"versionGroupStatus"];
+    if(!status)return YES; // separately reviewed ordinary uninstall, not old-version cleanup
+    if(![status isEqual:@"inspection.parity.version_older"])return NO;
+    NSString *home=SCIHome(nil),*peer=row[@"newerPeerPath"],*path=row[@"path"];
+    if(!home||!SCIValidAbsolutePath(peer)||[peer isEqual:path]||![peer.pathExtension.lowercaseString isEqual:@"app"])return NO;
+    NSString *root=peer.stringByDeletingLastPathComponent;
+    if(![@[@"/Applications",@"/Applications/Utilities",@"/System/Applications",@"/System/Applications/Utilities",[home stringByAppendingPathComponent:@"Applications"]] containsObject:root])return NO;
+    NSArray *protect=SCIPolicy(protections,home,nil);if(!protect)return NO;
+    NSDictionary *fresh=SCIUserAppRow(path,home,protect,token);
+    if(!fresh||![fresh[@"bundleID"] isEqual:row[@"bundleID"]]||![fresh[@"version"] isEqual:row[@"version"]])return NO;
+    NSArray *readPolicy=SCIUnder(root,@"/System")?SCIFixedInventoryPolicy(protect,@"/System"):protect;
+    int parent=SCIOpenRoot(root,readPolicy,nil,YES);if(parent<0)return NO;
+    int app=SCIOpenDirectoryChild(parent,peer.lastPathComponent,peer,readPolicy,YES,nil,NO);
+    BOOL ok=NO;
+    if(app>=0){
+        NSString *contentsPath=[peer stringByAppendingPathComponent:@"Contents"];
+        int contents=SCIOpenDirectoryChild(app,@"Contents",contentsPath,readPolicy,YES,nil,NO);
+        if(contents>=0){
+            NSDictionary *info=SCIPlist(contents,@"Info.plist",[contentsPath stringByAppendingPathComponent:@"Info.plist"],readPolicy,token,nil,NULL);
+            ok=SCIOlderVersionEvidence(fresh[@"bundleID"],fresh[@"version"],info)&&SCIBinding(app,@"Contents",contents)&&
+              SCIBinding(parent,peer.lastPathComponent,app)&&SCIRootStable(parent,root,readPolicy,nil);
+            close(contents);
+        }
+        close(app);
+    }
+    close(parent);return ok&&!token.cancelled;
 }
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
@@ -878,6 +1005,91 @@ static void SCILoginItems(NSMutableArray<NSDictionary *> *rows,NSString *home,NS
 }
 #pragma clang diagnostic pop
 static NSArray<NSDictionary *> *SCILoginRecoveryRows(NSString *home,NSArray *protect);
+// 'launchctl list' observes the current process's bootstrap namespace.
+// Do not infer system-domain jobs or ownership from matching names. The fixed
+// command exposes only PID/status/label, not raw service environment/arguments.
+static BOOL SCIDecimal(NSString *value,BOOL signedValue,long long *number){
+    if(![value isKindOfClass:NSString.class]||!value.length||value.length>20)return NO;
+    NSUInteger offset=signedValue&&[value hasPrefix:@"-"]?1:0;
+    if(offset==value.length)return NO;
+    NSString *digits=[value substringFromIndex:offset];
+    if([digits rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:@"0123456789"].invertedSet].location!=NSNotFound)return NO;
+    NSScanner *scanner=[NSScanner scannerWithString:value];long long n=0;
+    if(![scanner scanLongLong:&n]||!scanner.isAtEnd)return NO;
+    if(number)*number=n;return YES;
+}
+static NSDictionary *SCILaunchListEvidence(NSData *data){
+    if(!data.length||data.length>1024*1024)return nil;
+    NSString *output=[[NSString alloc]initWithData:data encoding:NSUTF8StringEncoding];if(!output)return nil;
+    NSArray *lines=[output componentsSeparatedByString:@"\n"];
+    if(![lines.firstObject isEqual:@"PID\tStatus\tLabel"])return nil;
+    NSMutableDictionary *labels=[NSMutableDictionary dictionary];
+    for(NSUInteger i=1;i<lines.count;i++){
+        NSString *line=lines[i];if(i==lines.count-1&&!line.length)continue;
+        NSArray *parts=[line componentsSeparatedByString:@"\t"];
+        if(parts.count!=3)return nil;
+        NSString *pid=parts[0],*status=parts[1],*label=parts[2];long long n=0;
+        BOOL running=![pid isEqual:@"-"];
+        if((running&&(!SCIDecimal(pid,NO,&n)||n<=0||n>INT_MAX))||!SCIDecimal(status,YES,NULL)||
+          !label.length||label.length>1024||labels[label]||[label rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location!=NSNotFound)return nil;
+        labels[label]=@(running);
+    }
+    return labels;
+}
+static NSDictionary *SCIObserveLaunchList(SCCancellationToken *token){
+    if(token.cancelled||geteuid()==0||getuid()!=geteuid())return nil;
+    int pipeFD[2];if(pipe(pipeFD))return nil;
+    if(pipeFD[0]<=2||pipeFD[1]<=2||fcntl(pipeFD[0],F_SETFL,O_NONBLOCK)<0||
+      fcntl(pipeFD[0],F_SETFD,FD_CLOEXEC)<0||fcntl(pipeFD[1],F_SETFD,FD_CLOEXEC)<0){close(pipeFD[0]);close(pipeFD[1]);return nil;}
+    posix_spawn_file_actions_t actions;if(posix_spawn_file_actions_init(&actions)){close(pipeFD[0]);close(pipeFD[1]);return nil;}
+    int err=posix_spawn_file_actions_adddup2(&actions,pipeFD[1],STDOUT_FILENO);
+    if(!err)err=posix_spawn_file_actions_adddup2(&actions,pipeFD[1],STDERR_FILENO);
+    if(!err)err=posix_spawn_file_actions_addclose(&actions,pipeFD[0]);
+    if(!err)err=posix_spawn_file_actions_addclose(&actions,pipeFD[1]);
+    if(!err)err=posix_spawn_file_actions_addopen(&actions,STDIN_FILENO,"/dev/null",O_RDONLY,0);
+    char *args[]={"launchctl","list",NULL};
+    char *env[]={"PATH=/usr/bin:/bin:/usr/sbin:/sbin","LANG=C","LC_ALL=C",NULL};
+    pid_t pid=0;if(!err)err=posix_spawn(&pid,"/bin/launchctl",&actions,NULL,args,env);
+    posix_spawn_file_actions_destroy(&actions);close(pipeFD[1]);if(err){close(pipeFD[0]);return nil;}
+    NSMutableData *data=[NSMutableData data];BOOL eof=NO,reaped=NO,ok=YES;int status=0;
+    NSTimeInterval deadline=NSProcessInfo.processInfo.systemUptime+4;
+    while(!eof||!reaped){
+        if(token.cancelled||NSProcessInfo.processInfo.systemUptime>=deadline){ok=NO;break;}
+        if(!reaped){
+            pid_t p=waitpid(pid,&status,WNOHANG);
+            if(p==pid)reaped=YES;
+            else if(p<0&&errno!=EINTR){if(errno==ECHILD)reaped=YES;ok=NO;break;}
+        }
+        if(eof){if(!reaped)usleep(10000);continue;}
+        struct pollfd p={pipeFD[0],POLLIN,0};int n=poll(&p,1,50);
+        if(n<0){if(errno==EINTR)continue;ok=NO;break;}
+        if(!n)continue;
+        if(p.revents&(POLLERR|POLLNVAL)){ok=NO;break;}
+        if(p.revents&(POLLIN|POLLHUP)){
+            uint8_t buffer[8192];ssize_t bytes=read(pipeFD[0],buffer,sizeof(buffer));
+            if(!bytes)eof=YES;
+            else if(bytes<0){if(errno!=EAGAIN&&errno!=EINTR){ok=NO;break;}}
+            else if((NSUInteger)bytes>1024*1024-data.length){ok=NO;break;}
+            else [data appendBytes:buffer length:(NSUInteger)bytes];
+        }
+    }
+    close(pipeFD[0]);
+    if(!reaped){kill(pid,SIGKILL);dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY,0),^{int ignored;while(waitpid(pid,&ignored,0)<0&&errno==EINTR){}});}
+    return ok&&eof&&reaped&&WIFEXITED(status)&&WEXITSTATUS(status)==0&&!token.cancelled?SCILaunchListEvidence(data):nil;
+}
+static void SCIAnnotateLaunchStates(NSMutableArray *rows,NSDictionary *observed){
+    for(NSUInteger i=0;i<rows.count;i++){
+        NSDictionary *original=rows[i];if(![original[@"category"] isEqual:SCCategoryLaunchAgent])continue;
+        NSMutableDictionary *row=[original mutableCopy];
+        NSString *label=row[@"bundleID"];
+        BOOL daemon=[row[@"startupDaemon"] boolValue];
+        NSNumber *running=(!daemon&&[label isKindOfClass:NSString.class]&&label.length)?observed[label]:nil;
+        NSString *status=running?(running.boolValue?SCBilingual(@"名称匹配：观察到运行 PID",@"Label match: running PID observed"):SCBilingual(@"名称匹配：未观察到 PID",@"Label match: no PID observed")):SCBilingual(@"运行状态未知",@"Running state unknown");
+        row[@"detail"]=[row[@"detail"] stringByAppendingFormat:SCBilingual(@"；%@（当前启动命名空间，不能验证配置来源或其他命名空间）。",@"; %@ (current bootstrap namespace; config source and other namespaces not verified)."),status];
+        if(running)row[@"launchLabelObservedRunning"]=running;
+        row[@"status"]=status;rows[i]=row;
+    }
+}
 static NSArray<NSDictionary *> *SCIStartup(NSString *home,NSArray<NSString *> *protect,SCCancellationToken *token,SCIIssue issue) {
     NSMutableArray<NSDictionary *> *rows=[NSMutableArray array];
     [rows addObject:SCIRow(SCL(@"inspection.startup.inspection.scope"),@"",SCCategoryScope,SCL(@"inspection.parity.startup_scope"),SCL(@"inspection.read.only"),SCL(@"inspection.unknown"))];
@@ -895,6 +1107,7 @@ static NSArray<NSDictionary *> *SCIStartup(NSString *home,NSArray<NSString *> *p
         if(!SCIReadLaunchJobs(rows,root,scope,home,system?systemPolicy:localPolicy,token,issue))complete=NO;
     }
     if(!complete&&!token.isCancelled)[rows addObject:SCIRow(SCL(@"inspection.launchagent.coverage"),@"",SCCategoryScope,SCL(@"inspection.parity.startup_incomplete"),SCL(@"inspection.incomplete.unknown"),SCL(@"inspection.unknown"))];
+    if(!token.cancelled)SCIAnnotateLaunchStates(rows,SCIObserveLaunchList(token));
     return [rows copy];
 }
 static NSString *SCIBytes(uint64_t bytes) {
@@ -1197,8 +1410,7 @@ static void SCIObserveFolder(NSMutableArray *rows,NSString *path,NSString *categ
 }
 static void SCIExtraObservations(NSMutableArray *rows,NSString *home,BOOL startup,NSArray *protect,SCCancellationToken *token,SCIIssue issue) {
     if(startup){
-        for(NSString *path in @[@"/Library/LaunchAgents",@"/Library/LaunchDaemons",@"/System/Library/LaunchAgents",@"/System/Library/LaunchDaemons"]){if(token.cancelled)break;SCIObserveFolder(rows,path,SCBilingual(@"系统启动服务",@"System launch service"),@[@"plist"],protect,token,issue);}
-        [rows addObject:SCIObservation(SCBilingual(@"后台服务状态",@"Background service state"),@"",SCBilingual(@"后台服务",@"Background services"),SCBilingual(@"无法从文件存在性确认服务是否注册、启用或正在运行。",@"File presence does not establish whether a service is registered, enabled or running."))];
+        [rows addObject:SCIObservation(SCBilingual(@"后台服务状态",@"Background service state"),@"",SCBilingual(@"后台服务",@"Background services"),SCBilingual(@"仅以当前启动命名空间的有限名称匹配观察运行状态；文件存在性不代表服务已注册或启用。",@"Running state is a limited label match in the current bootstrap namespace; file presence does not prove registration or enablement."))];
     }else{
         for(NSString *path in @[@"/Library/Internet Plug-Ins",@"/Library/Audio/Plug-Ins/Components",@"/Library/Audio/Plug-Ins/VST",@"/Library/Audio/Plug-Ins/VST3",@"/Library/Extensions",[home stringByAppendingPathComponent:@"Library/Internet Plug-Ins"],[home stringByAppendingPathComponent:@"Library/Audio/Plug-Ins/Components"],[home stringByAppendingPathComponent:@"Library/Audio/Plug-Ins/VST"],[home stringByAppendingPathComponent:@"Library/Audio/Plug-Ins/VST3"]]){if(token.cancelled)break;SCIObserveFolder(rows,path,SCBilingual(@"插件与扩展",@"Plug-ins and extensions"),@[@"plugin",@"component",@"vst",@"vst3",@"kext"],protect,token,issue);}
         for(NSRunningApplication *app in NSWorkspace.sharedWorkspace.runningApplications){
@@ -1216,7 +1428,13 @@ static BOOL SCIRowProtected(NSDictionary *row, NSArray<NSString *> *policy) {
        ([target isKindOfClass:NSString.class]&&target.length&&(SCIProtected(target,policy)||SCITokenProtected(@"ext",target.pathExtension,policy)))||
        SCITokenProtected(@"bundle",row[@"targetBundle"],policy)||SCITokenProtected(@"bundle",row[@"bundleID"],policy)||
        SCITokenProtected(@"rule",row[@"ruleID"],policy))return YES;
-    return [row[@"category"] isEqual:SCCategoryApplication]&&[path isKindOfClass:NSString.class]&&path.length&&SCIProtectsPackage(path,policy);
+    // Merged older snapshots/tests used display labels instead of stable IDs.
+    // Accept those labels only for the protective predicate; execution still
+    // requires the stable category and a freshly verified app identity.
+    NSString *category=row[@"category"];
+    BOOL app=[category isEqual:SCCategoryApplication]||[category isEqual:@"应用"]||[category isEqual:@"App"]||[category isEqual:@"Application"];
+    if([path isKindOfClass:NSString.class]&&[path.pathExtension.lowercaseString isEqual:@"app"])app=YES;
+    return app&&[path isKindOfClass:NSString.class]&&path.length&&SCIProtectsPackage(path,policy);
 }
 
 NSArray<NSDictionary *> *SCInspect(NSString *page,SCCancellationToken *token,NSArray<NSString *> *protections,void (^issue)(NSString *)) {
@@ -1430,7 +1648,7 @@ NSDictionary *SCInspectionUserAppFingerprint(NSDictionary *row,NSArray<NSString 
     return ok&&!token.isCancelled?[fingerprint copy]:nil;
 }
 NSString *SCInspectionMoveConfirmedAppToTrash(NSDictionary *row,NSArray<NSString *> *protections,NSDictionary *fingerprint,SCCancellationToken *token){
-    NSString *home=SCIHome(nil);if(!home||token.isCancelled||!SCManagementAllowsOrdinaryMigration(token))return @"inspection.actions.refused";
+    NSString *home=SCIHome(nil);if(!home||token.isCancelled||!SCManagementAllowsOrdinaryMigration(token)||!SCInspectionVersionRemovalAllowed(row,protections,token))return @"inspection.actions.refused";
     NSArray *protect=SCIPolicy(protections,home,nil);if(!protect)return @"inspection.actions.refused";
     NSString *path=row[@"path"],*root=[home stringByAppendingPathComponent:@"Applications"];
     if(![path isKindOfClass:NSString.class]||![path.stringByDeletingLastPathComponent isEqual:root]||

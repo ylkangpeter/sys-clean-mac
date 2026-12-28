@@ -16,8 +16,9 @@ cleanup() {
   if (( mounted )); then
     hdiutil detach "$mount" >&2 || { printf 'Read-only image still mounted at %s\n' "$mount" >&2; return 1; }
   fi
-  # Only remove this script's fresh private extraction directory.
-  rm -rf "$stage"
+  # Retain the private extraction fixture rather than recurse through a
+  # potentially changed local path. Hosted disposable runners reclaim it.
+  printf "Package verification fixture retained: %s\n" "$stage" >&2
 }
 trap cleanup EXIT
 verify_app() {

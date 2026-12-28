@@ -28,5 +28,12 @@ int main(void){@autoreleasepool{
     NSMutableDictionary *forged=[c mutableCopy];forged[@"dockerID"]=@"../volumes/anything";CHECK(!SCTestDockerDeleteEndpoint(forged));
     forged=[v mutableCopy];forged[@"dockerCandidate"]=@YES;CHECK(!SCTestDockerDeleteEndpoint(forged));
     [snapshot removeObjectForKey:@"volumes"];rows=SCTestDockerRows(snapshot);CHECK(!SCTestDockerDeleteEndpoint(Row(rows,cid)));CHECK(!SCTestDockerDeleteEndpoint(Row(rows,other)));CHECK(!SCTestDockerDeleteEndpoint(Row(rows,nid)));
+    // Bounded declared VirtualBox chain; parser never opens a disk reference.
+    NSString *parent=@"AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA",*child=@"BBBBBBBB-BBBB-BBBB-BBBB-BBBBBBBBBBBB",*snap=@"CCCCCCCC-CCCC-CCCC-CCCC-CCCCCCCCCCCC";
+    NSString *xml=[NSString stringWithFormat:@"<VirtualBox><Machine><MediaRegistry><HardDisks><HardDisk uuid='%@' location='base.vdi'><HardDisk uuid='%@' location='../outside.vdi'/></HardDisk></HardDisks></MediaRegistry><Snapshot uuid='%@' name='fixture'><StorageControllers><Image uuid='%@'/></StorageControllers></Snapshot></Machine></VirtualBox>",parent,child,snap,child];
+    NSArray *deps=SCTestVBoxDependencies([xml dataUsingEncoding:NSUTF8StringEncoding]);CHECK(deps.count==4);
+    if(deps.count==4){CHECK([deps[1][@"parent"] isEqual:parent]);CHECK([deps[1][@"external"] boolValue]);CHECK([deps[3][@"parent"] isEqual:snap]);CHECK([deps[3][@"id"] isEqual:child]);}
+    CHECK(!SCTestVBoxDependencies([@"<!DOCTYPE VirtualBox [<!ENTITY test SYSTEM 'file:///not-read'>]><VirtualBox>&test;</VirtualBox>" dataUsingEncoding:NSUTF8StringEncoding]));
+    CHECK(!SCTestVBoxDependencies([@"<Other/>" dataUsingEncoding:NSUTF8StringEncoding]));
     printf("SCDeveloperResourcesTests: %d failures. No socket, Docker Engine, external application or filesystem operation used.\n",failures);return failures?1:0;
 }}

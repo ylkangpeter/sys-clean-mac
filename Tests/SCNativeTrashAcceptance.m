@@ -1,7 +1,8 @@
 // GitHub-hosted *disposable* runner only. Never invoke the production scanner
 // or any cleanup plan. Create exactly one new file in a private synthetic
-// directory and test NSFileManager's real Trash API. Never enumerate, empty,
-// restore or remove Trash contents, even after success or failure.
+// directory and test NSFileManager's real Trash API plus exclusive restoration
+// of that exact returned inode. Never enumerate or empty Trash, or operate on
+// any other Trash entry. Failure leaves the synthetic fixture for inspection.
 #import <Foundation/Foundation.h>
 #include <sys/stat.h>
 #include <sys/mount.h>
@@ -59,12 +60,12 @@ static BOOL HostedOptIn(void){
 static int Fail(const char *step){fprintf(stderr,"Native synthetic Trash acceptance failed at %s; no retry or cleanup performed.\n",step);return 1;}
 static int Run(void){
     if(!HostedOptIn())return Fail("disposable GitHub-hosted Intel runner opt-in");
-    int tmp=OpenDirectory(@"/private/tmp"),fixture=-1,file=-1,destinationParent=-1;
+    int tmp=OpenDirectory(@"/private/tmp"),fixture=-1,file=-1,destinationParent=-1,chosen=-1,collision=-1;
     char directory[]="/private/tmp/sysclean-native-trash-ci-XXXXXX";
     const char *step="open local temp directory";
-    struct stat d,s,now,returned;int rc=1;
+    struct stat d,s,now,returned,chosenIdentity,collisionIdentity;int rc=1;
     NSString *generatedName=nil,*sourcePath=nil;
-    NSString *base=nil;NSURL *source=nil,*result=nil;NSError *error=nil;
+    NSString *base=nil,*returnedPath=nil;NSURL *source=nil,*result=nil;NSError *error=nil;
     if(tmp<0)goto done;
     step="create private unique fixture";if(!mkdtemp(directory))goto done;
     base=[[NSString stringWithUTF8String:directory] lastPathComponent];
@@ -105,9 +106,52 @@ static int Run(void){
     if(destinationParent<0||
        fstatat(destinationParent,result.path.lastPathComponent.fileSystemRepresentation,&returned,AT_SYMLINK_NOFOLLOW)!=0||
        !SameNode(s,returned)||returned.st_nlink!=1||returned.st_size!=s.st_size||!S_ISREG(returned.st_mode))goto done;
-    printf("Native NSFileManager Trash API passed: one newly-created synthetic inode moved and verified; no production cleanup plan exercised and no Trash cleanup performed.\n");
+    returnedPath=result.path.lastPathComponent;
+    // Exercise a collision using an exclusively created second synthetic
+    // object in our fixture. Existing target must never be overwritten.
+    step="create exclusive original-name collision";
+    collision=openat(fixture,generatedName.fileSystemRepresentation,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0600);
+    if(collision<0||fstat(collision,&collisionIdentity)||!S_ISREG(collisionIdentity.st_mode))goto done;
+    step="exclusive restore refuses same-name collision";
+    if(!Bound(tmp,base.fileSystemRepresentation,fixture,d)||!Bound(destinationParent,returnedPath.fileSystemRepresentation,file,s)||
+        !Bound(fixture,generatedName.fileSystemRepresentation,collision,collisionIdentity))goto done;
+    if(renameatx_np(destinationParent,returnedPath.fileSystemRepresentation,fixture,generatedName.fileSystemRepresentation,RENAME_EXCL)==0||
+       errno!=EEXIST||!Bound(destinationParent,returnedPath.fileSystemRepresentation,file,s)||
+       !Bound(fixture,generatedName.fileSystemRepresentation,collision,collisionIdentity))goto done;
+    step="preserve collision under a distinct synthetic name";
+    if(renameatx_np(fixture,generatedName.fileSystemRepresentation,fixture,"fixture-collision",RENAME_EXCL)!=0||
+       !Bound(fixture,"fixture-collision",collision,collisionIdentity))goto done;
+    step="restore exact inode to original location";
+    if(!Bound(destinationParent,returnedPath.fileSystemRepresentation,file,s)||!Bound(tmp,base.fileSystemRepresentation,fixture,d)||
+       renameatx_np(destinationParent,returnedPath.fileSystemRepresentation,fixture,generatedName.fileSystemRepresentation,RENAME_EXCL)||
+       !Bound(fixture,generatedName.fileSystemRepresentation,file,s))goto done;
+    if(fstatat(destinationParent,returnedPath.fileSystemRepresentation,&now,AT_SYMLINK_NOFOLLOW)==0||errno!=ENOENT)goto done;
+    close(destinationParent);destinationParent=-1;
+    // Repeat the real system Trash move for the very same fixture inode,
+    // then restore to a newly-created alternate destination directory.
+    step="prepare alternate restore destination";
+    if(mkdirat(fixture,"chosen",0700)!=0)goto done;
+    chosen=openat(fixture,"chosen",DirectoryFlags);
+    if(chosen<0||fstat(chosen,&chosenIdentity)||!Bound(fixture,"chosen",chosen,chosenIdentity))goto done;
+    step="move the same synthetic inode again";
+    result=nil;error=nil;
+    if(!Bound(fixture,generatedName.fileSystemRepresentation,file,s)||
+       ![NSFileManager.defaultManager trashItemAtURL:source resultingItemURL:&result error:&error]||
+       !result.isFileURL||!result.path.isAbsolutePath||[result.path isEqual:sourcePath]||!result.path.lastPathComponent.length)goto done;
+    destinationParent=OpenDirectory(result.path.stringByDeletingLastPathComponent);returnedPath=result.path.lastPathComponent;
+    if(destinationParent<0||!Bound(destinationParent,returnedPath.fileSystemRepresentation,file,s)||
+       fstatat(fixture,generatedName.fileSystemRepresentation,&now,AT_SYMLINK_NOFOLLOW)==0||errno!=ENOENT)goto done;
+    step="restore exact inode to alternate location";
+    if(!Bound(tmp,base.fileSystemRepresentation,fixture,d)||!Bound(fixture,"chosen",chosen,chosenIdentity)||
+       !Bound(destinationParent,returnedPath.fileSystemRepresentation,file,s)||
+       renameatx_np(destinationParent,returnedPath.fileSystemRepresentation,chosen,generatedName.fileSystemRepresentation,RENAME_EXCL)||
+       !Bound(chosen,generatedName.fileSystemRepresentation,file,s)||
+       fstatat(destinationParent,returnedPath.fileSystemRepresentation,&now,AT_SYMLINK_NOFOLLOW)==0||errno!=ENOENT)goto done;
+    printf("Native NSFileManager Trash API passed: one newly-created synthetic inode moved twice, restored to original and chosen locations; same-name conflict refused. No production cleanup plan exercised, no other Trash entries touched.\n");
     rc=0;
 done:
+    if(collision>=0)close(collision);
+    if(chosen>=0)close(chosen);
     if(destinationParent>=0)close(destinationParent);
     if(file>=0)close(file);
     if(fixture>=0)close(fixture);

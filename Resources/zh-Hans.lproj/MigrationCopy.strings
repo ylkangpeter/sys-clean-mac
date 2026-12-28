@@ -41,3 +41,4 @@
 "migration.copy.filesystem_unsupported" = "目标不是启用所有权的可写本地 APFS/HFS 文件系统；无法验证 ACL、所有权、时间戳与扩展属性保留。未复制任何文件。";
 "migration.copy.metadata_verified" = "已核验后代所有者/组、权限、ACL、修改/创建时间及有界扩展属性。";
 "migration.copy.metadata_unverified" = "元数据核验未完成或不可用；不要将部分副本作为替代。";
+"migration.copy.legacy_resumed" = "已识别旧版收据，重新核验全部文件内容及旧版普通权限和修改时间。旧版未证明创建时间和扩展属性保真。请保留源目录，不视为完整元数据迁移。";

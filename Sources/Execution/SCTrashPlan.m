@@ -348,9 +348,10 @@ static NSDictionary *PreviewInternal(NSArray<NSDictionary *> *scanRows, NSSet<NS
                 [skipped addObject:Outcome(nil,itemID,@"partial",@"已跳过",
                     SCBilingual(@"扫描不完整；不得执行清理。",@"The scan is incomplete; cleanup cannot proceed."),0)]; continue;
             }
-            if (!reviewer(frozen,safeProtections)) {
-                [skipped addObject:Outcome(nil,itemID,@"stale",@"已跳过",
-                    SCBilingual(@"路径、身份或保护规则不能再次确认。",@"The path, identity or protection rules could not be reverified."),0)]; continue;
+            NSString *reviewReason=nil;
+            if (!(synthetic?reviewer(frozen,safeProtections):SCScanRowReview(frozen,safeProtections,token,&reviewReason))) {
+                [skipped addObject:Outcome(frozen,itemID,@"stale",@"已跳过",
+                    reviewReason?:SCBilingual(@"路径、身份或保护规则不能再次确认。",@"The path, identity or protection rules could not be reverified."),0)]; continue;
             }
             if (token.cancelled || !SameGeneration(epoch)) {cancelled=YES;break;}
             bytes=Add(bytes,[frozen[@"bytes"] unsignedLongLongValue]);
@@ -469,9 +470,10 @@ static NSArray<NSDictionary *> *PerformInternal(NSDictionary *plan, NSArray<NSSt
         }
         NSString *message=nil;
         NSDictionary *frozen=FreezeCandidate(row,home,uid,rules,p,synthetic,&message);
-        if (!frozen || !reviewer(frozen,p)) {
+        NSString *reviewReason=nil;
+        if (!frozen || !(synthetic?reviewer(frozen,p):SCScanRowReview(frozen,p,token,&reviewReason))) {
             [out addObject:Outcome(row,nil,@"stale",@"已跳过",
-                frozen?SCBilingual(@"执行前的路径、身份或规则复核失败。",@"The pre-move path, identity or rule verification failed."):message,0)];continue;
+                frozen?(reviewReason?:SCBilingual(@"执行前的路径、身份或规则复核失败。",@"The pre-move path, identity or rule verification failed.")):message,0)];continue;
         }
         NSString *group=frozen[@"duplicateGroup"];
         NSDictionary *keep=group?retained[group]:nil;

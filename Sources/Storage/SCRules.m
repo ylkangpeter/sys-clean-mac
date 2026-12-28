@@ -80,7 +80,7 @@ static NSDictionary *EditRule(NSDictionary *old){
 void SCShowRules(NSWindow *parent,void (^run)(NSURL *,NSDictionary *)){
     (void)parent;NSMutableArray *rules=[LegacyRules() mutableCopy];
     if(!rules){Error(SCBilingual(@"旧格式规则存储损坏；没有进行修改。",@"Legacy rule storage is damaged; no changes were made."));return;}
-    for(;;){NSAlert *a=[NSAlert new];a.messageText=SCBilingual(@"自定义清理规则",@"Custom cleaning rules");a.informativeText=SCBilingual(@"运行规则会扫描目录；清理仍需在结果中单独确认。",@"Run a rule to scan its directory; review and confirm cleaning in the results.");
+    for(;;){NSAlert *a=[NSAlert new];a.messageText=SCBilingual(@"自定义清理规则（旧格式）",@"Custom cleaning rules (legacy format)");a.informativeText=SCBilingual(@"运行规则会扫描目录；清理仍需在结果中单独确认。旧格式和另一窗口的严格规则保留各自定义，不会自动转换筛选语义。",@"Run a rule to scan its directory; review and confirm cleaning in the results. Legacy rules and the other window’s stricter rules retain their own definitions; matching semantics are not automatically converted.");
         NSPopUpButton *popup=[[NSPopUpButton alloc]initWithFrame:NSMakeRect(0,0,480,28) pullsDown:NO];for(NSDictionary *r in rules)[popup addItemWithTitle:[NSString stringWithFormat:@"%@ — %@",r[@"name"],r[@"directory"]]];if(!rules.count)[popup addItemWithTitle:SCBilingual(@"没有规则",@"No rules")];a.accessoryView=popup;
         [a addButtonWithTitle:SCBilingual(@"运行",@"Run")];[a addButtonWithTitle:SCBilingual(@"新建",@"New")];[a addButtonWithTitle:SCBilingual(@"编辑",@"Edit")];[a addButtonWithTitle:SCBilingual(@"删除",@"Delete")];[a addButtonWithTitle:SCBilingual(@"关闭",@"Close")];
         NSModalResponse result=[a runModal];NSInteger i=popup.indexOfSelectedItem;
@@ -171,7 +171,7 @@ void SCShowPreferences(NSWindow *parent, void (^refresh)(void)){
     (void)parent;
     for(;;){
         NSAlert *a=[NSAlert new];a.messageText=SCBilingual(@"偏好设置",@"Preferences");
-        a.informativeText=SCBilingual(@"历史保留天数和容量在读取和写入时生效。导出的历史 JSON 只包含时间戳与计数，不含路径或详情。",@"History retention and capacity apply when reading and writing. Exported history JSON contains timestamps and counts only, without paths or details.");
+        a.informativeText=SCBilingual(@"启用自动保留后才按天数清理旧记录；容量上限用于写入维护。导出的历史 JSON 只包含时间戳与计数，不含路径或详情。",@"Age-based history pruning applies only when automatic retention is enabled; capacity applies during write maintenance. Exported history JSON contains only timestamps and counts, not paths or details.");
         NSView *v=[[NSView alloc]initWithFrame:NSMakeRect(0,0,420,100)];
         Label(v,SCBilingual(@"保留天数（1–3650）",@"Retention days (1–3650)"),72);
         NSTextField *days=Field(NSMakeRect(190,72,220,24),[NSString stringWithFormat:@"%lu",(unsigned long)SCHistoryDays()]);[v addSubview:days];
@@ -180,7 +180,7 @@ void SCShowPreferences(NSWindow *parent, void (^refresh)(void)){
         Label(v,SCBilingual(@"外观",@"Appearance"),12);NSPopUpButton *theme=[[NSPopUpButton alloc]initWithFrame:NSMakeRect(190,12,220,24) pullsDown:NO];
         [theme addItemsWithTitles:@[SCBilingual(@"跟随系统",@"System"),SCBilingual(@"浅色",@"Light"),SCBilingual(@"深色",@"Dark")]];
         NSString *selected=[NSUserDefaults.standardUserDefaults stringForKey:@"SCTheme"];[theme selectItemAtIndex:[selected isEqual:@"light"]?1:([selected isEqual:@"dark"]?2:0)];[v addSubview:theme];a.accessoryView=v;
-        [a addButtonWithTitle:SCBilingual(@"保存",@"Save")];[a addButtonWithTitle:SCBilingual(@"导入规则",@"Import rules")];[a addButtonWithTitle:SCBilingual(@"导出规则",@"Export rules")];[a addButtonWithTitle:SCBilingual(@"导出历史 JSON",@"Export history JSON")];[a addButtonWithTitle:SCBilingual(@"关闭",@"Close")];
+        [a addButtonWithTitle:SCBilingual(@"保存",@"Save")];[a addButtonWithTitle:SCBilingual(@"导入旧格式规则",@"Import legacy rules")];[a addButtonWithTitle:SCBilingual(@"导出旧格式规则",@"Export legacy rules")];[a addButtonWithTitle:SCBilingual(@"导出历史 JSON",@"Export history JSON")];[a addButtonWithTitle:SCBilingual(@"关闭",@"Close")];
         NSModalResponse action=[a runModal];
         if(action==NSAlertFirstButtonReturn){
             NSScanner *ds=[NSScanner scannerWithString:days.stringValue],*cs=[NSScanner scannerWithString:capacity.stringValue];long long d=0,c=0;

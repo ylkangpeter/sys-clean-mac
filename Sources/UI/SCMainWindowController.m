@@ -578,13 +578,29 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
         if(response==NSAlertSecondButtonReturn)[NSApp sendAction:@selector(showSpaceAnalysis:) to:NSApp.delegate from:self];
         else if(response==NSAlertThirdButtonReturn)SCShowSnapshots(self.window,self.rows,self.scope,!self.partial&&!self.limited&&self.rows.count>0);
     }else if([self.page isEqual:@"系统清理"]){
-        SCShowRules(self.window,^(NSURL *directory,NSDictionary *rule){
+        NSAlert *alert=[NSAlert new];
+        alert.messageText=SCBilingual(@"选择自定义规则入口",@"Choose custom rule workflow");
+        alert.informativeText=SCBilingual(@"推荐使用带明确根目录与过滤条件的规则。旧格式规则仍可查看、导入和预览，两种格式分别保存，不会自动转换清理范围。",@"Use rules with an explicit root and bounded filters. Legacy rules remain available for review, import and preview; formats are saved separately and never silently broaden a cleanup scope.");
+        [alert addButtonWithTitle:SCText(@"取消")];
+        [alert addButtonWithTitle:SCBilingual(@"严格规则",@"Scoped rules")];
+        [alert addButtonWithTitle:SCBilingual(@"旧格式规则",@"Legacy rules")];
+        NSModalResponse response=[alert runModal];
+        if(response==NSAlertSecondButtonReturn)[NSApp sendAction:@selector(showStrictRules:) to:NSApp.delegate from:self];
+        else if(response==NSAlertThirdButtonReturn)SCShowRules(self.window,^(NSURL *directory,NSDictionary *rule){
             self.customRule=rule;[self startScanDirectory:directory];self.customRule=nil;
         });
     }else if([self.page isEqual:@"历史记录"]){
         SCShowHistoryTools(self.window,^{[self loadPage];});
     }else if([self.page isEqual:@"空间迁移"]){
-        SCShowMigration(self.window,^{[self loadPage];});
+        NSAlert *alert=[NSAlert new];
+        alert.messageText=SCBilingual(@"选择空间迁移入口",@"Choose migration workflow");
+        alert.informativeText=SCBilingual(@"推荐先创建并核验独立副本，原位置保持不变。已有重定向任务的恢复，或明确需要切换原路径时，使用重定向与恢复入口。两个入口的记录不能互相执行。",@"Create and verify a separate copy first, leaving the source unchanged. Use redirect and restore for existing redirection records or when explicitly switching the source path. The two entry points cannot execute each other's records.");
+        [alert addButtonWithTitle:SCText(@"取消")];
+        [alert addButtonWithTitle:SCBilingual(@"核验独立副本",@"Verified copy")];
+        [alert addButtonWithTitle:SCBilingual(@"重定向及恢复",@"Redirect and restore")];
+        NSModalResponse response=[alert runModal];
+        if(response==NSAlertSecondButtonReturn)[NSApp sendAction:@selector(showVerifiedMigration:) to:NSApp.delegate from:self];
+        else if(response==NSAlertThirdButtonReturn)SCShowMigration(self.window,^{[self loadPage];});
     }else if([self.page isEqual:@"应用管理"]||[self.page isEqual:@"启动项"]){
         NSInteger idx=self.table.selectedRow;
         if(idx<0||idx>=(NSInteger)self.visible.count)return;

@@ -33,4 +33,8 @@ FOUNDATION_EXPORT BOOL SCScanRowCanReveal(NSDictionary *row, NSArray<NSString *>
 FOUNDATION_EXPORT NSString *_Nullable SCCurrentHome(void);
 FOUNDATION_EXPORT BOOL SCScanRowCanTrash(NSDictionary *row,NSArray *protections);
 FOUNDATION_EXPORT BOOL SCScanRowCanTrashWithToken(NSDictionary *row,NSArray *protections,SCCancellationToken *_Nullable token);
+// Detailed reason is available for a refused review, including the first
+// offending descendant in a folder manifest. Never use it as authorization.
+FOUNDATION_EXPORT BOOL SCScanRowReview(NSDictionary *row,NSArray *protections,
+    SCCancellationToken *_Nullable token,NSString * _Nullable * _Nonnull reason);
 NS_ASSUME_NONNULL_END

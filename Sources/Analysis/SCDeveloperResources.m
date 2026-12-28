@@ -57,14 +57,21 @@ static NSArray *Children(NSString *root){
     }
     closedir(dir);return ok?children.copy:nil;
 }
-static NSDictionary *SmallPlist(NSString *path){
+static NSData *SmallMetadata(NSString *path){
     struct stat st;int fd=OpenBound(path,NO,&st);if(fd<0)return nil;
     if(st.st_size<1||st.st_size>1024*1024||st.st_nlink!=1){close(fd);return nil;}
     NSMutableData *data=[NSMutableData dataWithLength:(NSUInteger)st.st_size];
     NSUInteger done=0;while(done<data.length){ssize_t n=read(fd,(char *)data.mutableBytes+done,data.length-done);if(n<=0)break;done+=(NSUInteger)n;}
     struct stat after;BOOL same=fstat(fd,&after)==0&&after.st_size==st.st_size&&after.st_ino==st.st_ino&&after.st_dev==st.st_dev&&after.st_mtimespec.tv_sec==st.st_mtimespec.tv_sec&&after.st_mtimespec.tv_nsec==st.st_mtimespec.tv_nsec;
     close(fd);if(done!=data.length||!same)return nil;
-    return Dict([NSPropertyListSerialization propertyListWithData:data options:NSPropertyListImmutable format:NULL error:NULL]);
+    return data.copy;
+}
+static NSDictionary *SmallPlist(NSString *path){
+    NSData *data=SmallMetadata(path);return data?Dict([NSPropertyListSerialization propertyListWithData:data options:NSPropertyListImmutable format:NULL error:NULL]):nil;
+}
+static NSString *LimitedNames(NSArray *names){
+    if(!names.count)return @"—";
+    return [[names subarrayWithRange:NSMakeRange(0,MIN(names.count,8))] componentsJoinedByString:@", "];
 }
 static NSDictionary *DiskRow(NSString *root,NSString *name,NSString *type,NSString *detail,NSString *bundle,SCCancellationToken *token){
     struct stat st;int fd=OpenBound(root,YES,&st);BOOL directory=fd>=0;
@@ -79,12 +86,14 @@ static NSDictionary *DiskRow(NSString *root,NSString *name,NSString *type,NSStri
 }
 static void AddSim(NSMutableArray *rows,NSString *home,SCCancellationToken *token){
     NSString *deviceRoot=[home stringByAppendingPathComponent:@"Library/Developer/CoreSimulator/Devices"];
+    NSMutableDictionary<NSString *,NSMutableArray<NSString *> *> *runtimeDevices=[NSMutableDictionary dictionary];
     for(NSString *device in Children(deviceRoot)){
         if(token.isCancelled)return;
         if(![[NSUUID alloc] initWithUUIDString:device])continue;
         NSString *path=[deviceRoot stringByAppendingPathComponent:device];
         NSDictionary *plist=SmallPlist([path stringByAppendingPathComponent:@"device.plist"]);
         NSString *runtime=Label(plist[@"runtime"]),*model=Label(plist[@"deviceType"]),*name=Str(plist[@"name"])?:device;
+        if(runtime.length){NSMutableArray *ids=runtimeDevices[runtime];if(!ids){ids=[NSMutableArray array];runtimeDevices[runtime]=ids;}[ids addObject:device];}
         // Stored plist state is not a live process observation; never treat it
         // as permission to remove a device, runtime or its data.
         NSString *detail=[NSString stringWithFormat:SCL(@"devresource.sim_detail"),runtime.length?runtime:SCL(@"devresource.unknown"),model.length?model:SCL(@"devresource.unknown"),device];
@@ -99,7 +108,9 @@ static void AddSim(NSMutableArray *rows,NSString *home,SCCancellationToken *toke
             NSString *path=[runtimeRoot stringByAppendingPathComponent:name];
             NSDictionary *info=SmallPlist([path stringByAppendingPathComponent:@"Contents/Info.plist"]);
             NSString *identifier=Label(info[@"CFBundleIdentifier"]),*version=Label(info[@"CFBundleShortVersionString"]);
+            NSArray *refs=[runtimeDevices[identifier] sortedArrayUsingSelector:@selector(compare:)]?:@[];
             NSString *detail=[NSString stringWithFormat:SCL(@"devresource.runtime_detail"),identifier.length?identifier:SCL(@"devresource.unknown"),version.length?version:SCL(@"devresource.unknown")];
+            detail=[detail stringByAppendingFormat:@" · %@",[NSString stringWithFormat:SCL(@"devresource.runtime_refs"),(unsigned long)refs.count,LimitedNames(refs)]];
             NSDictionary *r=DiskRow(path,name,@"devresource.sim_runtime",detail,@"com.apple.dt.Xcode",token);if(r)[rows addObject:r];
         }
     }
@@ -119,6 +130,77 @@ static void AddVMDiskChildren(NSMutableArray *rows,NSString *root,NSString *vm,N
         if(!disk)AddVMDiskChildren(rows,path,vm,bundle,token,depth+1,budget);
     }
 }
+// Interpret only the hierarchy of documented disk/snapshot/attachment
+// elements in a bounded, local VirtualBox .vbox XML configuration. Do not
+// follow any referenced paths or parse guest disks. No DTD/entity expansion.
+// A configuration is evidence of declared dependencies, not live state.
+static NSString *VBoxUUID(id value){
+    NSString *s=Str(value);if(!s.length)return nil;if([s hasPrefix:@"{"]&&[s hasSuffix:@"}"]&&s.length==38)s=[s substringWithRange:NSMakeRange(1,36)];
+    return [[NSUUID alloc] initWithUUIDString:s].UUIDString;
+}
+@interface SCVBoxDependencyParser : NSObject<NSXMLParserDelegate>
+@property(nonatomic,strong) NSMutableArray<NSDictionary *> *observations;
+@property(nonatomic,strong) NSMutableArray<NSString *> *disks,*snapshots;
+@property(nonatomic) NSUInteger depth;
+@property(nonatomic) BOOL invalid;
+@end
+@implementation SCVBoxDependencyParser
+- (instancetype)init{if((self=[super init])){_observations=[NSMutableArray array];_disks=[NSMutableArray array];_snapshots=[NSMutableArray array];}return self;}
+- (void)parser:(NSXMLParser *)parser didStartElement:(NSString *)element namespaceURI:(NSString *)namespaceURI qualifiedName:(NSString *)qualifiedName attributes:(NSDictionary<NSString *,NSString *> *)attributes{
+    (void)namespaceURI;(void)qualifiedName;
+    if(++self.depth>128||self.observations.count>=1024||(self.depth==1&&![element isEqual:@"VirtualBox"])){self.invalid=YES;[parser abortParsing];return;}
+    if([element isEqual:@"HardDisk"]){
+        NSString *uuid=VBoxUUID(attributes[@"uuid"]),*parent=self.disks.lastObject?:@"";
+        if(!uuid){self.invalid=YES;[parser abortParsing];return;}
+        NSString *loc=Str(attributes[@"location"])?:@"";
+        // Only show the final name, and whether the path could leave the
+        // package (never resolve or open a reference).
+        BOOL external=!loc.length||[loc hasPrefix:@"/"]||[loc hasPrefix:@"~"]||[loc.pathComponents containsObject:@".."]||[loc rangeOfString:@":"].location!=NSNotFound||[loc rangeOfCharacterFromSet:[NSCharacterSet characterSetWithRange:NSMakeRange(92,1)]].location!=NSNotFound;
+        [self.observations addObject:@{@"kind":@"disk",@"id":uuid,@"parent":parent,@"name":Label(loc.lastPathComponent),@"external":@(external)}];
+        [self.disks addObject:uuid];
+    }else if([element isEqual:@"Snapshot"]){
+        NSString *uuid=VBoxUUID(attributes[@"uuid"]),*parent=self.snapshots.lastObject?:@"";
+        if(!uuid){self.invalid=YES;[parser abortParsing];return;}
+        [self.observations addObject:@{@"kind":@"snapshot",@"id":uuid,@"parent":parent,@"name":Label(attributes[@"name"])}];
+        [self.snapshots addObject:uuid];
+    }else if([element isEqual:@"Image"]){
+        NSString *uuid=VBoxUUID(attributes[@"uuid"]);
+        if(uuid)[self.observations addObject:@{@"kind":@"attachment",@"id":uuid,@"parent":self.snapshots.lastObject?:@"",@"name":@""}];
+    }
+}
+- (void)parser:(__unused NSXMLParser *)parser didEndElement:(NSString *)element namespaceURI:(__unused NSString *)uri qualifiedName:(__unused NSString *)name{
+    if(self.depth)self.depth--;
+    if([element isEqual:@"HardDisk"]&&self.disks.count)[self.disks removeLastObject];
+    if([element isEqual:@"Snapshot"]&&self.snapshots.count)[self.snapshots removeLastObject];
+}
+@end
+static NSArray<NSDictionary *> *VBoxDependencies(NSData *data){
+    if(!data.length||data.length>1024*1024)return nil;
+    NSString *xml=[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];if(!xml||[xml rangeOfCharacterFromSet:[NSCharacterSet characterSetWithRange:NSMakeRange(0,1)]].location!=NSNotFound||[xml rangeOfString:@"<!DOCTYPE" options:NSCaseInsensitiveSearch].location!=NSNotFound||[xml rangeOfString:@"<!ENTITY" options:NSCaseInsensitiveSearch].location!=NSNotFound)return nil;
+    NSXMLParser *parser=[[NSXMLParser alloc] initWithData:data];parser.shouldResolveExternalEntities=NO;
+    SCVBoxDependencyParser *delegate=[SCVBoxDependencyParser new];parser.delegate=delegate;
+    return [parser parse]&&!delegate.invalid?delegate.observations.copy:nil;
+}
+static void AddVBoxDependencies(NSMutableArray *rows,NSString *root,NSString *vm,SCCancellationToken *token,NSUInteger *budget){
+    for(NSString *name in Children(root)){
+        if(token.isCancelled||!*budget)return;
+        if(![name.pathExtension.lowercaseString isEqual:@"vbox"])continue;
+        NSString *file=[root stringByAppendingPathComponent:name];NSArray *items=VBoxDependencies(SmallMetadata(file));
+        for(NSDictionary *item in items){
+            if(token.isCancelled||!*budget)return;(*budget)--;
+            NSString *kind=item[@"kind"],*idValue=item[@"id"],*parent=item[@"parent"];
+            NSString *detail=SCL(@"devresource.vbox_declared");
+            if([kind isEqual:@"attachment"]){
+                detail=[detail stringByAppendingFormat:@" · %@",[NSString stringWithFormat:SCL(@"devresource.vbox_attach"),idValue,parent.length?parent:SCL(@"devresource.vbox_current")]];
+            }else{
+                detail=[detail stringByAppendingFormat:@" · %@",[NSString stringWithFormat:SCL(@"devresource.vbox_parent"),idValue,parent.length?parent:SCL(@"devresource.vbox_root")]];
+                if([item[@"external"] boolValue])detail=[detail stringByAppendingFormat:@" · %@",SCL(@"devresource.vbox_external")];
+            }
+            NSString *display=[item[@"name"] length]?item[@"name"]:idValue;
+            [rows addObject:@{@"name":[NSString stringWithFormat:@"%@ · %@",Label(vm),display],@"category":SCL([kind isEqual:@"disk"]?@"devresource.vm_disk":[kind isEqual:@"snapshot"]?@"devresource.vm_snapshot":@"devresource.vm_attachment"),@"status":SCL(@"devresource.readonly"),@"detail":detail,@"preview":@NO,@"resourceKind":@"vendor",@"managementBundle":@"org.virtualbox.app.VirtualBox",@"actionLabel":SCL(@"devresource.open_vendor")}];
+        }
+    }
+}
 static void AddVM(NSMutableArray *rows,NSString *home,SCCancellationToken *token){
     NSArray *specs=@[
         @[@"Parallels",@"com.parallels.desktop.console"],
@@ -134,6 +216,7 @@ static void AddVM(NSMutableArray *rows,NSString *home,SCCancellationToken *token
             NSString *path=[root stringByAppendingPathComponent:vm];int fd=OpenBound(path,YES,NULL);if(fd<0)continue;close(fd);
             NSDictionary *r=DiskRow(path,vm,@"devresource.vm",SCL(@"devresource.vm_detail"),spec[1],token);if(r)[rows addObject:r];
             AddVMDiskChildren(rows,path,vm,spec[1],token,0,&budget);
+            if([spec[1] isEqual:@"org.virtualbox.app.VirtualBox"])AddVBoxDependencies(rows,path,vm,token,&budget);
         }
     }
 }
@@ -426,4 +509,5 @@ BOOL SCDeveloperResourceManage(NSWindow *parent,D row,void (^refresh)(void)){
 NSArray *SCTestDockerRows(NSDictionary *data){return DockerRows(data);}
 NSString *SCTestDockerDeleteEndpoint(NSDictionary *row){return DeleteEndpoint(row);}
 BOOL SCTestDockerSameCandidate(NSDictionary *before,NSDictionary *after){return SameCandidate(before,after);}
+NSArray<NSDictionary *> *SCTestVBoxDependencies(NSData *data){return VBoxDependencies(data);}
 #endif

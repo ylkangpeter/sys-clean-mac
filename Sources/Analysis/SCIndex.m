@@ -4,6 +4,8 @@
 #include <errno.h>
 #include <math.h>
 #include <string.h>
+#include <stdlib.h>
+#include <limits.h>
 #import <sqlite3.h>
 #import <sys/stat.h>
 #import <sys/mount.h>
@@ -23,17 +25,28 @@ static NSArray *SCTestDirtyFolders;
 static BOOL SCTestUsedIncremental;
 static BOOL SCTestAllowWatch;
 #endif
+// Use Darwin's literal physical path, not NSString's presentation-oriented
+// normalization (which can strip /private on some Foundation versions).
+// The path identity remains an observation, not same-UID race protection.
+static NSString *IndexCanonicalPath(NSString *path){
+    if(!path.isAbsolutePath)return nil;
+    char physical[PATH_MAX];
+    if(!realpath(path.fileSystemRepresentation,physical))return nil;
+    return [NSFileManager.defaultManager stringWithFileSystemRepresentation:physical length:strlen(physical)];
+}
 static sqlite3 *OpenIndex(void) {
-    #ifdef SC_INDEX_TESTING
+    if(getuid()==0||getuid()!=geteuid())return NULL;
+#ifdef SC_INDEX_TESTING
     // Native index tests must never touch the real Application Support.
     NSURL *dir=SCTestIndexDirectory;
 #else
     NSURL *base=[NSFileManager.defaultManager URLForDirectory:NSApplicationSupportDirectory inDomain:NSUserDomainMask appropriateForURL:nil create:YES error:NULL];
     NSURL *dir=[base URLByAppendingPathComponent:@"SysClean" isDirectory:YES];
 #endif
-    if(!dir || ![NSFileManager.defaultManager createDirectoryAtURL:dir withIntermediateDirectories:YES attributes:@{NSFilePosixPermissions:@0700} error:NULL]) return NULL;
+    if(!dir||![dir.path.stringByDeletingLastPathComponent isEqual:IndexCanonicalPath(dir.path.stringByDeletingLastPathComponent)]||
+       ![NSFileManager.defaultManager createDirectoryAtURL:dir withIntermediateDirectories:YES attributes:@{NSFilePosixPermissions:@0700} error:NULL]) return NULL;
     struct stat ds,existing;struct statfs fs;
-    if(lstat(dir.path.fileSystemRepresentation,&ds)!=0||!S_ISDIR(ds.st_mode)||ds.st_uid!=getuid()||(ds.st_mode&0077)||
+    if(![dir.path isEqual:IndexCanonicalPath(dir.path)]||lstat(dir.path.fileSystemRepresentation,&ds)!=0||!S_ISDIR(ds.st_mode)||ds.st_uid!=getuid()||(ds.st_mode&0077)||
        statfs(dir.path.fileSystemRepresentation,&fs)||!(fs.f_flags&MNT_LOCAL))return NULL;
     NSString *dbPath=[dir URLByAppendingPathComponent:@"file-index.sqlite3"].path;
     for(NSString *suffix in @[@"",@"-journal",@"-wal",@"-shm"]){
@@ -83,7 +96,7 @@ BOOL SCIndexRowCanReveal(NSDictionary *row){
        ![row[@"indexInode"] unsignedLongLongValue]||!row[@"indexDevice"]||
        ![row[@"modified"] isKindOfClass:NSDate.class]||!row[@"bytes"])return NO;
     struct stat st;struct statfs fs;
-    if(![path isEqual:path.stringByResolvingSymlinksInPath]||lstat(path.fileSystemRepresentation,&st)||!S_ISREG(st.st_mode)||
+    if(![path isEqual:IndexCanonicalPath(path)]||lstat(path.fileSystemRepresentation,&st)||!S_ISREG(st.st_mode)||
        statfs(path.fileSystemRepresentation,&fs)||!(fs.f_flags&MNT_LOCAL)||
        st.st_dev!=[row[@"indexDevice"] longLongValue]||st.st_ino!=[row[@"indexInode"] unsignedLongLongValue]||
        st.st_size!=[row[@"bytes"] longLongValue])return NO;
@@ -166,7 +179,7 @@ static NSArray *ChangedFolders(NSString *root,NSSet *paths,dev_t device){
             path=path.stringByDeletingLastPathComponent;
             if(![path hasPrefix:prefix])return nil;
         }
-        if(!S_ISDIR(st.st_mode)||st.st_dev!=device||![path.stringByResolvingSymlinksInPath isEqual:path])return nil;
+        if(!S_ISDIR(st.st_mode)||st.st_dev!=device||![path isEqual:IndexCanonicalPath(path)])return nil;
         BOOL covered=NO;
         for(NSString *prior in out)if([prior isEqual:path]||[path hasPrefix:[prior stringByAppendingString:@"/"]]){covered=YES;break;}
         if(!covered)[out addObject:path];
@@ -177,10 +190,11 @@ static NSArray *ChangedFolders(NSString *root,NSSet *paths,dev_t device){
 // changes in an ancestor, or a reused inode. Use this conservative local
 // identity stamp only for optimization; it is not an atomic filesystem snapshot.
 static NSString *ScopeStamp(NSString *root,struct statfs fs){
-    NSMutableString *scope=[NSMutableString stringWithFormat:@"%@:%d:%d",root,fs.f_fsid.val[0],fs.f_fsid.val[1]];
+    NSData *mountToken=[NSData dataWithBytes:&fs.f_fsid length:sizeof(fs.f_fsid)];
+    NSMutableString *scope=[NSMutableString stringWithFormat:@"%@:%@",root,[mountToken base64EncodedStringWithOptions:0]];
     for(NSString *path=root;path.length;path=path.stringByDeletingLastPathComponent){
         struct stat st;
-        if(lstat(path.fileSystemRepresentation,&st)||!S_ISDIR(st.st_mode)||access(path.fileSystemRepresentation,R_OK|X_OK))return nil;
+        if(lstat(path.fileSystemRepresentation,&st)||!S_ISDIR(st.st_mode)||access(path.fileSystemRepresentation,X_OK|([path isEqual:root]?R_OK:0)))return nil;
         [scope appendFormat:@":%llu:%llu:%u:%u:%u:%lld:%ld",(uint64_t)st.st_dev,(uint64_t)st.st_ino,
             (unsigned)st.st_mode,(unsigned)st.st_uid,(unsigned)st.st_gid,(long long)st.st_ctimespec.tv_sec,st.st_ctimespec.tv_nsec];
         if([path isEqual:@"/"])break;
@@ -194,7 +208,7 @@ static BOOL ReuseTimeValid(NSTimeInterval priorWall,NSTimeInterval priorUptime,N
 }
 static NSArray *StartWatch(sqlite3 *db,NSURL *directory,struct stat st,struct statfs fs){
     NSString *root=directory.path;
-    BOOL allowed=(fs.f_flags&MNT_LOCAL)&&![root isEqual:@"/"]&&[root isEqual:root.stringByResolvingSymlinksInPath];
+    BOOL allowed=(fs.f_flags&MNT_LOCAL)&&![root isEqual:@"/"]&&[root isEqual:IndexCanonicalPath(root)];
     NSString *scope=allowed?ScopeStamp(root,fs):nil;
     allowed=scope!=nil;
 #ifdef SC_INDEX_TESTING
@@ -250,8 +264,8 @@ NSArray *SCIndexScan(NSURL *directory,SCCancellationToken *token,NSArray *protec
     (void)protections;
     @synchronized(IndexLock()){
         struct stat root;struct statfs fs;
-        if(!directory.isFileURL||lstat(directory.path.fileSystemRepresentation,&root)!=0||!S_ISDIR(root.st_mode)||statfs(directory.path.fileSystemRepresentation,&fs)!=0||
-           ![directory.path isEqual:directory.path.stringByResolvingSymlinksInPath]) {
+        if(getuid()==0||getuid()!=geteuid()||!directory.isFileURL||lstat(directory.path.fileSystemRepresentation,&root)!=0||!S_ISDIR(root.st_mode)||statfs(directory.path.fileSystemRepresentation,&fs)!=0||
+           ![directory.path isEqual:IndexCanonicalPath(directory.path)]) {
             issue(SCBilingual(@"[不完整] 无法索引：请选择可访问的实际目录。",@"[Incomplete] Select an accessible, canonical directory to index."));return @[];
         }
         if(!(fs.f_flags&MNT_LOCAL)){
@@ -270,7 +284,7 @@ NSArray *SCIndexScan(NSURL *directory,SCCancellationToken *token,NSArray *protec
         // SQLite mutates these files while the index is being built. Never
         // include the database or its transient sidecars in its own snapshot.
         const char *dbFilename=sqlite3_db_filename(db,"main");
-        NSString *dbPath=dbFilename?[[NSString stringWithUTF8String:dbFilename] stringByResolvingSymlinksInPath]:nil;
+        NSString *dbPath=dbFilename?IndexCanonicalPath([NSString stringWithUTF8String:dbFilename]):nil;
         if(!changed&&ok)ok=sqlite3_exec(db,"DELETE FROM files",NULL,NULL,NULL)==SQLITE_OK;
         sqlite3_stmt *put=NULL;
         if(ok)ok=sqlite3_prepare_v2(db,"INSERT INTO files(path,bytes,allocated,modified,generation,device,inode) VALUES(?,?,?,?,?,?,?) ON CONFLICT(path) DO UPDATE SET bytes=excluded.bytes,allocated=excluded.allocated,modified=excluded.modified,generation=excluded.generation,device=excluded.device,inode=excluded.inode",-1,&put,NULL)==SQLITE_OK;
@@ -301,7 +315,7 @@ NSArray *SCIndexScan(NSURL *directory,SCCancellationToken *token,NSArray *protec
             // Resolve aliases only for potential SQLite files. Resolving every
             // parent path adds a filesystem lookup per ancestor per indexed file.
             if([url.lastPathComponent hasPrefix:@"file-index.sqlite3"] && dbPath){
-                NSString *resolvedPath=[url.path.stringByDeletingLastPathComponent.stringByResolvingSymlinksInPath stringByAppendingPathComponent:url.lastPathComponent];
+                NSString *resolvedPath=[IndexCanonicalPath(url.path.stringByDeletingLastPathComponent) stringByAppendingPathComponent:url.lastPathComponent];
                 if([resolvedPath isEqual:dbPath]||[resolvedPath isEqual:[dbPath stringByAppendingString:@"-journal"]]||
                    [resolvedPath isEqual:[dbPath stringByAppendingString:@"-wal"]]||[resolvedPath isEqual:[dbPath stringByAppendingString:@"-shm"]])continue;
             }
@@ -325,7 +339,8 @@ NSArray *SCIndexScan(NSURL *directory,SCCancellationToken *token,NSArray *protec
                 if(S_ISDIR(st.st_mode))[enumerator skipDescendants];
                 continue;
             }
-            if(!S_ISREG(st.st_mode)||st.st_size<0||st.st_blocks<0)continue;
+            if(!S_ISREG(st.st_mode))continue;
+            if(st.st_size<0||st.st_blocks<0||st.st_blocks>INT64_MAX/512){incomplete=YES;continue;}
             if(st.st_nlink>1)foundHardlinks=YES;
             sqlite3_bind_text(put,1,url.path.UTF8String,-1,SQLITE_TRANSIENT);
             sqlite3_bind_int64(put,2,st.st_size);sqlite3_bind_int64(put,3,st.st_blocks*512);

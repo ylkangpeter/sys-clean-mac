@@ -54,6 +54,24 @@ static void TestPure(void){
     SCIGroupAppVersions(@[old,latest]);CHECK([old[@"versionGroupStatus"] isEqual:@"inspection.parity.version_older"]);CHECK([latest[@"versionGroupStatus"] isEqual:@"inspection.parity.version_latest"]);
     SCIGroupAppVersions(@[old,latest,copy]);CHECK([latest[@"versionGroupStatus"] isEqual:@"inspection.parity.version_parallel"]);
     copy[@"version"]=@"unknown";SCIGroupAppVersions(@[old,latest,copy]);CHECK([old[@"versionGroupStatus"] isEqual:@"inspection.parity.version_unknown"]);
+    CHECK([SCIEmbeddedKind(@"PlugIns",@"appex") isEqual:@"plugin"]&&[SCIEmbeddedKind(@"Library/LoginItems",@"app") isEqual:@"loginhelper"]&&!SCIEmbeddedKind(@"PlugIns",@"app"));
+    CHECK(SCIOlderVersionEvidence(@"test.fixture",@"1.0",@{@"CFBundleIdentifier":@"test.fixture",@"CFBundleShortVersionString":@"2.0"}));
+    CHECK(!SCIOlderVersionEvidence(@"test.fixture",@"2.0",@{@"CFBundleIdentifier":@"test.fixture",@"CFBundleShortVersionString":@"2.0"}));
+    CHECK(!SCIOlderVersionEvidence(@"test.fixture",@"1.0",@{@"CFBundleIdentifier":@"other.app",@"CFBundleShortVersionString":@"2.0"}));
+    CHECK(!SCIOlderVersionEvidence(@"test.fixture",@"1.0",@{@"CFBundleIdentifier":@"test.fixture",@"CFBundleShortVersionString":@"2-beta"}));
+    CHECK(!SCInspectionVersionRemovalAllowed(@{@"versionGroupStatus":@"inspection.parity.version_latest"},@[],[SCCancellationToken new]));
+    CHECK(!SCInspectionVersionRemovalAllowed(@{@"versionGroupStatus":@"inspection.parity.version_parallel"},@[],[SCCancellationToken new]));
+    NSDictionary *ids=SCIAssociationIDs(@[@{@"bundleID":@"test.fixture.app"},@{@"bundleID":@"test.fixture.app"},@{@"bundleID":@"invalid"}]);
+    CHECK([ids[@"test.fixture.app"] count]==2&&ids.count==1);
+    NSDictionary *launch=SCILaunchListEvidence([@"PID\tStatus\tLabel\n123\t0\ttest.app\n-\t-9\ttest.idle\n" dataUsingEncoding:NSUTF8StringEncoding]);
+    CHECK([launch[@"test.app"] boolValue]&&launch[@"test.idle"]&&![launch[@"test.idle"] boolValue]);
+    CHECK(SCILaunchListEvidence([@"PID\tStatus\tLabel\n-\t0\ttest.app\n-\t0\ttest.app" dataUsingEncoding:NSUTF8StringEncoding])==nil);
+    CHECK(SCILaunchListEvidence([@"PID\tStatus\tLabel\nabc\t0\ttest.app" dataUsingEncoding:NSUTF8StringEncoding])==nil);
+    CHECK(SCILaunchListEvidence([@"invalid" dataUsingEncoding:NSUTF8StringEncoding])==nil);
+    NSMutableArray *jobs=[@[@{@"category":SCCategoryLaunchAgent,@"bundleID":@"test.app",@"detail":@""},
+      @{@"category":SCCategoryLaunchAgent,@"bundleID":@"test.app",@"startupDaemon":@YES,@"detail":@""}] mutableCopy];
+    SCIAnnotateLaunchStates(jobs,launch);
+    CHECK([jobs[0][@"launchLabelObservedRunning"] boolValue]&&!jobs[1][@"launchLabelObservedRunning"]);
     CHECK(!SCInspectionRowCanGuideUninstall(@{@"category":SCCategoryApplication},@[]));
     NSString *schedule=SCIScheduleSummary(@{@"StartCalendarInterval":@{@"Hour":@7},@"WatchPaths":@[@"PRIVATE_MARKER"],@"MachServices":@{@"PRIVATE_MARKER":@YES}});
     CHECK([schedule containsString:SCL(@"inspection.parity.schedule_calendar")]);CHECK(![schedule containsString:@"PRIVATE_MARKER"]);
@@ -99,6 +117,8 @@ static void TestPure(void){
     CHECK(!SCIProtectsPackage(@"/Applications/A.app",@[@"/Applications/A.app2/Contents/keep"]));
     NSArray *homePolicy=SCIPolicy(@[@"~/Applications/A.app/Contents/keep"],@"/Users/fixture",tell);
     CHECK(SCIRowProtected(@{@"category":@"应用",@"path":@"/Users/fixture/Applications/A.app"},homePolicy));
+    CHECK(SCIRowProtected(@{@"category":SCCategoryApplication,@"path":@"/Users/fixture/Applications/A.app"},homePolicy));
+    CHECK(SCIRowProtected(@{@"category":@"App",@"path":@"/Users/fixture/Applications/A.app"},homePolicy));
     CHECK(SCIRowProtected(@{@"category":@"LaunchAgent",@"path":@"/Users/fixture/Library/LaunchAgents/a.plist",@"targetPath":@"/Applications/A.app/Contents/MacOS/tool.pdf"},@[@"ext:pdf"]));
     CHECK(!SCIRowProtected(@{@"category":@"LaunchAgent",@"path":@"/Users/fixture/Library/LaunchAgents/a.plist",@"targetPath":@"/Applications/A.app/Contents/MacOS/tool"},@[@"ext:pdf"]));
     CHECK(notices.count==3);
@@ -187,6 +207,8 @@ static void TestFixture(void){
     CHECK(SCIProtectsPackage(folder,@[@"ext:PLIST"]));
     CHECK(!SCIProtectsPackage(folder,@[@"ext:pdf"]));
     CHECK(SCIRowProtected(@{@"category":@"应用",@"path":folder},@[@"ext:plist"]));
+    CHECK(SCIRowProtected(@{@"category":SCCategoryApplication,@"path":folder},@[@"ext:plist"]));
+    CHECK(SCIRowProtected(@{@"category":@"Application",@"path":folder},@[@"ext:plist"]));
     CHECK(!SCIRowProtected(@{@"category":@"应用",@"path":folder},@[@"ext:pdf"]));
     NSUInteger agentCount=0;
     CHECK(SCICountAgentPlists(fd,[SCCancellationToken new],&agentCount)&&agentCount==1);

@@ -1,8 +1,8 @@
-"journal.invalid_target" = "The cleanup attempt cannot be recorded safely. No file was moved.";
+"journal.invalid_target" = "The cleanup attempt cannot be recorded safely. No file operation was attempted.";
 "journal.damaged" = "Local history is damaged or its result cannot be determined. Do not retry a prior operation. Restore a trusted history backup or inspect the local file before cleanup.";
 "journal.review_required" = "A previous cleanup attempt is unresolved. Inspect the original location and macOS Trash, then acknowledge it in History before starting a new cleanup.";
-"journal.pending_failed" = "The pending cleanup event could not be durably recorded. No new move was attempted.";
-"journal.finish_failed" = "The result could not be durably recorded. The move outcome must be reviewed manually; subsequent moves were stopped.";
+"journal.pending_failed" = "The pending cleanup event could not be durably recorded. No new file operation was attempted.";
+"journal.finish_failed" = "The result could not be durably recorded. Review the outcome manually; subsequent operations were stopped.";
 "journal.review_changed" = "The attempt is unavailable or its state changed. Refresh History before reviewing it. No files were changed.";
 "journal.pending" = "Interrupted / awaiting verification";
 "journal.reviewed" = "Acknowledged; actual outcome not inferred";
@@ -10,5 +10,15 @@
 "journal.overview_warning" = "%lu previous cleanup attempt(s) require manual review in History. No automatic retry or undo.";
 "journal.review_note" = "Inspect the original path and macOS Trash yourself. The record alone cannot determine the actual outcome; acknowledgement never moves or restores files.";
 "journal.review_action" = "Review unresolved cleanup";
-"journal.review_confirm" = "Original location: %@\n\nOnly acknowledge after checking the original location and macOS Trash. This records that you reviewed the attempt; it does not determine success, retry, undo, or alter any file. Proceed?";
+"journal.review_confirm" = "Reviewed path: %@\n\nOnly acknowledge after checking the relevant source, destination and macOS Trash. This records that you reviewed the attempt; it does not determine success, retry, undo, or alter any file. Proceed?";
 "journal.acknowledge" = "Acknowledge Review";
+
+"page.trash_delete" = "Permanent Trash deletion";
+"page.trash_restore" = "Restore from Trash";
+"journal.deleted" = "Permanently deleted";
+"journal.restored" = "Restored";
+"journal.copied" = "Copied (Trash original retained)";
+"journal.operation_failed" = "Operation failed";
+"journal.operation_uncertain" = "Outcome uncertain";
+"journal.restore_destination" = "Restore destination: %@";
+"journal.deletion_count" = "Reviewed descendant and item count: %@";

@@ -157,7 +157,7 @@ static NSDictionary *MCReadReceipt(NSArray<MCFrame *> *dest,NSString **generated
     BOOL quoted=NO,escape=NO;NSUInteger depth=0;const unsigned char *bytes=data.bytes;
     for(NSUInteger i=0;i<data.length;i++){unsigned char c=bytes[i];if(quoted){if(escape)escape=NO;else if(c=='\\')escape=YES;else if(c=='"')quoted=NO;continue;}if(c=='"')quoted=YES;else if(c=='{'||c=='['){if(++depth>1)return nil;}else if(c=='}'||c==']'){if(!depth)return nil;depth--;}}
     if(quoted||depth)return nil;id record=[NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
-    if(![record isKindOfClass:NSDictionary.class]||![record[@"version"] isEqual:@1]||![record[@"status"] isEqual:@"verified"]||![record[@"generated"] isEqual:gen])return nil;
+    if(![record isKindOfClass:NSDictionary.class]||(![record[@"version"] isEqual:@1]&&![record[@"version"] isEqual:@2])||![record[@"status"] isEqual:@"verified"]||![record[@"generated"] isEqual:gen])return nil;
     for(NSString *key in @[@"source",@"destination",@"generated",@"kind",@"sourceFingerprint",@"generatedFingerprint",@"destinationFingerprint"])if(![record[key] isKindOfClass:NSString.class])return nil;
     for(NSString *key in @[@"sourceFingerprint",@"generatedFingerprint",@"destinationFingerprint"])if([record[key] length]!=64||[record[key] rangeOfCharacterFromSet:[[NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdef"] invertedSet]].location!=NSNotFound)return nil;
     *generated=gen;return record;
@@ -206,7 +206,7 @@ static NSDictionary *MCExecute(NSURL *source,NSURL *destination,NSString *fixtur
     if(!MCStable(b)||!MCEmpty(b.lastObject.fd)||mkdirat(b.lastObject.fd,name.fileSystemRepresentation,0700)!=0)return MCResult(@"rejected",@"migration.copy.destination_create",nil,0,0,0,nil);
     NSArray<MCFrame *> *outer=MCOpen(generated);struct stat outerState;
     if(!outer||!MCContains(outer,sb)||!MCPlain(outer.lastObject.fd,&outerState)||!MCSameFS(b.lastObject.fd,outer.lastObject.fd)||!MCBinding(b.lastObject.fd,name,outer.lastObject.fd,YES)||!MCEmpty(outer.lastObject.fd))return MCResult(@"partial",@"migration.copy.partial",generated,0,0,0,nil);
-    NSDictionary *pending=@{@"version":@1,@"status":@"pending",@"source":src,@"destination":dst,@"generated":name,@"kind":kind};
+    NSDictionary *pending=@{@"version":@2,@"status":@"pending",@"source":src,@"destination":dst,@"generated":name,@"kind":kind};
     if(!MCWriteReceipt(b,name,pending,NO))return MCResult(@"partial",@"migration.copy.receipt_failed",generated,0,0,0,nil);
     BOOL npm=[kind isEqual:@"npm"];NSString *output=npm?[generated stringByAppendingPathComponent:@"_cacache"]:generated;
     if(npm&&(!MCStable(outer)||mkdirat(outer.lastObject.fd,"_cacache",0700)))return MCResult(@"partial",@"migration.copy.partial",generated,0,0,0,nil);
@@ -290,6 +290,7 @@ static NSDictionary *MCResume(NSURL *source,NSURL *destination,NSString *fixture
     if(!a||!b||MCOverlap(a,b)||!MCPlain(a.lastObject.fd,&sa)||!MCPlain(b.lastObject.fd,&sb))return MCResult(@"rejected",@"migration.copy.resume_changed",nil,0,0,0,nil);
     NSString *name=nil;NSDictionary *receipt=MCReadReceipt(b,&name);NSString *kind=MCCacheKind(src,home,fixture);
     if(!receipt||![receipt[@"source"] isEqual:src]||![receipt[@"destination"] isEqual:dst]||![receipt[@"kind"] isEqual:kind]||![receipt[@"destinationFingerprint"] isEqual:MCDestinationFingerprint(sb)])return MCResult(@"rejected",@"migration.copy.resume_missing",nil,0,0,0,nil);
+    BOOL legacy=[receipt[@"version"] isEqual:@1];
     NSString *generated=[dst stringByAppendingPathComponent:name],*dataPath=[kind isEqual:@"npm"]?[generated stringByAppendingPathComponent:@"_cacache"]:generated;
     NSArray<MCFrame *> *outer=MCOpen(generated),*out=MCOpen(dataPath);struct stat outerRoot,dataRoot;
     if(!MCPolicy(p,generated)||!outer||!out||MCOverlap(a,outer)||!MCPlain(outer.lastObject.fd,&outerRoot)||(outerRoot.st_mode&0077)||!MCPlain(out.lastObject.fd,&dataRoot)||!MCContains(outer,sb)||!MCContains(out,outerRoot)||!MCSameFS(b.lastObject.fd,outer.lastObject.fd)||!MCSameFS(outer.lastObject.fd,out.lastObject.fd)||!MCBinding(b.lastObject.fd,name,outer.lastObject.fd,YES))return MCResult(@"rejected",@"migration.copy.resume_changed",generated,0,0,0,nil);
@@ -307,7 +308,7 @@ static NSDictionary *MCResume(NSURL *source,NSURL *destination,NSString *fixture
         if(S_ISDIR(x.st_mode)){
             NSArray<MCFrame *> *sd=MCOpen([src stringByAppendingPathComponent:rel]),*dd=MCOpen([dataPath stringByAppendingPathComponent:rel]);
             if(!sd||!dd||!MCSourceParents(sd,a,rel,sourceManifest)||!MCSourceParents(dd,out,rel,dataManifest)||
-               !SCTransferMetadataEqual(sd.lastObject.fd,dd.lastObject.fd)){valid=NO;break;}
+               !(legacy?(MCPlain(sd.lastObject.fd,NULL)&&MCPlain(dd.lastObject.fd,NULL)):SCTransferMetadataEqual(sd.lastObject.fd,dd.lastObject.fd))){valid=NO;break;}
             continue;
         }
         NSString *parent=rel.stringByDeletingLastPathComponent,*leaf=rel.lastPathComponent;
@@ -316,7 +317,7 @@ static NSDictionary *MCResume(NSURL *source,NSURL *destination,NSString *fixture
         struct stat sx,sy;
         if(fstatat(sp.lastObject.fd,leaf.fileSystemRepresentation,&sx,AT_SYMLINK_NOFOLLOW)||fstatat(dp.lastObject.fd,leaf.fileSystemRepresentation,&sy,AT_SYMLINK_NOFOLLOW)||!MCState(x,sx)||!MCState(y,sy)){valid=NO;break;}
         int sf=openat(sp.lastObject.fd,leaf.fileSystemRepresentation,O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK),df=openat(dp.lastObject.fd,leaf.fileSystemRepresentation,O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
-        valid=sf>=0&&df>=0&&MCOrdinary(sf,&sx)&&MCOrdinary(df,&sy)&&MCState(sx,x)&&MCState(sy,y)&&MCSameFS(a.lastObject.fd,sf)&&MCSameFS(out.lastObject.fd,df)&&MCBinding(sp.lastObject.fd,leaf,sf,YES)&&MCBinding(dp.lastObject.fd,leaf,df,YES)&&MCStable(sp)&&MCStable(dp)&&MCHashPair(sf,df,sx,sy,token)&&SCTransferMetadataEqual(sf,df)&&MCBinding(sp.lastObject.fd,leaf,sf,YES)&&MCBinding(dp.lastObject.fd,leaf,df,YES)&&MCStable(sp)&&MCStable(dp);
+        valid=sf>=0&&df>=0&&(legacy?(MCPlain(sf,&sx)&&MCPlain(df,&sy)):(MCOrdinary(sf,&sx)&&MCOrdinary(df,&sy)))&&MCState(sx,x)&&MCState(sy,y)&&MCSameFS(a.lastObject.fd,sf)&&MCSameFS(out.lastObject.fd,df)&&MCBinding(sp.lastObject.fd,leaf,sf,YES)&&MCBinding(dp.lastObject.fd,leaf,df,YES)&&MCStable(sp)&&MCStable(dp)&&MCHashPair(sf,df,sx,sy,token)&&(legacy||SCTransferMetadataEqual(sf,df))&&MCBinding(sp.lastObject.fd,leaf,sf,YES)&&MCBinding(dp.lastObject.fd,leaf,df,YES)&&MCStable(sp)&&MCStable(dp);
         if(sf>=0)close(sf);if(df>=0)close(df);if(!valid)break;verified++;
     }}
     // Repeat complete metadata observations after reading all file bytes.
@@ -325,7 +326,7 @@ static NSDictionary *MCResume(NSURL *source,NSURL *destination,NSString *fixture
     [unused removeAllObjects];valid=valid&&MCManifest(outer,outer,@"",generated,p,freshB,unused,&freshBB,token,NO)&&MCEqualManifest(sourceManifest,freshA)&&MCEqualManifest(copyManifest,freshB)&&fstat(a.lastObject.fd,&lastA)==0&&MCState(sa,lastA)&&fstat(outer.lastObject.fd,&lastB)==0&&MCState(outerRoot,lastB)&&MCStable(b)&&MCStable(outer)&&MCBinding(b.lastObject.fd,name,outer.lastObject.fd,YES)&&!token.isCancelled&&(fixture||[p isEqualToArray:SCLoadProtections()]);
     if(!valid){if(issue)issue(SCIncompleteIssue(SCL(@"migration.copy.resume_changed")));return MCResult(@"rejected",@"migration.copy.resume_changed",generated,0,verified,0,nil);}
     MCCopySession *session=[MCCopySession new];session.destination=dst;session.generatedName=name;session.kind=kind;session.verified=YES;session.manifest=[copyManifest copy];session.destinationState=MCBox(sb);session.generatedState=MCBox(outerRoot);session.protections=[p copy];session.synthetic=fixture!=nil;session.canIsolate=YES;
-    NSMutableDictionary *r=[MCResult(@"verified",@"migration.copy.resumed",generated,verified,verified,dataBytes,session) mutableCopy];r[@"journalSaved"]=@YES;r[@"resumed"]=@YES;r[@"metadataVerified"]=@YES;return [r copy];
+    NSMutableDictionary *r=[MCResult(@"verified",legacy?@"migration.copy.legacy_resumed":@"migration.copy.resumed",generated,verified,verified,dataBytes,session) mutableCopy];r[@"journalSaved"]=@YES;r[@"resumed"]=@YES;r[@"metadataVerified"]=@(!legacy);r[@"legacyReceipt"]=@(legacy);return [r copy];
 }
 NSDictionary *SCMigrationResumeCopy(NSURL *source,NSURL *destination,BOOL consent,SCCancellationToken *token,SCIssueSink issue){
     return MCResume(source,destination,nil,consent,token,issue);
@@ -340,7 +341,7 @@ static NSString *MCCacheCommand(NSString *kind,NSString *path){
     return nil;
 }
 NSString *SCMigrationCacheCommand(NSDictionary *result){
-    id obj=result[@"copySession"];if(![result[@"status"] isEqual:@"verified"]||![obj isMemberOfClass:MCCopySession.class])return nil;
+    id obj=result[@"copySession"];if(![result[@"status"] isEqual:@"verified"]||![result[@"metadataVerified"] boolValue]||![obj isMemberOfClass:MCCopySession.class])return nil;
     MCCopySession *s=obj;@synchronized(s){if(!s.verified||s.consumed||!s.canIsolate)return nil;return MCCacheCommand(s.kind,[s.destination stringByAppendingPathComponent:s.generatedName]);}
 }
 NSDictionary *SCMigrationIsolateCopy(NSDictionary *result,BOOL confirmed){

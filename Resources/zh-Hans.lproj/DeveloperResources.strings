@@ -38,7 +38,7 @@
 "devresource.vendor_missing" = "无法打开应用。请安装或手动打开厂商工具；未执行操作。";
 "devresource.cancel" = "取消";
 "devresource.review_title" = "复核一项 Docker 资源";
-"devresource.remove_warning" = "移除不可恢复，可能丢失停止容器的可写数据或闲置镜像。仅请求当前准确 ID；不删除数据卷，不清理父镜像。活跃或共享资源可能被拒绝。不确定时取消。";
+"devresource.remove_warning" = "移除不可恢复，可能丢失停止容器的可写数据或闲置镜像。仅请求当前准确 ID；不删除数据卷，不清理父镜像。复核与引擎请求非原子操作，期间其他 Docker 客户端可能更改标签或引用。确认前请停止并发 Docker 操作；不确定时取消。";
 "devresource.continue" = "继续";
 "devresource.confirm_title" = "永久移除所选资源？";
 "devresource.confirm_note" = "无废纸篓和撤销。复核依赖后仅确认此项，默认取消。";
@@ -51,3 +51,11 @@
 "devresource.history_blocked" = "无法保存操作记录，未发送移除请求。";
 "devresource.history_unconfirmed" = "最终历史写入失败。请核对待处理记录并检查 Docker 后再继续。";
 "devresource.busy" = "正在核对另一项资源请求，请等待结果。";
+"devresource.runtime_refs" = "已观察设备引用：%lu · %@（最多 8 个 ID；覆盖不全不代表闲置）。";
+"devresource.vm_attachment" = "虚拟机磁盘挂载";
+"devresource.vbox_declared" = "仅为 VirtualBox 配置声明；未核实实时运行状态或文件。";
+"devresource.vbox_attach" = "磁盘 ID：%@ · 挂载于：%@";
+"devresource.vbox_parent" = "ID：%@ · 声明父项：%@";
+"devresource.vbox_current" = "当前虚拟机配置";
+"devresource.vbox_root" = "未声明父项";
+"devresource.vbox_external" = "可能是外部或共享路径；不跟随或删除。";

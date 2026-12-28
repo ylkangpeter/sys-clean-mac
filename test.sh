@@ -50,7 +50,11 @@ run_test() {
         failures=$((failures+1))
         return
     fi
-    run_existing "$name"
+    if [[ "$name" == SCWindowTests && "${GITHUB_ACTIONS:-}" == true && "${RUNNER_ARCH:-}" == X64 ]]; then
+        SYSCLEAN_CAPTURE_PRIMARY=1 run_existing "$name"
+    else
+        run_existing "$name"
+    fi
     if [[ "$name" == SCWindowTests ]]; then
         run_existing "$name" -SCLanguage en
         run_existing "$name" -SCLanguage zh

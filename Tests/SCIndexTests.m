@@ -5,11 +5,12 @@
 #define CHECK(x) do { if(!(x)){fprintf(stderr,"FAIL line %d: %s\n",__LINE__,#x);return 1;} } while(0)
 int main(void){ @autoreleasepool {
     NSFileManager *fm=NSFileManager.defaultManager;
-    NSURL *base=[NSURL fileURLWithPath:[NSTemporaryDirectory().stringByResolvingSymlinksInPath stringByAppendingPathComponent:NSUUID.UUID.UUIDString] isDirectory:YES];
+    NSString *temp=IndexCanonicalPath(NSTemporaryDirectory());CHECK(temp!=nil);
+    NSURL *base=[NSURL fileURLWithPath:[temp stringByAppendingPathComponent:NSUUID.UUID.UUIDString] isDirectory:YES];
     NSURL *input=[base URLByAppendingPathComponent:@"input" isDirectory:YES];
     SCTestIndexDirectory=[base URLByAppendingPathComponent:@"db" isDirectory:YES];
     CHECK([fm createDirectoryAtURL:input withIntermediateDirectories:YES attributes:nil error:NULL]);
-    NSString *canonical=input.path.stringByResolvingSymlinksInPath;
+    NSString *canonical=IndexCanonicalPath(input.path);CHECK([canonical isEqual:input.path]);
     struct stat dirStat;CHECK(!stat(canonical.fileSystemRepresentation,&dirStat));
     NSString *nested=[canonical stringByAppendingPathComponent:@"nested"];
     CHECK([fm createDirectoryAtPath:nested withIntermediateDirectories:NO attributes:nil error:NULL]);

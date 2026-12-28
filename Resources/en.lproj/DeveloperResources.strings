@@ -38,7 +38,7 @@
 "devresource.vendor_missing" = "Application unavailable. Install or manually open the vendor tool for this resource; no operation was performed.";
 "devresource.cancel" = "Cancel";
 "devresource.review_title" = "Review one Docker resource";
-"devresource.remove_warning" = "Removing is irreversible and may discard a stopped container’s writable data or an unused image. Only this exact ID is requested; volumes are not removed, parent images are not pruned. An active or shared resource can be rejected. Cancel if uncertain.";
+"devresource.remove_warning" = "Removing is irreversible and may discard a stopped container’s writable data or an unused image. Only this exact ID is requested; volumes are not removed, parent images are not pruned. Rechecks are not atomic with the engine request: another Docker client could change tags or references in between. Stop concurrent Docker operations before confirming; cancel if uncertain.";
 "devresource.continue" = "Continue";
 "devresource.confirm_title" = "Permanently remove selected resource?";
 "devresource.confirm_note" = "No Trash or undo. Confirm only this resource after reviewing its dependencies. The default is Cancel.";
@@ -51,3 +51,11 @@
 "devresource.history_blocked" = "Cannot persist operation history. No remove request sent.";
 "devresource.history_unconfirmed" = "Final history write failed. Check pending history and inspect Docker before proceeding.";
 "devresource.busy" = "Another resource request is being checked. Wait for its outcome.";
+"devresource.runtime_refs" = "Observed device references: %lu · %@ (up to 8 IDs; incomplete coverage is not unused).";
+"devresource.vm_attachment" = "VM disk attachment";
+"devresource.vbox_declared" = "Declared VirtualBox configuration only; runtime state and files are not verified.";
+"devresource.vbox_attach" = "Disk ID: %@ · Attached to: %@";
+"devresource.vbox_parent" = "ID: %@ · Declared parent: %@";
+"devresource.vbox_current" = "Current machine configuration";
+"devresource.vbox_root" = "No parent declared";
+"devresource.vbox_external" = "Possibly external/shared path; never follow or remove.";

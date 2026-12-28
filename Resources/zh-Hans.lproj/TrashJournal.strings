@@ -1,8 +1,8 @@
-"journal.invalid_target" = "无法安全记录此清理尝试。未移动文件。";
+"journal.invalid_target" = "无法安全记录此清理尝试。未尝试文件操作。";
 "journal.damaged" = "本地历史损坏或无法判断其结果。不要重试之前的操作。恢复可信历史备份或检查本地文件后再清理。";
 "journal.review_required" = "上一次清理尝试尚未核实。请检查原位置和 macOS 废纸篓，在历史记录中确认已核实后再清理。";
-"journal.pending_failed" = "无法持久写入待执行清理记录。未尝试新的移动。";
-"journal.finish_failed" = "无法持久写入结果。须手动核实移动结果；后续移动已停止。";
+"journal.pending_failed" = "无法持久写入待执行清理记录。未尝试新的文件操作。";
+"journal.finish_failed" = "无法持久写入结果。须手动核实操作结果；后续操作已停止。";
 "journal.review_changed" = "此尝试不可用或状态已变化。请刷新历史记录后再核实。未更改文件。";
 "journal.pending" = "操作中断／待核实";
 "journal.reviewed" = "已确认核实；不推断实际结果";
@@ -10,5 +10,15 @@
 "journal.overview_warning" = "有 %lu 项先前清理尝试需要在历史记录中手动核实。不会自动重试或撤销。";
 "journal.review_note" = "请自行检查原路径和 macOS 废纸篓。记录本身无法判断实际结果；确认不会移动或恢复文件。";
 "journal.review_action" = "核实未完成清理";
-"journal.review_confirm" = "原位置：%@\n\n仅在检查原位置和 macOS 废纸篓后确认。这只记录您已核实此次尝试；不判断成功，不会重试、撤销或更改任何文件。继续吗？";
+"journal.review_confirm" = "核对路径：%@\n\n仅在检查相关源位置、目标位置和 macOS 废纸篓后确认。这只记录您已核实此次尝试；不判断成功，不会重试、撤销或更改任何文件。继续吗？";
 "journal.acknowledge" = "确认已核实";
+
+"page.trash_delete" = "废纸篓永久删除";
+"page.trash_restore" = "废纸篓恢复";
+"journal.deleted" = "已永久删除";
+"journal.restored" = "已恢复";
+"journal.copied" = "已复制（保留废纸篓原件）";
+"journal.operation_failed" = "操作失败";
+"journal.operation_uncertain" = "结果不确定";
+"journal.restore_destination" = "恢复目标：%@";
+"journal.deletion_count" = "已审核的项目及后代数量：%@";

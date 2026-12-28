@@ -32,3 +32,7 @@ Linux 交叉构建使用 Clang/LLD 18、macOS 11.3 SDK。检查 Mach-O 架构与
 ## 回收记录验证
 
 运行 `python3 Tests/recovery_sql.py` 会从 SCStorage.m 提取实际建表、写入和查询语句，在临时数据库检查跨连接读取、批次关联、同名替换、回滚和完整性。该脚本不执行 Objective-C 的路径验证。SCStorageTests 另行覆盖临时文件的设备和 inode 核验、链接数据库及链接日志拒绝。SCTrashManagerTests 检查回收时间与修改时间、批次 UUID 及字节筛选边界。
+
+## 在真实最低系统版本上记录证据
+
+执行 `bash Scripts/device-acceptance.sh /path/to/SysCleanMac.app` 记录系统版本、实际架构、提交（若有）、二进制 SHA-256、签名和真实 CLI 启动。可在独立授权的新建夹具上设置 `SYSCLEAN_DEVICE_SYNTHETIC_CLI=I_ACCEPT_ISOLATED_SYNTHETIC_CLI` 运行只读 CLI 夹具。该脚本不安装程序、不授予磁盘权限、不删除个人文件。GUI 首次启动、语音辅助、权限弹窗、真实废纸篓恢复与升级/回滚仍需逐项记录。

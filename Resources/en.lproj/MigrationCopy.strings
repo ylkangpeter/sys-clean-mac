@@ -41,3 +41,4 @@
 "migration.copy.filesystem_unsupported" = "The destination is not a supported writable local APFS/HFS filesystem with ownership enabled; exact ACL, ownership, timestamp and extended-attribute preservation cannot be verified. Nothing was copied.";
 "migration.copy.metadata_verified" = "Verified descendant owner/group, permissions, ACL, modification/creation times and bounded extended attributes.";
 "migration.copy.metadata_unverified" = "Metadata verification is incomplete or unavailable; do not use any partial copy as a replacement.";
+"migration.copy.legacy_resumed" = "A legacy receipt was recognized and all file bytes and previously supported ordinary permissions/modification times were verified again. Creation times and extended-attribute fidelity were not established by the legacy copy. Keep the original; this is not a full-metadata migration.";

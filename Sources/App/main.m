@@ -34,6 +34,14 @@
     [self showStorage:sender];
     if(![self.storageWindow openPageIdentifier:SCPageSpace])NSBeep();
 }
+- (void)showStrictRules:(id)sender{
+    [self showStorage:sender];
+    if(![self.storageWindow openPageIdentifier:SCPageCustomRules])NSBeep();
+}
+- (void)showVerifiedMigration:(id)sender{
+    [self showStorage:sender];
+    if(![self.storageWindow openPageIdentifier:SCPageMigration])NSBeep();
+}
 - (void)clearIndex:(id)sender{[self.controller clearIndex:sender];}
 - (void)schedule:(id)sender{(void)sender;SCConfigureSchedule();}
 - (void)application:(NSApplication *)app openURLs:(NSArray<NSURL *> *)urls{

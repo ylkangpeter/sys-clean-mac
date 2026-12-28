@@ -5,7 +5,7 @@ int main(void){@autoreleasepool{
     NSArray *invalid=@[@[@"trash",@"list",@"--batch",@"清理"],@[@"trash",@"list",@"--batch"],@[@"trash",@"empty",@"--batch",@"x"],@[@"snapshot",@"compare",@"--directory",@"--days",@"1"],
         @[@"snapshot",@"create",@"--days",@"1"],@[@"snapshot",@"compare",@"--days",@"-2"],
         @[@"snapshot",@"compare",@"--days",@"1",@"--days",@"2"],@[@"scan",@"--rule",@"--yes"],
-        @[@"clean",@"--rule",@"test",@"--yes"],@[@"trash",@"empty",@"--yes"],@[@"trash",@"delete",@"--file",@"relative"],
+        @[@"clean",@"--rule",@"test",@"--yes"],@[@"trash",@"empty",@"--yes"],@[@"trash",@"empty",@"--force"],@[@"trash",@"delete",@"--file",@"/fixture",@"--yes"],@[@"trash",@"delete",@"--file",@"/fixture",@"--force"],@[@"trash",@"delete",@"--file",@"relative"],
         @[@"scan",@"--category",@"--yes"],@[@"clean",@"index",@"--file",@"/x"],@[@"--clean",@"--yes"],@[@"--clean",@"apps",@"--file",@"/a"],
         @[@"--scan",@"--yes"],@[@"--scan",@"--clean"],@[@"--clean",@"--file",@"relative"],
         @[@"--clean",@"--file",@"/a",@"--dry-run",@"--yes"],@[@"--directory"]];

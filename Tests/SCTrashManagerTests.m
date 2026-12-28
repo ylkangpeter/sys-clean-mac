@@ -4,6 +4,11 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <sys/stat.h>
+#include <sys/xattr.h>
+#include <stdlib.h>
+#include <limits.h>
+#include <string.h>
+extern BOOL SCTrashRestoreFixtureCases(NSString *);
 extern BOOL SCTrashParseBytes(NSString *,unsigned long long *);
 extern NSString *SCTrashBatchID(id);
 extern NSDictionary *SCTrashDates(struct stat, NSDictionary *);
@@ -34,15 +39,23 @@ int main(void) {
         issues=0;
         rows=SCTrashInventory([SCCancellationToken new],@[@"invalid-protection"],^(NSString *message){ if(message.length)issues++; });
         if(rows.count!=0 || !issues) { fprintf(stderr,"Invalid protections must fail closed\n"); return 1; }
-        NSString *root=[NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+        char resolved[PATH_MAX];if(!realpath(NSTemporaryDirectory().fileSystemRepresentation,resolved))return 1;
+        NSString *root=[[NSFileManager.defaultManager stringWithFileSystemRepresentation:resolved length:strlen(resolved)] stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
         NSFileManager *fm=NSFileManager.defaultManager;
-        if(![fm createDirectoryAtPath:root withIntermediateDirectories:YES attributes:nil error:NULL])return 1;
+        if(![fm createDirectoryAtPath:root withIntermediateDirectories:YES attributes:@{NSFilePosixPermissions:@0700} error:NULL])return 1;
+        if(!SCTrashRestoreFixtureCases(root))return 1;
         NSString *source=[root stringByAppendingPathComponent:@"source"];
         [@"verified content" writeToFile:source atomically:YES encoding:NSUTF8StringEncoding error:NULL];
-        int fd=open(root.fileSystemRepresentation,O_RDONLY|O_DIRECTORY);struct stat st;
+        int fd=open(root.fileSystemRepresentation,O_RDONLY|O_DIRECTORY|O_NOFOLLOW);struct stat st;
+        if(chmod(source.fileSystemRepresentation,0640)||setxattr(source.fileSystemRepresentation,"com.sysclean.fixture","meta",4,0,0))return 1;
         if(fd<0 || fstatat(fd,"source",&st,AT_SYMLINK_NOFOLLOW)!=0 || !SCTrashVerifiedCopy(fd,"source",fd,"copy",st))return 1;
         NSString *copy=[NSString stringWithContentsOfFile:[root stringByAppendingPathComponent:@"copy"] encoding:NSUTF8StringEncoding error:NULL];
-        if(![copy isEqualToString:@"verified content"] || ![fm fileExistsAtPath:source] || SCTrashVerifiedCopy(fd,"source",fd,"copy",st))return 1;
+        struct stat destStat;char attrs[4];NSString *copyPath=[root stringByAppendingPathComponent:@"copy"];
+        if(![copy isEqualToString:@"verified content"] || ![fm fileExistsAtPath:source] ||
+           fstatat(fd,"copy",&destStat,AT_SYMLINK_NOFOLLOW)||(destStat.st_mode&0777)!=0640||
+           destStat.st_mtimespec.tv_sec!=st.st_mtimespec.tv_sec||destStat.st_mtimespec.tv_nsec!=st.st_mtimespec.tv_nsec||
+           getxattr(copyPath.fileSystemRepresentation,"com.sysclean.fixture",attrs,sizeof attrs,0,0)!=4||memcmp(attrs,"meta",4)||
+           SCTrashVerifiedCopy(fd,"source",fd,"copy",st))return 1;
         if(linkat(fd,"source",fd,"alias",0)!=0 || fstatat(fd,"source",&st,AT_SYMLINK_NOFOLLOW)!=0 ||
            SCTrashVerifiedCopy(fd,"source",fd,"hardlink-copy",st))return 1;
         NSString *directory=[root stringByAppendingPathComponent:@"directory"];
@@ -54,7 +67,7 @@ int main(void) {
         if(symlink("nested",[[directory stringByAppendingPathComponent:@"link"] fileSystemRepresentation])!=0 ||
            fstatat(fd,"directory",&st,AT_SYMLINK_NOFOLLOW)!=0 || SCTrashVerifiedDirectoryCopy(fd,"directory",fd,"unsafe-copy",st) ||
            [fm fileExistsAtPath:[root stringByAppendingPathComponent:@"unsafe-copy"]])return 1;
-        close(fd);[fm removeItemAtPath:root error:NULL];
+        close(fd); // Retain synthetic fixture; no recursive fallback cleanup.
         fprintf(stderr,"SCTrashManagerTests passed\n");
     }
     return 0;

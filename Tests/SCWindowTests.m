@@ -2,11 +2,53 @@
 #import "SCStorage.h"
 #import "SCStorageWindowController.h"
 #include <assert.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
 #define SCLoadSavedProtections() (@[@"name:*.backup"])
 #define SCReadHistory(error) ((void)(error), @[@{@"page":@"系统清理",@"count":@1}])
 #import "../Sources/UI/SCMainWindowController.m"
 #undef SCLoadSavedProtections
 #undef SCReadHistory
+
+static void CapturePrimarySamples(SCMainWindowController *controller){
+    if(!getenv("SYSCLEAN_CAPTURE_PRIMARY")||strcmp(getenv("SYSCLEAN_CAPTURE_PRIMARY"),"1"))return;
+    NSWindow *window=controller.window;
+    NSString *folder=@"build/ui-primary-screenshots";
+    assert([NSFileManager.defaultManager createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:nil error:NULL]);
+    NSString *original=SCLanguagePreference();
+    for(NSString *lang in @[SCLanguageEnglish,SCLanguageChinese]){
+        assert(SCSetLanguagePreference(lang));
+        controller.page=@"系统清理";[controller loadPage];
+        controller.rows=@[
+          @{@"name":@"sample-large.zip",@"path":@"/example/Downloads/sample-large.zip",@"category":@"个人文件",@"bytes":@237654321,@"allocated":@237654321,@"risk":@"需核对",@"status":@"手动选择",@"preview":@YES,@"id":@"sample-1"},
+          @{@"name":@"资料-保留.backup",@"path":@"/example/Documents/资料-保留.backup",@"category":@"个人文件",@"bytes":@123456,@"protected":@YES,@"status":@"已保护",@"preview":@NO,@"id":@"sample-2"},
+          @{@"name":@"example.log",@"path":@"/example/Logs/example.log",@"category":@"日志",@"bytes":@1234567,@"status":@"只读",@"preview":@NO,@"id":@"sample-3"}];
+        [controller filter:nil];
+        for(NSString *mode in @[@"light",@"dark"]){
+            window.appearance=[NSAppearance appearanceNamed:[mode isEqual:@"dark"]?NSAppearanceNameDarkAqua:NSAppearanceNameAqua];
+            for(NSValue *size in @[[NSValue valueWithSize:window.minSize],[NSValue valueWithSize:NSMakeSize(1240,780)]]){
+                [window setFrame:(NSRect){window.frame.origin,size.sizeValue} display:YES];
+                NSView *root=window.contentView;
+                [root layoutSubtreeIfNeeded];[root setNeedsDisplay:YES];[window displayIfNeeded];
+                NSBitmapImageRep *bm=[root bitmapImageRepForCachingDisplayInRect:root.bounds];
+                assert(bm&&bm.pixelsWide>=900&&bm.pixelsHigh>=450);
+                [root cacheDisplayInRect:root.bounds toBitmapImageRep:bm];
+                NSUInteger opaque=0;
+                for(NSUInteger y=0;y<12;y++)for(NSUInteger x=0;x<16;x++){
+                    NSColor *color=[bm colorAtX:(NSInteger)((x+.5)*bm.pixelsWide/16) y:(NSInteger)((y+.5)*bm.pixelsHigh/12)];
+                    if(color&&color.alphaComponent>.9)opaque++;
+                }
+                assert(opaque>=180);
+                NSData *png=[bm representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+                NSString *file=[NSString stringWithFormat:@"primary-%@-%@-%ld.png",lang,mode,(long)size.sizeValue.width];
+                assert(png.length>1000&&[png writeToFile:[folder stringByAppendingPathComponent:file] atomically:YES]);
+            }
+        }
+    }
+    window.appearance=nil;
+    assert(SCSetLanguagePreference(original));
+}
 
 int main(void){@autoreleasepool{
     [NSApplication sharedApplication];
@@ -56,6 +98,7 @@ int main(void){@autoreleasepool{
     assert([controller.heading.stringValue isEqual:SCText(controller.page)]);
     assert(controller.language.indexOfSelectedItem==([nextLanguage isEqual:SCLanguageChinese]?1:2));
     assert([storage changeLanguagePreference:beforeLanguage]);
+    CapturePrimarySamples(controller);
     [storage.window orderOut:nil];
     [window orderOut:nil];
 }return 0;}

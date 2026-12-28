@@ -7,6 +7,9 @@
 #include <fcntl.h>
 #include <errno.h>
 #include <math.h>
+#include <stdlib.h>
+#include <limits.h>
+#include <string.h>
 #include <unistd.h>
 
 static NSString *const Label=@"org.sysclean.mac.quickscan";
@@ -34,6 +37,20 @@ static BOOL OwnedJob(NSDictionary *dict){
     if(!isfinite(h)||!isfinite(m)||floor(h)!=h||floor(m)!=m)return NO;
     return [dict isEqual:Job(args[0],[time[@"Hour"] integerValue],[time[@"Minute"] integerValue])];
 }
+static BOOL ScheduleCanonicalDirectory(NSString *path,BOOL allowMissing){
+    if(!path.isAbsolutePath)return NO;
+    char resolved[PATH_MAX];
+    if(realpath(path.fileSystemRepresentation,resolved)){
+        NSString *physical=[NSFileManager.defaultManager stringWithFileSystemRepresentation:resolved length:strlen(resolved)];
+        return [path isEqual:physical];
+    }
+    // The ordinary LaunchAgents directory may not exist on a new account.
+    // Only allow creating the last missing component under an existing
+    // physically-bound directory, never through a symbolic-link ancestor.
+    if(!allowMissing||errno!=ENOENT||[path isEqual:@"/"])return NO;
+    struct stat st;if(lstat(path.fileSystemRepresentation,&st)==0||errno!=ENOENT)return NO;
+    return ScheduleCanonicalDirectory(path.stringByDeletingLastPathComponent,NO);
+}
 static NSString *SchedulePath(void){
     return [SCCurrentHome() stringByAppendingPathComponent:@"Library/LaunchAgents/org.sysclean.mac.quickscan.plist"];
 }
@@ -49,7 +66,7 @@ static NSDictionary *ReadSchedule(NSString *path,BOOL *absent){
     if(absent)*absent=NO;
     if(!path.isAbsolutePath||![path isEqual:path.stringByStandardizingPath])return nil;
     NSString *parent=path.stringByDeletingLastPathComponent;
-    if(![parent isEqual:parent.stringByResolvingSymlinksInPath])return nil;
+    if(!ScheduleCanonicalDirectory(parent,YES))return nil;
     int dir=open(parent.fileSystemRepresentation,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
     if(dir<0){if(errno==ENOENT&&absent)*absent=YES;return nil;}
     __attribute__((objc_precise_lifetime)) NSString *leafName=path.lastPathComponent;
@@ -106,10 +123,11 @@ static BOOL SetSchedule(NSString *path,NSDictionary *old,NSDictionary *job){
     if(!policy||SCOriginalIsProtected(path,policy))return NO;
     for(NSString *entry in policy)if([entry caseInsensitiveCompare:@"bundle:org.sysclean.mac"]==NSOrderedSame)return NO;
     NSString *parent=path.stringByDeletingLastPathComponent;
+    if(!ScheduleCanonicalDirectory(parent,YES))return NO;
     NSFileManager *fm=NSFileManager.defaultManager;
     if(![fm createDirectoryAtPath:parent withIntermediateDirectories:YES attributes:@{NSFilePosixPermissions:@0700} error:NULL])return NO;
     struct stat st;
-    if(![parent.stringByResolvingSymlinksInPath isEqual:parent]||lstat(parent.fileSystemRepresentation,&st)||
+    if(!ScheduleCanonicalDirectory(parent,NO)||lstat(parent.fileSystemRepresentation,&st)||
        !S_ISDIR(st.st_mode)||st.st_uid!=getuid()||(st.st_mode&0022))return NO;
     NSString *domain=[NSString stringWithFormat:@"gui/%u",getuid()];
     NSString *service=[domain stringByAppendingPathComponent:Label];

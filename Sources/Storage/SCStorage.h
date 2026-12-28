@@ -31,7 +31,11 @@ FOUNDATION_EXPORT NSArray<NSDictionary *> *SCReadHistory(NSString * _Nullable * 
 // authorized by history. Pending is fsynced before the caller's native move.
 @class SCTrashJournalTransaction;
 FOUNDATION_EXPORT SCTrashJournalTransaction * _Nullable SCTrashJournalBegin(NSString *planID,NSString *path,NSString * _Nullable * _Nullable error);
-// Finish persists the observed outcome (moved, failed or uncertain) only
+// Same durable lock and unresolved-history gate for restore and permanent
+// Trash deletion. The operation is part of the immutable journal chain.
+FOUNDATION_EXPORT SCTrashJournalTransaction * _Nullable SCTrashJournalBeginOperation(
+    NSString *planID,NSString *path,NSString *page,NSDictionary *review,NSString * _Nullable * _Nullable error);
+// Finish persists the observed outcome (moved/deleted/restored/copied, failed or uncertain) only
 // once and releases the lock. Failure leaves an unresolved/unknown journal;
 // the caller must stop subsequent moves, never replay them.
 FOUNDATION_EXPORT BOOL SCTrashJournalFinish(SCTrashJournalTransaction *transaction,NSString *outcome,

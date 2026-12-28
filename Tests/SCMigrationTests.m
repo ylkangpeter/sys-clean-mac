@@ -1,10 +1,14 @@
 #import "../Sources/Execution/SCMigration.m"
 #include <assert.h>
+#include <limits.h>
+#include <stdlib.h>
 int main(void){@autoreleasepool{
-    NSString *base=[NSTemporaryDirectory() stringByResolvingSymlinksInPath];
-    NSString *root=[base stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+    char temp[PATH_MAX],resolved[PATH_MAX];size_t n=confstr(_CS_DARWIN_USER_TEMP_DIR,temp,sizeof temp);
+    assert(n>1&&n<=sizeof temp&&realpath(temp,resolved));
+    NSString *template=[[NSString stringWithUTF8String:resolved] stringByAppendingPathComponent:@"sysclean-legacy-migration-XXXXXX"];
+    char *fixtureName=strdup(template.fileSystemRepresentation);assert(fixtureName&&mkdtemp(fixtureName));
+    NSString *root=[[NSString alloc]initWithUTF8String:fixtureName];free(fixtureName);
     NSFileManager *fm=NSFileManager.defaultManager;
-    assert([fm createDirectoryAtPath:root withIntermediateDirectories:NO attributes:@{NSFilePosixPermissions:@0700} error:NULL]);
     NSString *file=[root stringByAppendingPathComponent:@"example.txt"];
     assert([@"abc" writeToFile:file atomically:NO encoding:NSUTF8StringEncoding error:NULL]);
     SCCancellationToken *cancelled=[SCCancellationToken new];
@@ -13,7 +17,7 @@ int main(void){@autoreleasepool{
     assert(!Manifest(root,@[]));
     [NSThread.currentThread.threadDictionary removeObjectForKey:@"SCMigrationCancel"];
     NSDictionary *before=Manifest(root,@[]);
-    assert(before.count==2);
+    assert(LocalFolder(root)&&before.count==2&&before[@""]&&before[@"example.txt"]);
     assert(!Manifest(root,@[@"ext:txt"]));
     assert([@"def" writeToFile:file atomically:NO encoding:NSUTF8StringEncoding error:NULL]);
     assert(![before isEqual:Manifest(root,@[])]);

@@ -65,12 +65,7 @@ static BOOL CustomSourceAllowed(NSString *path,NSArray *policy){
     }
     return YES;
 }
-static NSDictionary *ManifestNode(NSString *path,struct stat expected){
-    int flags=O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC|(S_ISDIR(expected.st_mode)?O_DIRECTORY:0);
-    int parent=OpenLocalFolder(path.stringByDeletingLastPathComponent);
-    if(parent<0)return nil;
-    int fd=openat(parent,path.lastPathComponent.fileSystemRepresentation,flags);
-    if(fd<0){close(parent);return nil;}
+static NSDictionary *ManifestDescriptor(int fd,struct stat expected){
     struct stat live,after;
     NSDictionary *attributes=SCTransferMetadata(fd,&live);
     BOOL ok=attributes&&SCTransferStableStat(expected,live);
@@ -79,44 +74,66 @@ static NSDictionary *ManifestNode(NSString *path,struct stat expected){
         if(live.st_size<0||(uint64_t)live.st_size>(UINT64_C(64)<<30))ok=NO;
         CC_SHA256_CTX ctx;CC_SHA256_Init(&ctx);
         unsigned char buffer[65536],digest[CC_SHA256_DIGEST_LENGTH];off_t total=0;
-        while(ok){if(Cancelled()){ok=NO;break;}ssize_t n=read(fd,buffer,sizeof buffer);if(n<0&&errno==EINTR)continue;if(n<0){ok=NO;break;}if(!n)break;total+=n;if(total>live.st_size){ok=NO;break;}CC_SHA256_Update(&ctx,buffer,(CC_LONG)n);}
+        while(ok){if(Cancelled()){ok=NO;break;}ssize_t n=pread(fd,buffer,sizeof buffer,total);if(n<0&&errno==EINTR)continue;if(n<0){ok=NO;break;}if(!n)break;total+=n;if(total>live.st_size){ok=NO;break;}CC_SHA256_Update(&ctx,buffer,(CC_LONG)n);}
         ok=ok&&total==live.st_size;CC_SHA256_Final(digest,&ctx);hash=[NSData dataWithBytes:digest length:sizeof digest];
         memset(buffer,0,sizeof buffer);
     }
-    ok=ok&&fstat(fd,&after)==0&&SCTransferStableStat(expected,after)&&fstatat(parent,path.lastPathComponent.fileSystemRepresentation,&after,AT_SYMLINK_NOFOLLOW)==0&&SCTransferStableStat(expected,after);close(fd);close(parent);
+    ok=ok&&fstat(fd,&after)==0&&SCTransferStableStat(expected,after);
     if(!ok)return nil;
     return @{@"attributes":attributes,@"type":S_ISDIR(live.st_mode)?@"directory":@"file",
         @"size":@(S_ISDIR(live.st_mode)?0:live.st_size),@"hash":hash?:[NSData data],
         @"identity":@[@(live.st_dev),@(live.st_ino),@(live.st_ctimespec.tv_sec),@(live.st_ctimespec.tv_nsec)]};
 }
-// Manifest includes root and empty directories, and never intentionally
-// follows links. It is a comparison observation, not deletion authority.
+// Descriptor enumeration avoids Foundation URL aliases (e.g. /var versus
+// /private/var). Every opened child is checked against the parent name, and
+// each directory's observed identity and timestamps are rechecked on return.
+static BOOL ManifestTree(int parent,const char *leaf,struct stat expected,dev_t device,
+                         NSString *root,NSString *relative,NSArray *policy,
+                         NSMutableDictionary *entries,uint64_t *bytes,NSUInteger depth){
+    if(Cancelled()||!SCTransferValidLeaf(leaf)||expected.st_dev!=device||depth>128||entries.count>=100000||entries[relative])return NO;
+    NSString *path=relative.length?[root stringByAppendingPathComponent:relative]:root;
+    if(SCPathIsProtected(path,policy)||
+       ([NSThread.currentThread.threadDictionary[@"SCMigrationCustom"] boolValue]&&!CustomSourceAllowed(path,policy)))return NO;
+    BOOL directory=S_ISDIR(expected.st_mode);
+    if(!directory&&!S_ISREG(expected.st_mode))return NO;
+    if(directory&&[NSWorkspace.sharedWorkspace isFilePackageAtPath:path])return NO;
+    if(!directory){if(expected.st_size<0||(uint64_t)expected.st_size>(UINT64_C(64)<<30)-*bytes)return NO;*bytes+=(uint64_t)expected.st_size;}
+    int flags=O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC;
+    int fd=openat(parent,leaf,flags|(directory?O_DIRECTORY:0));if(fd<0)return NO;
+    NSDictionary *entry=ManifestDescriptor(fd,expected);struct stat actual,now;
+    BOOL ok=entry&&fstat(fd,&actual)==0&&SCTransferStableStat(expected,actual)&&
+        fstatat(parent,leaf,&now,AT_SYMLINK_NOFOLLOW)==0&&SCTransferStableStat(expected,now);
+    if(ok)entries[relative]=entry;
+    if(ok&&directory){
+        // Do not share directory offsets between successive scans.
+        int fresh=openat(fd,".",flags|O_DIRECTORY);DIR *stream=NULL;
+        if(fresh>=0&&fstat(fresh,&now)==0&&SCTransferStableStat(actual,now))stream=fdopendir(fresh);
+        if(!stream){if(fresh>=0)close(fresh);ok=NO;}
+        while(stream&&ok){
+            if(Cancelled()){ok=NO;break;}
+            errno=0;struct dirent *child=readdir(stream);if(!child){if(errno)ok=NO;break;}
+            if(!strcmp(child->d_name,".")||!strcmp(child->d_name,".."))continue;
+            NSString *name=[[NSString alloc]initWithBytes:child->d_name length:child->d_namlen encoding:NSUTF8StringEncoding];
+            struct stat st;if(!name||fstatat(fd,child->d_name,&st,AT_SYMLINK_NOFOLLOW)){ok=NO;break;}
+            NSString *rel=relative.length?[relative stringByAppendingPathComponent:name]:name;
+            if(!ManifestTree(fd,child->d_name,st,device,root,rel,policy,entries,bytes,depth+1)){ok=NO;break;}
+        }
+        if(stream&&closedir(stream))ok=NO;
+    }
+    ok=ok&&fstat(fd,&now)==0&&SCTransferStableStat(expected,now)&&
+        fstatat(parent,leaf,&now,AT_SYMLINK_NOFOLLOW)==0&&SCTransferStableStat(expected,now);
+    close(fd);return ok;
+}
+// Manifest covers root, empty directories, ordinary bytes and bounded
+// metadata. It remains an observation, not an atomic deletion authorization.
 static NSDictionary *Manifest(NSString *root,NSArray *policy){
     if(Cancelled()||SCPathIsProtected(root,policy))return nil;
-    struct stat base;if(lstat(root.fileSystemRepresentation,&base)!=0||base.st_uid!=getuid()||base.st_flags)return nil;
-    NSDictionary *rootEntry=ManifestNode(root,base);if(!rootEntry)return nil;
-    if(S_ISREG(base.st_mode))return @{@"":rootEntry};
-    if(!LocalFolder(root)||[NSWorkspace.sharedWorkspace isFilePackageAtPath:root])return nil;
-    __block BOOL failed=NO;
-    NSDirectoryEnumerator *enumerator=[NSFileManager.defaultManager enumeratorAtURL:[NSURL fileURLWithPath:root isDirectory:YES]
-        includingPropertiesForKeys:nil options:0 errorHandler:^BOOL(NSURL *url,NSError *error){(void)url;(void)error;failed=YES;return NO;}];
-    if(!enumerator)return nil;
-    NSMutableDictionary *entries=[NSMutableDictionary dictionaryWithObject:rootEntry forKey:@""];
-    NSString *prefix=[root stringByAppendingString:@"/"];uint64_t bytes=0;
-    for(NSURL *file in enumerator)@autoreleasepool{
-        NSString *path=file.path;
-        if(Cancelled()||![path hasPrefix:prefix]||SCPathIsProtected(path,policy)||entries.count>=100000)return nil;
-        if([NSThread.currentThread.threadDictionary[@"SCMigrationCustom"] boolValue]&&!CustomSourceAllowed(path,policy))return nil;
-        NSString *relative=[path substringFromIndex:prefix.length];
-        struct stat st;
-        if(lstat(path.fileSystemRepresentation,&st)!=0||st.st_uid!=getuid()||st.st_dev!=base.st_dev||st.st_flags||
-           entries[relative]||(S_ISDIR(st.st_mode)&&[NSWorkspace.sharedWorkspace isFilePackageAtPath:path]))return nil;
-        if(S_ISREG(st.st_mode)){if(st.st_size<0||(uint64_t)st.st_size>(UINT64_C(64)<<30)-bytes)return nil;bytes+=(uint64_t)st.st_size;}
-        NSDictionary *entry=ManifestNode(path,st);if(!entry)return nil;entries[relative]=entry;
-    }
-    struct stat end;
-    if(failed||lstat(root.fileSystemRepresentation,&end)!=0||!SCTransferStableStat(base,end))return nil;
-    return [entries copy];
+    int parent=OpenLocalFolder(root.stringByDeletingLastPathComponent);if(parent<0)return nil;
+    const char *name=root.lastPathComponent.fileSystemRepresentation;
+    struct stat expected,base;NSMutableDictionary *entries=[NSMutableDictionary dictionary];uint64_t bytes=0;
+    BOOL ok=fstat(parent,&base)==0&&fstatat(parent,name,&expected,AT_SYMLINK_NOFOLLOW)==0&&
+        expected.st_dev==base.st_dev&&ManifestTree(parent,name,expected,base.st_dev,root,@"",policy,entries,&bytes,0);
+    close(parent);return ok?[entries copy]:nil;
 }
 static BOOL ManifestEquivalent(NSDictionary *a,NSDictionary *b){
     if(!a||!b||a.count!=b.count)return NO;

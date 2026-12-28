@@ -182,6 +182,7 @@ NSString *SCHistoryTimestampNow(void) {
 NSString *SCHistoryPageLabel(id page) {
     if(![page isKindOfClass:NSString.class])return SCL(@"history.legacy_unknown");
     NSString *mapped=LegacyHistoryMap()[page]?:page;
+    if([@[@"page.trash_delete",@"page.trash_restore"] containsObject:mapped])return SCL(mapped);
     if([mapped hasPrefix:@"page."])return SCPageLabel(mapped);
     return SCL(@"history.legacy_unknown");
 }
@@ -204,9 +205,14 @@ NSString *SCHistoryResultLabel(NSDictionary *entry) {
           @"blocked":@"status.not_moved",@"noSelection":@"status.not_moved",
           @"simulatedFailure":@"status.sim_failed",@"simulatedSuccess":@"status.sim_succeeded",
           @"simulatedUncertain":@"status.sim_uncertain",@"stopped":@"status.rejected",
-          @"moved":@"parity.trash.moved",@"failed":@"parity.trash.failed",
+          @"moved":@"parity.trash.moved",@"deleted":@"journal.deleted",
+          @"restored":@"journal.restored",@"copied":@"journal.copied",@"failed":@"parity.trash.failed",
           @"uncertain":@"parity.trash.uncertain",@"noSurvivor":@"parity.duplicates.survivor.required",
           @"pending":@"journal.pending",@"reviewed":@"journal.reviewed",@"journalBlocked":@"journal.pending_failed"};
+        if([entry[@"page"] isEqual:@"page.trash_delete"]||[entry[@"page"] isEqual:@"page.trash_restore"]){
+            if([code isEqual:@"failed"])return SCL(@"journal.operation_failed");
+            if([code isEqual:@"uncertain"])return SCL(@"journal.operation_uncertain");
+        }
         NSString *k=map[code];if(k)return SCL(k);
     }
     id old=entry[@"result"];

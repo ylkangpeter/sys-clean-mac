@@ -90,7 +90,7 @@ static NSString *ProtectionAlias(NSString *path) {
     return path;
 }
 BOOL SCPathIsProtected(NSString *path, NSArray<NSString *> *protections) {
-    if(![path isKindOfClass:NSString.class]||!path.isAbsolutePath)return YES;
+    if(![path isKindOfClass:NSString.class]||!path.isAbsolutePath||![protections isKindOfClass:NSArray.class])return YES;
     NSString *normalized=ProtectionAlias(path);
     for(id p in protections){
         if(![p isKindOfClass:NSString.class]) return YES;
@@ -505,7 +505,7 @@ NSDictionary *SCFreezeObservedRow(NSDictionary *row,NSArray *protections,NSStrin
     }
     if(!home||SystemProtected(path,home,UserTemporaryDirectory())||
        !OrdinaryLocalMetadata(path)||SCPathIsProtected(path,protections)||ProtectedRule(@{@"id":row[@"rule"],@"bundle":row[@"bundle"]},protections)){
-        *reason=SCBilingual(@"系统或用户保护禁止清理。",@"System or user protection prevents cleanup.");return nil;
+        *reason=SCBilingual(@"系统或用户保护、云端或未知本地状态禁止清理。",@"System or user protection, cloud or unknown local status prevents cleanup.");return nil;
     }
     if(ProtectedRule(@{@"id":row[@"baseRule"]?:@"",@"bundle":row[@"baseBundle"]?:@""},protections)){*reason=SCBilingual(@"用户保护禁止清理。",@"User protection prevents cleanup.");return nil;}
     if([row[@"legacyRule"] length]){
@@ -517,16 +517,22 @@ NSDictionary *SCFreezeObservedRow(NSDictionary *row,NSArray *protections,NSStrin
     if(expanded&&![row[@"personal"] boolValue]&&!ExpandedInactive(expanded,ObservedRunningBundleIDs(),ExpandedProcessNames())){*reason=SCBilingual(@"关联进程正在运行或状态未知。",@"Associated process is running or its state is unknown.");return nil;}
     return row;
 }
-BOOL SCScanRowCanTrashWithToken(NSDictionary *row,NSArray *protections,SCCancellationToken *token) {
-    NSString *reason=nil;
-    if(token.cancelled)return NO;
-    if(!SCFreezeObservedRow(row,protections,&reason))return NO;
+BOOL SCScanRowReview(NSDictionary *row,NSArray *protections,SCCancellationToken *token,NSString **reason) {
+    if(token.cancelled){*reason=SCBilingual(@"已取消。",@"Cancelled.");return NO;}
+    if(!SCFreezeObservedRow(row,protections,reason))return NO;
     if([row[@"identity"] fileKind]==SCFileKindDirectory)
-        return FolderReviewCurrent(row,protections,^BOOL{return token.cancelled;},NULL,&reason);
+        return FolderReviewCurrent(row,protections,^BOOL{return token.cancelled;},NULL,reason);
     NSString *bundle=row[@"bundle"];
-    if(bundle.length&&[ObservedRunningBundleIDs() containsObject:bundle.lowercaseString])return NO;
-    OpenFile f;if(!OpenObserved(row,protections,YES,&f))return NO;
+    if(bundle.length&&[ObservedRunningBundleIDs() containsObject:bundle.lowercaseString]){
+        *reason=SCBilingual(@"关联应用正在运行。",@"The associated app is running.");return NO;
+    }
+    OpenFile f;if(!OpenObserved(row,protections,YES,&f)){
+        *reason=SCBilingual(@"文件不可读取、保护已变或身份无法确认。",@"The file is unreadable, its protection changed, or identity could not be verified.");return NO;
+    }
     ReleaseFile(f);return YES;
+}
+BOOL SCScanRowCanTrashWithToken(NSDictionary *row,NSArray *protections,SCCancellationToken *token) {
+    NSString *reason=nil;return SCScanRowReview(row,protections,token,&reason);
 }
 BOOL SCScanRowCanTrash(NSDictionary *row,NSArray *protections) {
     return SCScanRowCanTrashWithToken(row,protections,nil);

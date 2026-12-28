@@ -28,6 +28,8 @@ FOUNDATION_EXPORT BOOL SCInspectionRowCanGuideUninstall(NSDictionary *row, NSArr
 // Action candidate snapshots from verified local user application and legacy
 // session Login Items. Metadata only; never sufficient mutation authorization.
 FOUNDATION_EXPORT NSDictionary * _Nullable SCInspectionUserAppFingerprint(NSDictionary *row,NSArray<NSString *> *protections,SCCancellationToken *token);
+// Older-version cleanup must retain a freshly verified newer peer; latest, parallel and unknown versions are not automatic cleanup candidates.
+FOUNDATION_EXPORT BOOL SCInspectionVersionRemovalAllowed(NSDictionary *row,NSArray<NSString *> *protections,SCCancellationToken *token);
 // Removes an exact current user Login Item only after caller confirmation and
 // separate fresh management-negative check. No launchd changes.
 typedef NSArray<NSString *> * _Nullable (^SCInspectionProtectionRead)(void);
