@@ -74,6 +74,17 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
     NSScrollView *s=[NSScrollView new];s.documentView=doc;s.hasVerticalScroller=YES;s.hasHorizontalScroller=horizontal;
     s.autohidesScrollers=YES;s.borderType=NSBezelBorder;return s;
 }
+// Draw a real native background into the root view, not only the window
+// surface. This also makes the primary view deterministic in dark/light
+// mode and in native view-cache accessibility/screenshot verification.
+@interface SCPrimaryBackdrop : NSView
+@end
+@implementation SCPrimaryBackdrop
+- (BOOL)isOpaque{return YES;}
+- (void)drawRect:(NSRect)dirty{[NSColor.windowBackgroundColor setFill];NSRectFill(dirty);}
+- (void)viewDidChangeEffectiveAppearance{[super viewDidChangeEffectiveAppearance];self.needsDisplay=YES;}
+@end
+
 @interface SCMainWindowController ()
 @property(nonatomic,strong) id keyMonitor;
 @property(nonatomic,strong) NSTableView *sidebar;
@@ -123,6 +134,8 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
         backing:NSBackingStoreBuffered defer:NO];
     if((self=[super initWithWindow:w])){
         w.title=@"SysClean Mac";w.minSize=NSMakeSize(980,560);w.delegate=self;
+        w.opaque=YES;w.backgroundColor=NSColor.windowBackgroundColor;
+        w.contentView=[[SCPrimaryBackdrop alloc]initWithFrame:w.contentView.bounds];
         self.page=@"概览";self.selection=[NSMutableSet set];self.rows=@[];self.visible=@[];self.diagnostics=@[];
         NSInteger l=[[NSUserDefaults standardUserDefaults] integerForKey:@"SCLargeMB"];
         NSInteger d=[[NSUserDefaults standardUserDefaults] integerForKey:@"SCDuplicateMB"];

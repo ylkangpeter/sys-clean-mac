@@ -11,6 +11,45 @@
 #undef SCLoadSavedProtections
 #undef SCReadHistory
 
+static BOOL PrimaryVisible(NSBitmapImageRep *bm,NSView *root,NSTextField *heading,BOOL dark){
+    if(!bm||bm.pixelsWide<900||bm.pixelsHigh<450)return NO;
+    NSUInteger opaque=0;
+    for(NSUInteger y=0;y<12;y++)for(NSUInteger x=0;x<16;x++){
+        NSColor *color=[bm colorAtX:(NSInteger)((x+.5)*bm.pixelsWide/16) y:(NSInteger)((y+.5)*bm.pixelsHigh/12)];
+        if(color&&color.alphaComponent>.9)opaque++;
+    }
+    if(opaque<180){fprintf(stderr,"Primary opacity %lu/192\n",(unsigned long)opaque);return NO;}
+    NSRect r=[heading convertRect:heading.bounds toView:root];
+    CGFloat sx=bm.pixelsWide/root.bounds.size.width,sy=bm.pixelsHigh/root.bounds.size.height;
+    for(NSUInteger flip=0;flip<2;flip++){
+        CGFloat lo=flip?root.bounds.size.height-NSMaxY(r):NSMinY(r);
+        CGFloat hi=flip?root.bounds.size.height-NSMinY(r):NSMaxY(r);
+        NSUInteger black=0,white=0;
+        for(NSInteger y=floor(lo*sy);y<ceil(hi*sy);y++)for(NSInteger x=floor(NSMinX(r)*sx);x<ceil(MIN(NSMaxX(r),NSMinX(r)+280)*sx);x++){
+            if(x<0||y<0||x>=bm.pixelsWide||y>=bm.pixelsHigh)continue;
+            NSColor *c=[[bm colorAtX:x y:y] colorUsingColorSpace:NSColorSpace.genericRGBColorSpace];
+            if(!c||c.alphaComponent<.8)continue;
+            CGFloat v=(c.redComponent+c.greenComponent+c.blueComponent)/3;
+            if(v<.45)black++;if(v>.75)white++;
+        }
+        if(dark?(white>30&&black>100):(black>30&&white>100))return YES;
+    }
+    fprintf(stderr,"Primary heading contrast missing\n");return NO;
+}
+static void InvalidatePrimary(NSView *v){if(v.hidden)return;v.needsDisplay=YES;for(NSView *child in v.subviews)InvalidatePrimary(child);}
+static NSBitmapImageRep *CapturePrimaryOwnWindow(NSWindow *w){
+    if(w.windowNumber<=0)return nil;
+    CGImageRef image=CGWindowListCreateImage(CGRectNull,kCGWindowListOptionIncludingWindow,(CGWindowID)w.windowNumber,kCGWindowImageBoundsIgnoreFraming);
+    if(!image)return nil;
+    NSRect frame=w.frame,content=[w contentRectForFrameRect:frame];
+    CGFloat sx=CGImageGetWidth(image)/frame.size.width,sy=CGImageGetHeight(image)/frame.size.height;
+    CGRect crop=CGRectMake(round((NSMinX(content)-NSMinX(frame))*sx),round((NSMaxY(frame)-NSMaxY(content))*sy),round(content.size.width*sx),round(content.size.height*sy));
+    NSBitmapImageRep *bm=nil;
+    if(sx>.5&&sy>.5&&CGRectContainsRect(CGRectMake(0,0,CGImageGetWidth(image),CGImageGetHeight(image)),crop)){
+        CGImageRef part=CGImageCreateWithImageInRect(image,crop);if(part){bm=[[NSBitmapImageRep alloc]initWithCGImage:part];CGImageRelease(part);}
+    }
+    CGImageRelease(image);return bm;
+}
 static void CapturePrimarySamples(SCMainWindowController *controller){
     if(!getenv("SYSCLEAN_CAPTURE_PRIMARY")||strcmp(getenv("SYSCLEAN_CAPTURE_PRIMARY"),"1"))return;
     NSWindow *window=controller.window;
@@ -30,16 +69,19 @@ static void CapturePrimarySamples(SCMainWindowController *controller){
             for(NSValue *size in @[[NSValue valueWithSize:window.minSize],[NSValue valueWithSize:NSMakeSize(1240,780)]]){
                 [window setFrame:(NSRect){window.frame.origin,size.sizeValue} display:YES];
                 NSView *root=window.contentView;
-                [root layoutSubtreeIfNeeded];[root setNeedsDisplay:YES];[window displayIfNeeded];
+                [root layoutSubtreeIfNeeded];InvalidatePrimary(root);[window makeKeyAndOrderFront:nil];[window displayIfNeeded];
+                [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.2]];
                 NSBitmapImageRep *bm=[root bitmapImageRepForCachingDisplayInRect:root.bounds];
-                assert(bm&&bm.pixelsWide>=900&&bm.pixelsHigh>=450);
-                [root cacheDisplayInRect:root.bounds toBitmapImageRep:bm];
-                NSUInteger opaque=0;
-                for(NSUInteger y=0;y<12;y++)for(NSUInteger x=0;x<16;x++){
-                    NSColor *color=[bm colorAtX:(NSInteger)((x+.5)*bm.pixelsWide/16) y:(NSInteger)((y+.5)*bm.pixelsHigh/12)];
-                    if(color&&color.alphaComponent>.9)opaque++;
+                if(bm)[root cacheDisplayInRect:root.bounds toBitmapImageRep:bm];
+                BOOL dark=[mode isEqual:@"dark"];
+                if(!PrimaryVisible(bm,root,controller.heading,dark)){
+                    for(NSUInteger attempt=0;attempt<3;attempt++){
+                        InvalidatePrimary(root);[window displayIfNeeded];[[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.3]];
+                        bm=CapturePrimaryOwnWindow(window);
+                        if(PrimaryVisible(bm,root,controller.heading,dark))break;
+                    }
                 }
-                assert(opaque>=180);
+                assert(PrimaryVisible(bm,root,controller.heading,dark));
                 NSData *png=[bm representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
                 NSString *file=[NSString stringWithFormat:@"primary-%@-%@-%ld.png",lang,mode,(long)size.sizeValue.width];
                 assert(png.length>1000&&[png writeToFile:[folder stringByAppendingPathComponent:file] atomically:YES]);
@@ -103,7 +145,7 @@ int main(void){@autoreleasepool{
     [controller.selection addObject:@"fixture-selected"];
     [NSNotificationCenter.defaultCenter postNotificationName:SCProtectionDidChangeNotification object:nil];
     assert(controller.selection.count==0);
-    CapturePrimarySamples(controller);
     [storage.window orderOut:nil];
+    CapturePrimarySamples(controller);
     [window orderOut:nil];
 }return 0;}
