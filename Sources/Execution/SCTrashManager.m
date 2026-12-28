@@ -291,8 +291,9 @@ static BOOL CopyAcrossCore(int source,const char *name,int target,const char *ne
     struct stat conflict,targetState,staged,sourceNow,after;
     if(!SCTransferValidLeaf(name)||!SCTransferValidLeaf(newName)||!SCTransferWritableFilesystem(target)||
        fstat(target,&targetState)||fstatat(target,newName,&conflict,AT_SYMLINK_NOFOLLOW)==0||errno!=ENOENT)return NO;
-    if(!path.length)path=[[NSString alloc]initWithUTF8String:name];
-    if(!path.length)return NO;
+    // Protection matching intentionally fails closed for relative paths.
+    // Every production call carries the exact absolute source and target.
+    if(!ExactAbsoluteTrashPath(path)||!ExactAbsoluteTrashPath(dest))return NO;
     NSArray *manifest=RestoreManifest(source,name,path,original,dest,expected.st_dev,policy,token);
     if(!manifest.count)return NO;
     NSString *temporary=[@".sc-restore-" stringByAppendingString:NSUUID.UUID.UUIDString];
@@ -315,12 +316,29 @@ static BOOL CopyAcrossCore(int source,const char *name,int target,const char *ne
     return !fstatat(target,newName,&after,AT_SYMLINK_NOFOLLOW)&&SameRestoreIdentity(staged,after,NO)&&
         !fstatat(source,name,&sourceNow,AT_SYMLINK_NOFOLLOW)&&SameRestoreIdentity(expected,sourceNow,YES)&&fsync(target)==0;
 }
+#ifdef SC_TRASH_TESTING
+// Resolve only the explicitly opened synthetic parent descriptors for these
+// test entry points. The production path-protection predicate is intentionally
+// strict about absolute paths; do not disable it to accommodate a test.
+static NSString *FixtureAbsoluteChild(int fd,const char *name){
+    char parent[PATH_MAX]={0},resolved[PATH_MAX];struct stat held,named;
+    if(!SCTransferValidLeaf(name)||fcntl(fd,F_GETPATH,parent)!=0||!parent[0]||fstat(fd,&held)||!realpath(parent,resolved))return nil;
+    NSString *root=[NSFileManager.defaultManager stringWithFileSystemRepresentation:resolved length:strlen(resolved)];
+    int check=SCOpenTrashDirectory(root);
+    BOOL same=check>=0&&!fstat(check,&named)&&held.st_dev==named.st_dev&&held.st_ino==named.st_ino&&held.st_uid==getuid();
+    if(check>=0)close(check);
+    NSString *leaf=[NSFileManager.defaultManager stringWithFileSystemRepresentation:name length:strlen(name)];
+    return same&&leaf.length?[root stringByAppendingPathComponent:leaf]:nil;
+}
 BOOL SCTrashVerifiedCopy(int source,const char *name,int target,const char *newName,struct stat expected){
-    return S_ISREG(expected.st_mode)&&CopyAcrossCore(source,name,target,newName,expected,nil,nil,nil,@[],[SCCancellationToken new],nil);
+    return S_ISREG(expected.st_mode)&&CopyAcrossCore(source,name,target,newName,expected,
+        FixtureAbsoluteChild(source,name),nil,FixtureAbsoluteChild(target,newName),@[],[SCCancellationToken new],nil);
 }
 BOOL SCTrashVerifiedDirectoryCopy(int source,const char *name,int target,const char *newName,struct stat expected){
-    return S_ISDIR(expected.st_mode)&&CopyAcrossCore(source,name,target,newName,expected,nil,nil,nil,@[],[SCCancellationToken new],nil);
+    return S_ISDIR(expected.st_mode)&&CopyAcrossCore(source,name,target,newName,expected,
+        FixtureAbsoluteChild(source,name),nil,FixtureAbsoluteChild(target,newName),@[],[SCCancellationToken new],nil);
 }
+#endif
 
 // Restore preparation captures both source and target root identities plus
 // exact descendant observations. Recovery metadata is descriptive, not an
@@ -412,13 +430,13 @@ static NSDictionary *FixtureRow(NSString *path){
 // binding the synthetic Trash root in the test-only resolver.
 BOOL SCTrashRestoreFixtureCases(NSString *privateRoot){
     int parent=SCOpenTrashDirectory(privateRoot);struct stat root;
-    if(!WritableLocal(parent,&root)){if(parent>=0)close(parent);return NO;}
+    if(!WritableLocal(parent,&root)){if(parent>=0)close(parent);fprintf(stderr,"Restore fixture: private root verification failed (%d)\n",errno);return NO;}
     NSString *identifier=NSUUID.UUID.UUIDString,*trash=[@"synthetic-trash-" stringByAppendingString:identifier],*dest=[@"synthetic-dest-" stringByAppendingString:identifier];
-    if(mkdirat(parent,trash.fileSystemRepresentation,0700)||mkdirat(parent,dest.fileSystemRepresentation,0700)){close(parent);return NO;}
+    if(mkdirat(parent,trash.fileSystemRepresentation,0700)||mkdirat(parent,dest.fileSystemRepresentation,0700)){close(parent);fprintf(stderr,"Restore fixture: directory creation failed (%d)\n",errno);return NO;}
     int source=openat(parent,trash.fileSystemRepresentation,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
     int target=openat(parent,dest.fileSystemRepresentation,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
     struct stat st;
-    if(source<0||target<0||!WritableLocal(source,&st)){if(source>=0)close(source);if(target>=0)close(target);close(parent);return NO;}
+    if(source<0||target<0||!WritableLocal(source,&st)){if(source>=0)close(source);if(target>=0)close(target);close(parent);fprintf(stderr,"Restore fixture: descriptor setup failed (%d)\n",errno);return NO;}
     TestTrashRoot=[privateRoot stringByAppendingPathComponent:trash];TestTrashBinding=DirectoryBinding(st);
     NSString *targetPath=[privateRoot stringByAppendingPathComponent:dest];TestProtections=@[];
     NSString *first=[TestTrashRoot stringByAppendingPathComponent:@"a"],*second=[TestTrashRoot stringByAppendingPathComponent:@"b"];
@@ -432,16 +450,21 @@ BOOL SCTrashRestoreFixtureCases(NSString *privateRoot){
     SCCancellationToken *token=[SCCancellationToken new];
     NSDictionary *row=FixtureRow(first),*plan=ok&&row?RestorePlanForRow(row,original,@[],YES,token):nil;
     // Original and manually chosen restores share the exact engine.
-    ok=plan&&[RunRestorePlan(plan,@[],token) isEqual:@"restored"]&&
+    NSString *firstResult=plan?RunRestorePlan(plan,@[],token):@"no-plan";
+    ok=plan&&[firstResult isEqual:@"restored"]&&
         fstatat(source,"a",&st,AT_SYMLINK_NOFOLLOW)<0&&errno==ENOENT&&fstatat(target,"original",&st,AT_SYMLINK_NOFOLLOW)==0;
+    if(!ok)fprintf(stderr,"Restore fixture: original restore failed (%s)\n",firstResult.UTF8String);
     row=FixtureRow(second);plan=ok&&row?RestorePlanForRow(row,chosen,@[],NO,token):nil;
-    ok=plan&&[RunRestorePlan(plan,@[],token) isEqual:@"restored"]&&
+    NSString *secondResult=plan?RunRestorePlan(plan,@[],token):@"no-plan";
+    ok=plan&&[secondResult isEqual:@"restored"]&&
         fstatat(source,"b",&st,AT_SYMLINK_NOFOLLOW)<0&&errno==ENOENT&&fstatat(target,"chosen",&st,AT_SYMLINK_NOFOLLOW)==0;
+    if(!ok)fprintf(stderr,"Restore fixture: chosen restore failed (%s)\n",secondResult.UTF8String);
     NSString *blocked=[TestTrashRoot stringByAppendingPathComponent:@"blocked"];
     row=FixtureRow(blocked);
     ok=ok&&row&&!RestorePlanForRow(row,original,@[],NO,token)&&
         !RestorePlanForRow(row,[targetPath stringByAppendingPathComponent:@"blocked"],@[blocked],NO,token)&&
         fstatat(source,"blocked",&st,AT_SYMLINK_NOFOLLOW)==0;
+    if(!ok)fprintf(stderr,"Restore fixture: protection or collision check failed\n");
     NSString *replaced=[TestTrashRoot stringByAppendingPathComponent:@"replaced"];
     row=FixtureRow(replaced);plan=row?RestorePlanForRow(row,[targetPath stringByAppendingPathComponent:@"new"],@[],NO,token):nil;
     if(ok&&plan){
@@ -450,10 +473,13 @@ BOOL SCTrashRestoreFixtureCases(NSString *privateRoot){
         ok=ok&&replacement>=0;if(replacement>=0)close(replacement);
         ok=ok&&[RunRestorePlan(plan,@[],token) isEqual:@"skipped"]&&fstatat(source,"replaced",&st,AT_SYMLINK_NOFOLLOW)==0;
     }else ok=NO;
+    if(!ok)fprintf(stderr,"Restore fixture: replacement check failed\n");
     NSString *cancelled=[TestTrashRoot stringByAppendingPathComponent:@"cancelled"];
     row=FixtureRow(cancelled);plan=row?RestorePlanForRow(row,[targetPath stringByAppendingPathComponent:@"cancelled"],@[],NO,token):nil;
     [token cancel];
     ok=ok&&plan&&[RunRestorePlan(plan,@[],token) isEqual:@"skipped"]&&fstatat(source,"cancelled",&st,AT_SYMLINK_NOFOLLOW)==0;
+    if(!ok)fprintf(stderr,"Restore fixture: cancellation check failed or earlier failure\n");
+    else fprintf(stderr,"Restore fixture: original/chosen/collision/protection/replacement/cancellation passed\n");
     close(source);close(target);close(parent);
     TestTrashRoot=nil;TestTrashBinding=nil;TestRecovery=nil;TestProtections=nil;
     // No automatic fixture removal: caller can only dispose isolated test

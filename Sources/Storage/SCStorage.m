@@ -16,6 +16,10 @@
 #include <stdio.h>
 #import <CoreFoundation/CoreFoundation.h>
 
+NSNotificationName const SCProtectionDidChangeNotification=@"SCProtectionDidChange";
+static void SCPostProtectionChange(void){
+    dispatch_async(dispatch_get_main_queue(),^{[NSNotificationCenter.defaultCenter postNotificationName:SCProtectionDidChangeNotification object:nil];});
+}
 static NSString * const ProtectionKey=@"SCProtectionListV1";
 BOOL SCValidProtection(NSString *s) {
     if(![s isKindOfClass:NSString.class] || !s.length || s.length>4096 ||
@@ -130,7 +134,7 @@ BOOL SCAddProtectedPath(NSString *path,BOOL sessionOnly){
     @synchronized(NSUserDefaults.standardUserDefaults){
         NSArray *saved=SCLoadSavedProtections(),*effective=SCLoadProtections();
         if(!saved||!effective||(![effective containsObject:path]&&effective.count>=256))return NO;
-        if(sessionOnly){if(![effective containsObject:path])sessionPaths=[SCSessionIgnoredPaths() arrayByAddingObject:[path copy]];return YES;}
+        if(sessionOnly){if(![effective containsObject:path]){sessionPaths=[SCSessionIgnoredPaths() arrayByAddingObject:[path copy]];SCPostProtectionChange();}return YES;}
         return [saved containsObject:path]||SCSaveProtections([saved arrayByAddingObject:path]);
     }
 }
@@ -263,7 +267,7 @@ static NSArray *ProtectionOperation(NSArray *replacement, BOOL saving, NSDiction
         }
         current=replacement;
     }
-    close(fd);Close(f);return ok?[current copy]:nil;
+    close(fd);Close(f);if(ok&&saving)SCPostProtectionChange();return ok?[current copy]:nil;
 }
 NSUInteger SCHistoryDays(void){
     NSInteger n=[NSUserDefaults.standardUserDefaults integerForKey:@"SCHistoryDays"];

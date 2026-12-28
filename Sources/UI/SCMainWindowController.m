@@ -130,6 +130,7 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
         [self setupViews];[self.sidebar selectRowIndexes:[NSIndexSet indexSetWithIndex:0] byExtendingSelection:NO];
         [self loadPage];[w center];
         [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(refreshLanguage:) name:SCLanguageDidChangeNotification object:nil];
+        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(refreshProtections:) name:SCProtectionDidChangeNotification object:nil];
         __weak typeof(self) weak=self;
         self.keyMonitor=[NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent *(NSEvent *event){
             return [weak handleFileKey:event]?nil:event;
@@ -502,6 +503,12 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
     if(index<0||index>2)return;
     SCSetLanguage(@[@"system",@"zh",@"en"][index]);
 }
+- (void)refreshProtections:(NSNotification *)notification {
+    (void)notification;
+    SCTrashInvalidatePreview();[self.selection removeAllObjects];
+    if(self.busy){[self.token cancel];return;}
+    [self loadPage];
+}
 - (void)refreshLanguage:(NSNotification *)notification {
     (void)notification;
     NSString *choice=SCLanguagePreference();
@@ -604,7 +611,11 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
     }else if([self.page isEqual:@"应用管理"]||[self.page isEqual:@"启动项"]){
         NSInteger idx=self.table.selectedRow;
         if(idx<0||idx>=(NSInteger)self.visible.count)return;
-        SCManageSelection(self.window,self.page,self.rows,self.visible[idx],^{[self startScan:nil];});
+        NSString *page=[self.page copy];NSDictionary *row=self.visible[idx];
+        SCManageSelectionWithCurrent(self.window,page,self.rows,row,^BOOL{
+            NSInteger current=self.table.selectedRow;
+            return !self.busy&&[self.page isEqual:page]&&current>=0&&current<(NSInteger)self.visible.count&&self.visible[current]==row;
+        },^{[self startScan:nil];});
     }
 }
 - (void)chooseDirectory:(id)sender{

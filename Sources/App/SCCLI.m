@@ -14,6 +14,7 @@
 #import "SCInspection.h"
 #import "SCLanguage.h"
 #include <stdio.h>
+#include <unistd.h>
 
 static int Usage(int status){
     fputs("SysCleanMac snapshot create|list|compare [--directory /path] [--days N] [--json]\n"
@@ -113,6 +114,9 @@ int SCCommand(NSArray<NSString *> *args){
         if(single?(args.count!=4||![args[2] isEqual:@"--file"]||![args[3] isAbsolutePath]):
            list?NO:
            (args.count!=2||![@[@"empty",@"preview"] containsObject:op]))return Usage(2);
+        // Reject a destructive command without an interactive terminal
+        // before enumerating the account's Trash or loading recovery data.
+        if(!list&&![op isEqual:@"preview"]&&(!isatty(STDIN_FILENO)||!isatty(STDOUT_FILENO)))return Usage(2);
         NSArray *policy=SCLoadProtections();if(!policy)return 1;
         NSMutableArray *errors=[NSMutableArray array];
         NSArray *items=SCTrashInventory([SCCancellationToken new],policy,^(NSString *s){[errors addObject:s];});

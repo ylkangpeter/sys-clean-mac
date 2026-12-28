@@ -98,6 +98,11 @@ int main(void){@autoreleasepool{
     assert([controller.heading.stringValue isEqual:SCText(controller.page)]);
     assert(controller.language.indexOfSelectedItem==([nextLanguage isEqual:SCLanguageChinese]?1:2));
     assert([storage changeLanguagePreference:beforeLanguage]);
+    // Cross-window settings event invalidates any stale selection. The test
+    // sends only the notification, not writes to the account protection list.
+    [controller.selection addObject:@"fixture-selected"];
+    [NSNotificationCenter.defaultCenter postNotificationName:SCProtectionDidChangeNotification object:nil];
+    assert(controller.selection.count==0);
     CapturePrimarySamples(controller);
     [storage.window orderOut:nil];
     [window orderOut:nil];

@@ -62,3 +62,25 @@
 - 变更中的真实系统废纸篓分支须以用户交互确认和当前验证为前提；默认合成测试不会调用生产废纸篓；隔离托管 runner 的独立 native acceptance 仅移入一个该测试新建的合成文件，不证明生产执行器已实测，不能把源路径身份复核理解为原子条件移动保证。
 - 原生编译、合成测试及截图以 GitHub Actions 实际结果为准。Catalina 真机、真实个人文件移动及签名公证均不能仅凭 CI 推定已通过。
 - 额外 CI 验收：10 万合成文件的断网元数据 CLI 扫描（实际耗时/内存由日志报告），以及中英 900×560 深色窗口。
+
+## 2026-12-28 合并版终局清单实施与验收
+
+以包含本地双架构版本及磁盘分析版本的合并提交 `254ba32` 为基础，对照 Windows 主分支 `f32b8a0`。所有旧任务记录保留；以下按用户的 [终局 TODO](TODO.md) 逐项对账。代码覆盖、合成验证、实际系统验收是不同证据，不能用编译结果代替实际设备行为。
+
+| TODO | 实现、核验入口 | 仍需独立确认的证据 |
+| --- | --- | --- |
+| 两窗口及旧格式兼容 | 同一语言通知与忙碌检查、同一保护及当前计划复核；空间、规则与迁移入口提示旧/新版的语义和记录隔离。SCWindowTests、SCVolumeSnapshotsTests、SCRulesTests、SCStorageTests、SCMigrationCopyTests 及实际 CLI 输入夹具。 | 旧二进制真实降级、既有私有历史和设置的迁移需在用户备份后验证，不将旧记录当新格式授权。 |
+| 目录整体回收 | SCScanEngine 的目录清单及 SCTrashPlan 审核：后代数量、逻辑大小、身份、保护、挂载、读权限，最多 50,000 项、128 层；冲突拒绝并保留文件级选择。SCScanEngineTests、SCTrashPlanTests、SCNativeFolderTrashAcceptance。 | 系统路径式 Trash 调用不能消除同 UID 竞争；用户真实文件未移动。 |
+| 受保护/只读展示与自选 | 授权范围元数据、保护只读标记、筛选/定位、独立选择文件和目录；默认扫描不等于清理授权。SCPathPolicy、SCScanEngine、SCMetadataAnalyzer、SCInspection；保护在真实操作前重新确认。 | 权限弹窗、多用户、受管理设备和不同卷的实际覆盖取决于系统。 |
+| Docker / 模拟器 / VM | SCDeveloperResources：固定本地 Engine socket，镜像、容器、卷、网络占用与引用；运行/共享/未知保持只读；可核验闲置单项经双确认和重新检查，非强制且无级联；Sim/VM 本地元数据与 VirtualBox 声明依赖。SCDeveloperResourcesTests。 | 真实 Docker Engine/不同版本、并发客户端、模拟器及 VM 实际设备未测试；卷/不透明链使用厂商管理入口。 |
+| Apple 专项 | SCApple：备份设备/日期，照片、媒体和附件元数据，iCloud 可见进度/错误/冲突及请求状态、APFS/Time Machine 来源/未知；SCAppleTests。 | 未登录、实际云传输/冲突和账户权限不能由合成结构测试替代。 |
+| 应用、旧版与启动项 | SCInspection、SCAppActions、SCManagement：版本、签名、关联证据、嵌入扩展、运行状态、用户登录项恢复；保护和管理状态参与操作复核。SCInspectionTests、SCAppActionsTests、SCManagementInspectorTests。 | 真正运行中的应用、真实登录项恢复、厂商卸载器、管理 profile 限制尚无实机操作证据。 |
+| 文件迁移与跨卷恢复 | SCTransferMetadata、SCMigration、SCMigrationCopy、SCTrashManager：排他创建、内容 SHA-256/字节校验、权限/所有者/ACL/时间戳/xattrs、目标卷预检、持久收据 v1/v2、备份保留。SCMigrationTests、SCMigrationCopyTests、SCTrashManagerTests；单独 APFS 映像跨卷/ENOSPC 验收。 | 不同文件系统、磁盘真实强制拔出及应用配置切换、旧机与真实数据未验证；访问时间/ctime 和生成根的限制见 MIGRATION.md。 |
+| Finder 回收、恢复及日志 | SCTrashPlan、SCTrashManager、SCStorage：同卷原位置/选定位置及批次恢复，跨卷复制保留原件；SQLite 记录、待处理/最终状态、失败/不确定和手工核实。SCStorageTests、SCTrashManagerTests、SCNativeTrashAcceptance、SCNativeFolderTrashAcceptance。 | 正式用户账户真实文件、系统 Finder UI、实际跨卷恢复 GUI 和并发替换不宣称完成。 |
+| 四范围永久删除 | SCTrashDelete：冻结 selected/filter/volume/all，独立两次默认取消；新加入的对象不纳入，目录内容变化阻止；逐项持久中断日志。SCTrashDeleteTests；SCCLITests 和实际 CLI 非交互拒绝。 | 用户 UI 逐一手动触发四种范围与确认（仅隔离样本）未在 Catalina/Big Sur 实机验收；无自动清空。 |
+| 大目录、增量索引 | SCIndex：FSEvents 同进程增量与完整遍历对照、硬链接/丢事件/权限/根及卷变化/休眠疑似回退；取消与范围报告。SCIndexTests、百万级 SQLite 工具及十万文件断网 CLI 测量。 | GUI 帧率/响应、真实休眠、真实拔盘和实际网络共享行为没有硬件实测，不将逻辑大小视为物理释放。 |
+| 规则、历史、计划及升级 | 旧/新版规则分别保存、明确入口、历史脱敏导出、保留期及索引清除、快捷指令先确认、定时扫描仅经过有效本机用户计划的只读任务；SCRulesTests、SCStorageTests、SCAutomationTests。 | 真实系统重启、安装/关闭计划、旧二进制降级和个人记录的可恢复性需实机核验。 |
+| 两架构原生及无障碍 | CI 矩阵 macOS 15 Intel/ARM，分别原生测试，双架构 Mach-O 最低版本核验，两个窗口中英文、浅深色和紧凑图像；应用有键盘和辅助标签。 | Intel Catalina 10.15 / Apple Silicon Big Sur 11 真正启动、VoiceOver 朗读、Quick Look 与真实授权弹窗未在本环境内执行。 |
+| 发布包 | Universal/Intel/ARM ZIP 与 DMG、SHA-256、签名与包内容复核；本机兼容切片 CLI 烟测；`package.sh --release` 支持正式 Developer ID 与公证。 | 没有已授权 Developer ID 证书/notarytool 钥匙串，开发包为临时签名；不能声称正式公证或 Gatekeeper 发布通过。真实首次 GUI 安装、升级/卸载/回滚需对应设备。 |
+
+实际构建提交、各架构 CI、截图、性能和原生夹具记录将在本轮验收通过后填写。仅成功执行且与具体提交匹配的项目才标记通过。

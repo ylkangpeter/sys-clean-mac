@@ -40,6 +40,12 @@ def main():
 
     require(run("--help", code=0)["command"] == "help", "help")
     require(run("--self-test", code=0)["result"]["passed"], "self-test")
+    # Destructive trash commands must reject pipes before inventory/confirmation.
+    # No terminal, no confirmation and no actual cleanup; synthetic path only.
+    for arguments in (("trash", "empty"), ("trash", "delete", "--file", "/private/tmp/sysclean-nonexistent-fixture"), ("trash", "empty", "--yes")):
+        rejected = subprocess.run([binary, *arguments], input=b"", capture_output=True, timeout=10)
+        require(rejected.returncode == 2, (arguments, rejected.returncode))
+
     for invalid in (
         ("--scan",),
         ("--snapshot",),

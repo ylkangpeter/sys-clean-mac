@@ -37,8 +37,12 @@ failed_tests=()
 failures=0
 run_existing() {
     local name="$1"; shift
-    if ! "build/tests/$name" "$@"; then
-        failed_tests+=("$name runtime $*")
+    if "build/tests/$name" "$@"; then
+        :
+    else
+        local rc=$?
+        printf '%s exited with status %d\n' "$name" "$rc" >&2
+        failed_tests+=("$name runtime status=$rc $*")
         failures=$((failures+1))
     fi
 }

@@ -56,12 +56,26 @@ static BOOL SCASame(const struct stat *a,const struct stat *b) {
     return a->st_dev==b->st_dev&&a->st_ino==b->st_ino&&
       (a->st_mode&S_IFMT)==(b->st_mode&S_IFMT);
 }
+// Validate lexical absolute paths without Foundation's Darwin-specific
+// /private aliases or filesystem-dependent normalization. Components are
+// subsequently opened nofollow and independently bound by descriptors.
+static BOOL SCAAbsoluteLexical(NSString *path){
+    if(![path isKindOfClass:NSString.class]||![path hasPrefix:@"/"]||path.length>=PATH_MAX)return NO;
+    if([path isEqual:@"/"])return YES;
+    NSArray *parts=[path componentsSeparatedByString:@"/"];
+    for(NSUInteger i=1;i<parts.count;i++){
+        NSString *part=parts[i];
+        if(!part.length||[part isEqual:@"."]||[part isEqual:@".."])return NO;
+        for(NSUInteger j=0;j<part.length;j++)if([part characterAtIndex:j]==0)return NO;
+    }
+    const char *raw=path.fileSystemRepresentation;return raw&&strlen(raw)<PATH_MAX;
+}
 static int SCAOpenDirectory(NSString *path,struct stat *out) {
-    if(![path isKindOfClass:NSString.class]||!path.isAbsolutePath||
-       ![path isEqualToString:path.stringByStandardizingPath]){errno=EINVAL;return -1;}
+    if(!SCAAbsoluteLexical(path)){errno=EINVAL;return -1;}
     int fd=open("/",O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW);
     if(fd<0)return -1;
-    NSArray *parts=path.pathComponents;
+    NSArray *parts=[path componentsSeparatedByString:@"/"];
+    if([path isEqual:@"/"])parts=@[@""];
     for(NSUInteger i=1;i<parts.count;i++){
         NSString *name=parts[i];struct stat listed,opened;
         if(fstatat(fd,name.fileSystemRepresentation,&listed,AT_SYMLINK_NOFOLLOW)){int e=errno;close(fd);errno=e;return -1;}
@@ -155,8 +169,7 @@ static NSString *SCACloudRoot(NSString *home) {
 }
 static BOOL SCACloudValid(NSString *path, NSString *home, NSArray *policy, struct stat *result) {
     NSString *root=SCACloudRoot(home);
-    if(![path isKindOfClass:NSString.class]||![path hasPrefix:[root stringByAppendingString:@"/"]]||
-       ![path isEqualToString:path.stringByStandardizingPath]||SCAProtected(path,policy,home))return NO;
+    if(!SCAAbsoluteLexical(path)||![path hasPrefix:[root stringByAppendingString:@"/"]]||SCAProtected(path,policy,home))return NO;
     struct stat rootStat,parentStat,st;int rootFD=SCAOpenDirectory(root,&rootStat);
     if(rootFD<0)return NO;
     int parentFD=SCAOpenDirectory(path.stringByDeletingLastPathComponent,&parentStat);
@@ -295,7 +308,7 @@ static NSDictionary *SCAInventoryRow(NSMutableArray *rows, NSString *path, NSStr
     [rows addObject:r];return stats;
 }
 static BOOL SCAInventoryAllowed(NSString *path, NSString *home) {
-    if(![path isKindOfClass:NSString.class]||![path isEqualToString:path.stringByStandardizingPath])return NO;
+    if(!SCAAbsoluteLexical(path))return NO;
     for(NSString *relative in @[@"Library/Mail",@"Library/Messages/Attachments",@"Pictures",@"Music",@"Movies",@"Library/Application Support/GarageBand",@"Library/Application Support/Logic",@"Library/Application Support/Final Cut Pro",@"Library/Group Containers/243LU875E5.groups.com.apple.podcasts"])
         { NSString *root=[home stringByAppendingPathComponent:relative];
           if([path isEqualToString:root]||[path hasPrefix:[root stringByAppendingString:@"/"]])return YES; }
@@ -630,7 +643,7 @@ void SCAppleManage(NSWindow *parent, NSDictionary *row, void (^refresh)(void)) {
     if([action isEqualToString:@"inventoryReveal"]||[action isEqualToString:@"backupReveal"]){
         NSString *path=row[@"path"],*home=SCCurrentHome();if(!home)return;struct stat st;char actual[PATH_MAX];
         NSString *backupRoot=[home stringByAppendingPathComponent:@"Library/Application Support/MobileSync/Backup"];
-        BOOL allowed=[path isKindOfClass:NSString.class]&&[path isEqual:path.stringByStandardizingPath]&&([action isEqual:@"backupReveal"]?[path.stringByDeletingLastPathComponent isEqual:backupRoot]:SCAInventoryAllowed(path,home));
+        BOOL allowed=SCAAbsoluteLexical(path)&&([action isEqual:@"backupReveal"]?[path.stringByDeletingLastPathComponent isEqual:backupRoot]:SCAInventoryAllowed(path,home));
         if(!allowed||!realpath(path.fileSystemRepresentation,actual)||![[NSString stringWithUTF8String:actual] isEqual:path]||lstat(path.fileSystemRepresentation,&st)||!S_ISDIR(st.st_mode)||![row[@"appleDevice"] isKindOfClass:NSNumber.class]||![row[@"appleInode"] isKindOfClass:NSNumber.class]||(unsigned long long)st.st_dev!=[row[@"appleDevice"] unsignedLongLongValue]||(unsigned long long)st.st_ino!=[row[@"appleInode"] unsignedLongLongValue])return;
         [NSWorkspace.sharedWorkspace activateFileViewerSelectingURLs:@[[NSURL fileURLWithPath:path]]];return;
     }

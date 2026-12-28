@@ -62,7 +62,13 @@ static BOOL SameEntry(struct stat a, struct stat b){
 }
 // Do not deserialize special files, links, untrusted owners or unbounded plists.
 // nil + absent means no file; nil + !absent means inaccessible/foreign/invalid.
+#ifdef SC_AUTOMATION_TESTING
+static const char *SCTestScheduleReadFailure;
+#endif
 static NSDictionary *ReadSchedule(NSString *path,BOOL *absent){
+#ifdef SC_AUTOMATION_TESTING
+    SCTestScheduleReadFailure="path";
+#endif
     if(absent)*absent=NO;
     if(!path.isAbsolutePath||![path isEqual:path.stringByStandardizingPath])return nil;
     NSString *parent=path.stringByDeletingLastPathComponent;
@@ -73,24 +79,73 @@ static NSDictionary *ReadSchedule(NSString *path,BOOL *absent){
     const char *leaf=leafName.fileSystemRepresentation;
     struct stat owner,before,after,bound;struct statfs fs;
     NSDictionary *result=nil;int fd=-1;
+#ifdef SC_AUTOMATION_TESTING
+    SCTestScheduleReadFailure="directory ownership";
+#endif
     if(fstat(dir,&owner)||!S_ISDIR(owner.st_mode)||owner.st_uid!=getuid()||(owner.st_mode&0022)||
        fstatfs(dir,&fs)||!(fs.f_flags&MNT_LOCAL))goto finish;
+    #ifdef SC_AUTOMATION_TESTING
+    SCTestScheduleReadFailure="open";
+#endif
     fd=openat(dir,leaf,O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC);
     if(fd<0){if(errno==ENOENT&&absent)*absent=YES;goto finish;}
+    #ifdef SC_AUTOMATION_TESTING
+    SCTestScheduleReadFailure="file type, permissions, owner, volume or size";
+#endif
     if(fstat(fd,&before)||!S_ISREG(before.st_mode)||before.st_uid!=getuid()||(before.st_mode&0022)||
        before.st_nlink!=1||before.st_dev!=owner.st_dev||before.st_size<=0||before.st_size>65536)goto finish;
     {
         NSMutableData *data=[NSMutableData dataWithLength:(NSUInteger)before.st_size];
         size_t count=0;while(count<data.length){ssize_t n=read(fd,(char *)data.mutableBytes+count,data.length-count);
             if(n<0&&errno==EINTR)continue;if(n<=0)break;count+=(NSUInteger)n;}
+        #ifdef SC_AUTOMATION_TESTING
+        SCTestScheduleReadFailure="read or identity";
+#endif
         if(count!=data.length||fstat(fd,&after)||fstatat(dir,leaf,&bound,AT_SYMLINK_NOFOLLOW)||
            !SameEntry(before,after)||!SameEntry(before,bound)||lstat(parent.fileSystemRepresentation,&bound)||
            bound.st_dev!=owner.st_dev||bound.st_ino!=owner.st_ino)goto finish;
+        #ifdef SC_AUTOMATION_TESTING
+        SCTestScheduleReadFailure="property list or unsupported job";
+#endif
         id parsed=[NSPropertyListSerialization propertyListWithData:data options:NSPropertyListImmutable format:NULL error:NULL];
         if(OwnedJob(parsed))result=parsed;
     }
 finish:
     if(fd>=0)close(fd);close(dir);return result;
+}
+// NSDataWritingWithoutOverwriting does not guarantee a private creation
+// mode (e.g. umask 002 may create 0664, which our reader correctly rejects).
+// Use a bound directory and explicit exclusive 0600 creation in production
+// as well as the synthetic fixture. Never chmod or overwrite preexisting
+// paths; a failed partial file remains for user inspection.
+static BOOL WriteScheduleFile(NSString *path,NSDictionary *job){
+    if(!OwnedJob(job))return NO;
+    NSData *data=[NSPropertyListSerialization dataWithPropertyList:job format:NSPropertyListXMLFormat_v1_0 options:0 error:NULL];
+    if(!data.length||data.length>65536)return NO;
+    NSString *parent=path.stringByDeletingLastPathComponent;
+    if(!ScheduleCanonicalDirectory(parent,NO))return NO;
+    int dir=open(parent.fileSystemRepresentation,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+    if(dir<0)return NO;
+    __attribute__((objc_precise_lifetime)) NSString *leafName=path.lastPathComponent;
+    const char *leaf=leafName.fileSystemRepresentation;
+    int fd=-1;BOOL ok=NO;struct stat owner,before,after,bound;struct statfs fs;
+    if(fstat(dir,&owner)||!S_ISDIR(owner.st_mode)||owner.st_uid!=getuid()||(owner.st_mode&0022)||
+       fstatfs(dir,&fs)||!(fs.f_flags&MNT_LOCAL))goto finish;
+    fd=openat(dir,leaf,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0600);
+    if(fd<0||fstat(fd,&before)||!S_ISREG(before.st_mode)||before.st_uid!=getuid()||
+       (before.st_mode&0077)||before.st_nlink!=1||before.st_dev!=owner.st_dev)goto finish;
+    {
+        size_t used=0;
+        while(used<data.length){ssize_t n=write(fd,(const char *)data.bytes+used,data.length-used);
+            if(n<0&&errno==EINTR)continue;if(n<=0)break;used+=(NSUInteger)n;}
+        ok=used==data.length&&fsync(fd)==0&&fstat(fd,&after)==0&&
+           before.st_dev==after.st_dev&&before.st_ino==after.st_ino&&before.st_uid==after.st_uid&&
+           before.st_mode==after.st_mode&&after.st_nlink==1&&after.st_size==(off_t)data.length&&
+           fstatat(dir,leaf,&bound,AT_SYMLINK_NOFOLLOW)==0&&SameEntry(after,bound)&&
+           lstat(parent.fileSystemRepresentation,&bound)==0&&owner.st_dev==bound.st_dev&&owner.st_ino==bound.st_ino;
+    }
+finish:
+    if(fd>=0&&close(fd))ok=NO;close(dir);return ok;
 }
 static BOOL ScheduleAllowsScan(NSDictionary *job,NSString *binary){
     return OwnedJob(job)&&[job[@"ProgramArguments"][0] isEqual:binary];
@@ -138,13 +193,11 @@ static BOOL SetSchedule(NSString *path,NSDictionary *old,NSDictionary *job){
         if(![old isEqual:ReadSchedule(path,NULL)]||unlink(path.fileSystemRepresentation))return NO;
     }else if(!absent)return NO;
     if(!job)return YES;
-    NSData *data=[NSPropertyListSerialization dataWithPropertyList:job format:NSPropertyListXMLFormat_v1_0 options:0 error:NULL];
-    BOOL written=[data writeToFile:path options:NSDataWritingWithoutOverwriting error:NULL];
+    BOOL written=WriteScheduleFile(path,job);
     if(written&&Run(@[@"bootstrap",domain,path])==0)return YES;
     if(written&&[job isEqual:ReadSchedule(path,NULL)])unlink(path.fileSystemRepresentation);
     if(old){
-        NSData *prior=[NSPropertyListSerialization dataWithPropertyList:old format:NSPropertyListXMLFormat_v1_0 options:0 error:NULL];
-        if([prior writeToFile:path options:NSDataWritingWithoutOverwriting error:NULL]&&
+        if(WriteScheduleFile(path,old)&&
            [old[@"ProgramArguments"][0] isEqual:NSBundle.mainBundle.executablePath])Run(@[@"bootstrap",domain,path]);
     }
     return NO;

@@ -15,6 +15,7 @@
 #include <unistd.h>
 
 static NSDictionary *activePreview;
+void SCAppTrashInvalidatePreview(void){@synchronized(NSFileManager.class){activePreview=nil;}}
 BOOL SCAppTrashCandidate(NSDictionary *row){
     return [row[@"category"] isEqual:SCCategoryApplication]&&
         [row[@"inspectionOwner"] isKindOfClass:NSNumber.class]&&[row[@"inspectionOwner"] unsignedLongLongValue]==(uint64_t)geteuid()&&
@@ -92,7 +93,7 @@ static NSDictionary *SCAppReview(NSDictionary *row,NSArray *protections,SCCancel
     return second;
 }
 NSDictionary *SCAppTrashPrepare(NSDictionary *row,NSArray<NSString *> *protections,SCCancellationToken *token){
-    @synchronized(NSFileManager.class){activePreview=nil;}
+    SCAppTrashInvalidatePreview();
     NSDictionary *review=SCAppReview(row,protections,token);
     if(!review)return nil;
     NSDictionary *preview=@{@"row":[row copy],@"fingerprint":review,@"protections":[protections copy],@"deadline":@(NSProcessInfo.processInfo.systemUptime+120)};

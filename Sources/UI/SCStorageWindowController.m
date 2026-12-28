@@ -284,6 +284,7 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
         [self setupViews];[self refreshNavigation];
         [self loadPage];[w center];
         [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(refreshLanguage:) name:SCLanguageDidChangeNotification object:nil];
+        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(refreshProtections:) name:SCProtectionDidChangeNotification object:nil];
     }return self;
 }
 - (void)setupViews{
@@ -1582,6 +1583,12 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
     if(![self canChangeLanguage]||!SCLanguageCanChangeAcrossWindows()||![SCLanguageChoices() containsObject:preference])return NO;
     if([preference isEqual:SCLanguagePreference()])return YES;
     return SCSetLanguagePreference(preference);
+}
+- (void)refreshProtections:(NSNotification *)notification {
+    (void)notification;
+    SCTrashInvalidatePreview();[self.selection removeAllObjects];
+    if(self.busy){[self.token cancel];return;}
+    [self loadPage];
 }
 - (void)refreshLanguage:(NSNotification *)notification {
     (void)notification;

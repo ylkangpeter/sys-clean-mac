@@ -1,5 +1,7 @@
+#define SC_AUTOMATION_TESTING 1
 #import "../Sources/App/SCAutomation.m"
 #include <assert.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 int main(void){@autoreleasepool{
@@ -29,9 +31,14 @@ int main(void){@autoreleasepool{
     NSString *path=[dir stringByAppendingPathComponent:@"job.plist"];
     BOOL absent=NO;
     assert(!ReadSchedule(path,&absent)&&absent);
-    NSData *data=[NSPropertyListSerialization dataWithPropertyList:job format:NSPropertyListXMLFormat_v1_0 options:0 error:NULL];
-    assert([data writeToFile:path options:NSDataWritingWithoutOverwriting error:NULL]);
-    assert([ReadSchedule(path,&absent) isEqual:job]&&!absent);
+    assert(WriteScheduleFile(path,job));
+    assert(!WriteScheduleFile(path,job)); // no overwrite
+    struct stat created;assert(lstat(path.fileSystemRepresentation,&created)==0&&!(created.st_mode&0077));
+    NSDictionary *observed=ReadSchedule(path,&absent);
+    if(![observed isEqual:job]||absent)
+        fprintf(stderr,"Unexpected schedule fixture rejection: %s (mode %o, links %llu, bytes %lld, absent=%d)\n",
+            SCTestScheduleReadFailure,(unsigned)created.st_mode,(unsigned long long)created.st_nlink,(long long)created.st_size,absent);
+    assert([observed isEqual:job]&&!absent);
     NSString *symlinkPath=[dir stringByAppendingPathComponent:@"link.plist"];
     assert(symlink(path.fileSystemRepresentation,symlinkPath.fileSystemRepresentation)==0);
     assert(!ReadSchedule(symlinkPath,&absent)&&!absent);

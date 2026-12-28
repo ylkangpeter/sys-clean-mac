@@ -8,6 +8,7 @@ FOUNDATION_EXPORT BOOL SCValidProtection(NSString *entry);
 // Case-insensitive literal terminal extension match. The stored token is
 // lower-case ASCII, e.g. ext:pdf; never separate a suffix into a path grant.
 FOUNDATION_EXPORT BOOL SCProtectionMatchesExtension(NSString *path, NSArray<NSString *> *protections);
+FOUNDATION_EXPORT NSNotificationName const SCProtectionDidChangeNotification;
 // Effective policy contains saved protections and session-only ignore entries.
 FOUNDATION_EXPORT NSArray<NSString *> *_Nullable SCLoadProtections(void);
 FOUNDATION_EXPORT NSArray<NSString *> *_Nullable SCLoadSavedProtections(void);
