@@ -22,6 +22,7 @@ static NSColor *UsageColor(NSUInteger index){
 @end
 @implementation SCVolumeBar
 - (BOOL)isOpaque{return NO;}
+- (void)viewDidChangeEffectiveAppearance{[super viewDidChangeEffectiveAppearance];self.needsDisplay=YES;}
 - (void)setRecord:(NSDictionary *)record{
     _record=[record copy];self.needsDisplay=YES;
 }
@@ -186,6 +187,7 @@ static NSColor *ObservedColor(NSUInteger index){
 @implementation SCObservedGraph
 - (BOOL)isFlipped{return YES;}
 - (BOOL)isOpaque{return NO;}
+- (void)viewDidChangeEffectiveAppearance{[super viewDidChangeEffectiveAppearance];self.needsDisplay=YES;}
 - (void)setSegments:(NSArray<NSDictionary *> *)segments{_segments=[segments copy];self.needsDisplay=YES;}
 - (void)setTiles:(NSArray<NSDictionary *> *)tiles{_tiles=[tiles copy];self.needsDisplay=YES;}
 - (void)mouseDown:(NSEvent *)event{

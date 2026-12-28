@@ -18,8 +18,13 @@ static BOOL WriteBitmap(NSBitmapImageRep *bitmap,NSString *folder,NSString *name
     NSData *data=[bitmap representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
     return data.length>0&&[data writeToFile:[folder stringByAppendingPathComponent:name] atomically:YES];
 }
+static void InvalidateTree(NSView *view){
+    if(view.hidden)return;
+    [view setNeedsDisplay:YES];
+    for(NSView *child in view.subviews)InvalidateTree(child);
+}
 static NSBitmapImageRep *CacheView(NSView *view) {
-    [view layoutSubtreeIfNeeded];[view displayIfNeeded];
+    [view layoutSubtreeIfNeeded];InvalidateTree(view);[view displayIfNeeded];
     NSBitmapImageRep *bitmap=[view bitmapImageRepForCachingDisplayInRect:view.bounds];
     if(bitmap)[view cacheDisplayInRect:view.bounds toBitmapImageRep:bitmap];
     return bitmap;
@@ -179,17 +184,17 @@ static NSBitmapImageRep *CaptureOwnWindowOnce(NSWindow *window,NSString *name) {
     WriteBitmap(cropped,@"build/ui-diagnostics",[name stringByAppendingString:@"-native-content.png"]);
     return cropped;
 }
-static NSBitmapImageRep *CaptureOwnWindow(NSWindow *window,NSString *name){
+static NSBitmapImageRep *CaptureOwnWindow(NSWindow *window,NSString *name,SCMainWindowController *c){
     NSBitmapImageRep *last=nil;
     for(NSUInteger attempt=0;attempt<3;attempt++){
         last=CaptureOwnWindowOnce(window,name);
-        if(OpaqueCapture(last,YES))return last;
-        fprintf(stderr,"Own-window capture unavailable/transparent (attempt %lu): %s\n",
+        if(VisualCapturePasses(last,window.contentView,c))return last;
+        fprintf(stderr,"Own-window capture not yet visually valid (attempt %lu): %s\n",
             (unsigned long)(attempt+1),name.UTF8String);
         // Actual window-server capture can lag behind a locale rebuild.
         // Request normal display again and wait for a presentation cycle;
         // never synthesize missing pixels.
-        [window makeKeyAndOrderFront:nil];[window displayIfNeeded];
+        InvalidateTree(window.contentView);[window makeKeyAndOrderFront:nil];[window displayIfNeeded];
         [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.35]];
     }
     return last;
@@ -268,6 +273,10 @@ static BOOL Capture(SCMainWindowController *c,NSUInteger index,NSArray *rows,NSS
     [view setNeedsLayout:YES]; [view layoutSubtreeIfNeeded]; [c.window displayIfNeeded];
     [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.3]];
     NSRect rect=view.bounds;
+    if([name containsString:@"-dark-small-"]&&(!DarkAppearance(c)||
+        fabs(rect.size.width-900)>1||fabs(rect.size.height-560)>1)){
+        fprintf(stderr,"Minimum window expanded after page change: %s %s\n",name.UTF8String,NSStringFromRect(rect).UTF8String);return NO;
+    }
     LogPane(view,"root");LogPane(c.sidebar,"navigation");LogPane(c.rightPane,"content");
     for(NSView *child in view.subviews)LogPane(child,"root child (back to front)");
     if(c.sidebar.superview!=view||c.rightPane.superview!=view||
@@ -313,9 +322,19 @@ static BOOL Capture(SCMainWindowController *c,NSUInteger index,NSArray *rows,NSS
     // Always save the actual capture before any pixel gate, even on failure.
     if(!WriteBitmap(bitmap,@"build/ui-screenshots",name))return NO;
     BOOL rootOK=VisualCapturePasses(bitmap,view,c);
-    NSBitmapImageRep *native=CaptureOwnWindow(c.window,name);
+    NSBitmapImageRep *native=CaptureOwnWindow(c.window,name,c);
     BOOL nativeOpaque=OpaqueCapture(native,NO);
     BOOL nativeOK=nativeOpaque&&VisualCapturePasses(native,view,c);
+    // A locale rebuild or chart record change can leave a backing layer one
+    // presentation cycle behind. Retry the full real content capture after
+    // normal display, not just the transparency check.
+    for(NSUInteger attempt=0;!rootOK&&!nativeOK&&attempt<3;attempt++){
+        InvalidateTree(view);[c.window displayIfNeeded];
+        [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.35]];
+        bitmap=CacheView(view);
+        if(!WriteBitmap(bitmap,@"build/ui-screenshots",name))return NO;
+        rootOK=VisualCapturePasses(bitmap,view,c);
+    }
     fprintf(stderr,"Actual root probe=%d, own-window probe=%d\n",rootOK,nativeOK);
     if(nativeOK)return WriteBitmap(native,@"build/ui-screenshots",name);
     if(rootOK&&!nativeOpaque){
@@ -420,6 +439,7 @@ int main(void){
     [c.window setFrame:smallFrame display:YES];
     for(NSString *lang in @[SCLanguageEnglish,SCLanguageChinese]) {
         if(![c changeLanguagePreference:lang])return 1;
+        [c.window setContentSize:NSMakeSize(900,560)];
         [c.window makeKeyAndOrderFront:nil];[app activateIgnoringOtherApps:YES];
         [c.window displayIfNeeded];[[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.6]];
         NSSize actual=c.window.contentView.bounds.size;

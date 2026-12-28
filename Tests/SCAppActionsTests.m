@@ -2,6 +2,8 @@
 #import "SCLocalization.h"
 #include <stdio.h>
 #include <unistd.h>
+// Synthetic app-action executable cannot access the real history location.
+NSString *SCCurrentHome(void){return nil;}
 static unsigned failures;
 #define CHECK(e) do{if(!(e)){fprintf(stderr,"FAIL line %d: %s\n",__LINE__,#e);++failures;}}while(0)
 int main(void){@autoreleasepool{

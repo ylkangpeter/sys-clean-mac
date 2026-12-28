@@ -22,6 +22,7 @@
 #import <sys/mount.h>
 #import <QuartzCore/QuartzCore.h>
 #import <stdint.h>
+#import <math.h>
 #include <sys/stat.h>
 #include <fcntl.h>
 #include <unistd.h>
@@ -133,6 +134,39 @@ static NSTableColumn *Column(NSString *idn,NSString *title,CGFloat width){
     NSTableColumn *c=[[NSTableColumn alloc]initWithIdentifier:idn];
     c.title=title;c.width=width;c.minWidth=45;return c;
 }
+// Isolate natural toolbar widths from window minimum-size calculation.
+// A wide localized row remains fully accessible using native horizontal
+// scrolling, instead of forcing the window wider or detaching actions.
+@interface SCToolbarScroll : NSScrollView
+@property(nonatomic,strong) NSStackView *row;
+@property(nonatomic,strong) NSLayoutConstraint *rowHeight;
+- (void)refreshRow;
+@end
+@implementation SCToolbarScroll
+- (NSSize)intrinsicContentSize{return NSMakeSize(NSViewNoIntrinsicMetric,NSViewNoIntrinsicMetric);}
+- (instancetype)initWithRow:(NSStackView *)row {
+    if((self=[super initWithFrame:NSZeroRect])){
+        self.row=row;self.borderType=NSNoBorder;self.drawsBackground=NO;
+        self.hasHorizontalScroller=YES;self.hasVerticalScroller=NO;
+        self.autohidesScrollers=YES;self.scrollerStyle=NSScrollerStyleOverlay;
+        row.translatesAutoresizingMaskIntoConstraints=YES;row.autoresizingMask=NSViewNotSizable;
+        self.documentView=row;
+        self.rowHeight=[self.heightAnchor constraintEqualToConstant:32];self.rowHeight.active=YES;
+    }return self;
+}
+- (void)refreshRow {
+    self.hidden=self.row.hidden;self.rowHeight.constant=self.hidden?0:32;
+    if(self.hidden)return;
+    [self.row layoutSubtreeIfNeeded];
+    NSSize fitting=self.row.fittingSize;
+    CGFloat width=MAX(1,ceil(fitting.width));
+    CGFloat height=MAX(1,ceil(fitting.height));
+    [self.row setFrame:NSMakeRect(0,0,width,height)];
+    [self.row layoutSubtreeIfNeeded];
+    [self.contentView scrollToPoint:NSZeroPoint];[self reflectScrolledClipView:self.contentView];
+}
+@end
+
 static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
     NSScrollView *s=[NSScrollView new];s.documentView=doc;s.hasVerticalScroller=YES;s.hasHorizontalScroller=horizontal;
     s.autohidesScrollers=YES;s.borderType=NSBezelBorder;s.drawsBackground=YES;s.backgroundColor=NSColor.controlBackgroundColor;return s;
@@ -140,6 +174,8 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
 @interface SCMainWindowController ()
 @property(nonatomic,strong) NSView *sidebar;
 @property(nonatomic,strong) NSView *rightPane;
+@property(nonatomic,copy) NSArray<SCToolbarScroll *> *toolbarScrolls;
+@property(nonatomic,strong) NSLayoutConstraint *detailHeight;
 @property(nonatomic,copy) NSArray<SCNavigationButton *> *navigationButtons;
 @property(nonatomic,strong) NSTableView *table;
 @property(nonatomic,strong) NSTextField *heading;
@@ -234,7 +270,7 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
         styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable|NSWindowStyleMaskMiniaturizable|NSWindowStyleMaskResizable
         backing:NSBackingStoreBuffered defer:NO];
     if((self=[super initWithWindow:w])){
-        w.title=@"SysClean Mac";w.minSize=NSMakeSize(900,560);w.delegate=self;
+        w.title=@"SysClean Mac";w.contentMinSize=NSMakeSize(900,560);w.delegate=self;
         w.opaque=YES;w.backgroundColor=NSColor.windowBackgroundColor;
         w.contentView=[[NSView alloc] initWithFrame:w.contentView.bounds];
         w.contentView.wantsLayer=YES;w.contentView.layer.masksToBounds=YES;
@@ -352,9 +388,18 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
         row.spacing=5;row.alignment=NSLayoutAttributeCenterY;
         row.distribution=NSStackViewDistributionGravityAreas;
     }
-    NSStackView *toolbar=[NSStackView stackViewWithViews:@[primary,self.scopeToolbar,self.spaceNavigationToolbar,self.extraToolbar]];
+    NSMutableArray<SCToolbarScroll *> *toolbarScrolls=[NSMutableArray array];
+    for(NSStackView *row in @[primary,self.scopeToolbar,self.spaceNavigationToolbar,self.extraToolbar]){
+        SCToolbarScroll *clip=[[SCToolbarScroll alloc] initWithRow:row];
+        [toolbarScrolls addObject:clip];
+    }
+    self.toolbarScrolls=[toolbarScrolls copy];
+    NSStackView *toolbar=[NSStackView stackViewWithViews:self.toolbarScrolls];
     toolbar.orientation=NSUserInterfaceLayoutOrientationVertical;toolbar.alignment=NSLayoutAttributeLeading;
-    toolbar.spacing=3;toolbar.detachesHiddenViews=YES;
+    toolbar.distribution=NSStackViewDistributionFill;toolbar.spacing=3;toolbar.detachesHiddenViews=NO;
+    for(SCToolbarScroll *clip in self.toolbarScrolls){
+        [clip.widthAnchor constraintEqualToAnchor:toolbar.widthAnchor].active=YES;
+    }
     self.table=[NSTableView new];self.table.backgroundColor=NSColor.controlBackgroundColor;self.table.delegate=self;self.table.dataSource=self;self.table.rowHeight=28;
     self.table.target=self;self.table.doubleAction=@selector(tableDoubleClicked:);self.table.usesAlternatingRowBackgroundColors=YES;
     self.table.allowsColumnReordering=NO;self.table.allowsMultipleSelection=NO;self.table.columnAutoresizingStyle=NSTableViewNoColumnAutoresizing;
@@ -379,6 +424,7 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
     self.volumeUsageGap=[self.volumeUsage.topAnchor constraintEqualToAnchor:self.summary.bottomAnchor];
     self.observedHeight=[self.observedUsage.heightAnchor constraintEqualToConstant:0];
     self.observedGap=[self.observedUsage.topAnchor constraintEqualToAnchor:self.volumeUsage.bottomAnchor];
+    self.detailHeight=[detailScroll.heightAnchor constraintEqualToConstant:root.bounds.size.height<=600?66:118];
     [NSLayoutConstraint activateConstraints:@[
         self.volumeUsageHeight,self.volumeUsageGap,self.observedHeight,self.observedGap,
         [self.heading.topAnchor constraintEqualToAnchor:right.topAnchor constant:16],
@@ -387,7 +433,7 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
         [self.search.topAnchor constraintEqualToAnchor:toolbar.bottomAnchor constant:8],
         [scroll.topAnchor constraintEqualToAnchor:self.search.bottomAnchor constant:8],
         [detailScroll.topAnchor constraintEqualToAnchor:scroll.bottomAnchor constant:8],
-        [detailScroll.heightAnchor constraintEqualToConstant:118],
+        self.detailHeight,
         [detailScroll.bottomAnchor constraintEqualToAnchor:right.bottomAnchor constant:-14]
     ]];
 }
@@ -544,6 +590,7 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
         SCTrashJournalNeedsReview(self.visible[self.table.selectedRow][@"journalRecord"]);
     self.scopeToolbar.hidden=!(broad||migration||settings||history);
     self.extraToolbar.hidden=!(space||customList||history||settings);
+    for(SCToolbarScroll *clip in self.toolbarScrolls)[clip refreshRow];
     [self.table tableColumnWithIdentifier:@"pick"].hidden=!review;
     if(self.busy)self.summary.stringValue=SCL(@"ui.reading.in.the.background.cancel.at.any");
     else if(cleanup&&self.rows.count)self.summary.stringValue=[NSString stringWithFormat:SCL(@"ui.observed.lu.skips.errors.lu.selected.lu"),
@@ -1479,6 +1526,9 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
     if([self changeLanguagePreference:choice])return;
     for(NSMenuItem *item in sender.itemArray)if([item.representedObject isEqual:SCLanguagePreference()])[sender selectItem:item];
     [self alert:SCL(@"common.language") info:SCL(@"language.unavailable")];
+}
+- (void)windowDidResize:(NSNotification *)notification {
+    (void)notification;self.detailHeight.constant=self.window.contentView.bounds.size.height<=600?66:118;
 }
 - (void)windowWillClose:(NSNotification *)n{(void)n;[self.token cancel];}
 @end
