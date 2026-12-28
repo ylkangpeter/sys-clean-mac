@@ -30,7 +30,7 @@ PY
 detach(){
   # This process attached the image under this newly created fixture. Verify
   # attachment correspondence again and never force detach a substituted disk.
-  if hdiutil info -plist | python3 -c 'import plistlib,sys; d=plistlib.load(sys.stdin.buffer); image,device,mount=sys.argv[1:]; assert any(x.get("image-path")==image and any(y.get("dev-entry")==device and y.get("mount-point")==mount for y in x.get("system-entities",[])) for x in d.get("images",[]))' "$image" "$device" "$root/volume"; then
+  if hdiutil info -plist | python3 -c 'import plistlib,sys; d=plistlib.loads(sys.stdin.buffer.read()); image,device,mount=sys.argv[1:]; assert any(x.get("image-path")==image and any(y.get("dev-entry")==device and y.get("mount-point")==mount for y in x.get("system-entities",[])) for x in d.get("images",[]))' "$image" "$device" "$root/volume"; then
     hdiutil detach "$root/volume" || true
   else
     echo "Attachment binding indeterminate; no automatic detach: $root" >&2
@@ -39,7 +39,7 @@ detach(){
 trap detach EXIT
 # Verify this is the exact mounted synthetic image, not the underlying
 # mountpoint or an unrelated volume. No real disks are used.
-diskutil info -plist "$root/volume" | python3 -c 'import plistlib,sys; d=plistlib.load(sys.stdin.buffer); assert d.get("DeviceNode")==sys.argv[1] and d.get("MountPoint")==sys.argv[2] and d.get("VolumeName")=="SysCleanSyntheticTransfer"' "$device" "$root/volume"
+diskutil info -plist "$root/volume" | python3 -c 'import plistlib,sys; d=plistlib.loads(sys.stdin.buffer.read()); assert d.get("DeviceNode")==sys.argv[1] and d.get("MountPoint")==sys.argv[2] and d.get("VolumeName")=="SysCleanSyntheticTransfer"' "$device" "$root/volume"
 [[ "$(stat -f '%d' "$root/source")" != "$(stat -f '%d' "$root/volume")" ]]
 # A copied seed must actually retain ownership and private mode. Never
 # change mount ownership policy or elevate privileges to make it pass.
