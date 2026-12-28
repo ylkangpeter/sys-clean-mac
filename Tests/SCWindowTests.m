@@ -58,6 +58,7 @@ static void CapturePrimarySamples(SCMainWindowController *controller){
     NSString *original=SCLanguagePreference();
     for(NSString *lang in @[SCLanguageEnglish,SCLanguageChinese]){
         assert(SCSetLanguagePreference(lang));
+        [controller.sidebar selectRowIndexes:[NSIndexSet indexSetWithIndex:[Pages() indexOfObject:@"系统清理"]] byExtendingSelection:NO];
         controller.page=@"系统清理";[controller loadPage];
         controller.rows=@[
           @{@"name":@"sample-large.zip",@"path":@"/example/Downloads/sample-large.zip",@"category":@"个人文件",@"bytes":@237654321,@"allocated":@237654321,@"risk":@"需核对",@"status":@"手动选择",@"preview":@YES,@"id":@"sample-1"},
@@ -109,6 +110,8 @@ int main(void){@autoreleasepool{
             [window setFrame:(NSRect){NSZeroPoint,size.sizeValue} display:NO];
             [window.contentView layoutSubtreeIfNeeded];
             assert(controller.table.enclosingScrollView.frame.size.height>0);
+            assert(controller.sidebar.enclosingScrollView.frame.size.width<=200);
+            assert(controller.table.enclosingScrollView.frame.size.width>=window.contentView.bounds.size.width-250);
             assert(controller.search.frame.size.width>0);
             assert(!NSIntersectsRect(controller.search.frame,controller.table.enclosingScrollView.frame));
         }

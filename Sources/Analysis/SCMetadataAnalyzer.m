@@ -1,4 +1,5 @@
 #import "SCMetadataAnalyzer.h"
+#import "SCCloudMetadata.h"
 #import "SCLocalization.h"
 #import "SCStorage.h"
 #import <CommonCrypto/CommonDigest.h>
@@ -394,10 +395,7 @@ static SCMetaOpenedFile *SCMetaOpenOrdinary(NSDictionary *row,NSArray<NSString *
     if(!scope.synthetic)
 #endif
     {
-        NSNumber *cloud=nil;
-        NSURL *url=[NSURL fileURLWithPath:path];
-        if(![url getResourceValue:&cloud forKey:NSURLIsUbiquitousItemKey error:NULL]||
-            ![cloud isKindOfClass:NSNumber.class]||cloud.boolValue)return nil;
+        if(!SCOrdinaryCloudMetadataAtPath(path))return nil;
     }
     if(!SCMetaOpenedStable(file))return nil;
     if(content){

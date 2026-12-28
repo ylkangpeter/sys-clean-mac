@@ -31,6 +31,23 @@ static NSDictionary *Find(NSArray *rows,NSString *name){
 }
 static void Run(void){
     NEED(getuid()==geteuid()&&geteuid()!=0);
+    // Apple's resource lookup may succeed with no property on non-iCloud
+    // directories. Only a successful, error-free lookup combined with the
+    // second negative native query is accepted. No cloud service is called.
+    CHECK(SCOrdinaryCloudEvidence(YES,nil,NO,NO));
+    CHECK(SCOrdinaryCloudEvidence(YES,@NO,NO,NO));
+    CHECK(!SCOrdinaryCloudEvidence(YES,@YES,NO,NO));
+    CHECK(!SCOrdinaryCloudEvidence(YES,@"invalid",NO,NO));
+    CHECK(!SCOrdinaryCloudEvidence(NO,nil,NO,NO));
+    CHECK(!SCOrdinaryCloudEvidence(YES,nil,YES,NO));
+    CHECK(!SCOrdinaryCloudEvidence(YES,nil,NO,YES));
+    CHECK(!SCOrdinaryCloudEvidence(YES,@NO,NO,YES));
+    CHECK(SCCloudNamespaceDenied(@"/Users/synthetic/Library/CloudStorage/example"));
+    CHECK(SCCloudNamespaceDenied(@"/Users/synthetic/Library/Mobile Documents/example"));
+    CHECK(SCCloudNamespaceDenied(@"/Users/synthetic/Documents/sample.icloud"));
+    CHECK(!SCCloudNamespaceDenied(@"/private/tmp/synthetic/example"));
+    CHECK(!SCCloudNamespaceDenied(@"/Users/synthetic/Documents/example"));
+
     char tmpPath[PATH_MAX];size_t len=confstr(_CS_DARWIN_USER_TEMP_DIR,tmpPath,sizeof tmpPath);
     NEED(len>1&&len<=sizeof tmpPath&&tmpPath[0]=='/');
     while(len>2&&tmpPath[len-2]=='/')tmpPath[--len-1]=0;

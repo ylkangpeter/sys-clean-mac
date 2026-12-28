@@ -8,7 +8,9 @@ cd "$(dirname "$0")/.."
 root="$(mktemp -d "${TMPDIR:-/private/tmp}/sysclean-transfer.XXXXXXXX")"
 root="$(cd "$root" && pwd -P)"
 chmod 700 "$root"
-mkdir -m 700 "$root/source" "$root/volume" "$root/seed"
+mkdir -m 700 "$root/source" "$root/volume"
+# The outer fixture remains 0700; the seed volume root only needs traversal.
+mkdir -m 755 "$root/seed"
 mkdir -m 700 "$root/seed/target"
 image="$root/transfer.dmg"
 # Seed an ordinary user-owned private target instead of assuming that the

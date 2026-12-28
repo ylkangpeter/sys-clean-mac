@@ -1,4 +1,5 @@
 #import "SCProtectionMatch.h"
+#import "SCCloudMetadata.h"
 #import "SCLanguage.h"
 #import "SCLocalization.h"
 #import "SCMetadataAnalyzer.h"
@@ -196,9 +197,7 @@ static BOOL OrdinaryLocalMetadata(NSString *path){
 #ifdef SC_SCAN_TESTING
     if(SCTestBase)return Prefix(SCTestBase,path);
 #endif
-    NSNumber *cloud=nil;
-    return [[NSURL fileURLWithPath:path] getResourceValue:&cloud forKey:NSURLIsUbiquitousItemKey error:NULL]&&
-        [cloud isKindOfClass:NSNumber.class]&&!cloud.boolValue;
+    return SCOrdinaryCloudMetadataAtPath(path);
 }
 static BOOL ValidComponent(NSString *name){
     return name.length&&![name isEqual:@"."]&&![name isEqual:@".."]&&![name containsString:@"/"]&&

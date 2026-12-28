@@ -103,6 +103,15 @@ static int Run(void){
         fprintf(stderr,"Synthetic folder observation issue: %s\n",issue.UTF8String);
     });
     row=rows.firstObject;
+    if(![row[@"preview"] isEqual:@YES]){
+        // Diagnostic only on the exactly generated directory, never user data.
+        NSURL *url=[NSURL fileURLWithPath:path isDirectory:YES];id cloud=nil;NSError *resourceError=nil;
+        BOOL available=[url getResourceValue:&cloud forKey:NSURLIsUbiquitousItemKey error:&resourceError];
+        fprintf(stderr,"Synthetic root ubiquity metadata: available=%d missing=%d numeric=%d positive=%d error=%d code=%ld secondNative=%d\n",
+            available,cloud==nil,[cloud isKindOfClass:NSNumber.class],
+            [cloud isKindOfClass:NSNumber.class]&&[cloud boolValue],resourceError!=nil,(long)resourceError.code,
+            [NSFileManager.defaultManager isUbiquitousItemAtURL:url]);
+    }
     if(rows.count!=1||![row[@"preview"] isEqual:@YES]||![row[@"directory"] isEqual:@YES]||
        ![row[@"descendantFiles"] isEqual:@2]||![row[@"descendantDirectories"] isEqual:@1]||
        ![row[@"bytes"] isEqual:@10]||![row[@"path"] isEqual:path]){

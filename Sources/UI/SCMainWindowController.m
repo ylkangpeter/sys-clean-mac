@@ -208,14 +208,18 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
 - (void)dealloc{[NSNotificationCenter.defaultCenter removeObserver:self];if(_keyMonitor)[NSEvent removeMonitor:_keyMonitor];}
 - (void)setupViews{
     NSView *root=self.window.contentView;
-    NSSplitView *split=[NSSplitView new];split.vertical=YES;split.dividerStyle=NSSplitViewDividerStyleThin;
-    split.autoresizingMask=NSViewWidthSizable|NSViewHeightSizable;split.frame=root.bounds;[root addSubview:split];
+    // Keep the sidebar at a predictable width. The prior split view
+    // redistributed the available space when AppKit resized the window,
+    // resulting in a half-width empty sidebar and clipped table columns.
+    const CGFloat navWidth=198;
     self.sidebar=[NSTableView new];self.sidebar.headerView=nil;self.sidebar.rowHeight=31;
-    self.sidebar.delegate=self;self.sidebar.dataSource=self;[self.sidebar addTableColumn:Column(@"nav",@"",150)];
-    NSScrollView *nav=Scroll(self.sidebar,NO);nav.frame=NSMakeRect(0,0,178,root.bounds.size.height);
-    [split addSubview:nav];
-    NSView *right=[[NSView alloc]initWithFrame:NSMakeRect(179,0,root.bounds.size.width-179,root.bounds.size.height)];[split addSubview:right];
-    [split setPosition:178 ofDividerAtIndex:0];
+    self.sidebar.delegate=self;self.sidebar.dataSource=self;[self.sidebar addTableColumn:Column(@"nav",@"",190)];
+    NSScrollView *nav=Scroll(self.sidebar,NO);nav.frame=NSMakeRect(0,0,navWidth,root.bounds.size.height);
+    nav.autoresizingMask=NSViewHeightSizable|NSViewMaxXMargin;[root addSubview:nav];
+    NSBox *separator=[[NSBox alloc]initWithFrame:NSMakeRect(navWidth,0,1,root.bounds.size.height)];
+    separator.boxType=NSBoxSeparator;separator.autoresizingMask=NSViewHeightSizable|NSViewMaxXMargin;[root addSubview:separator];
+    NSView *right=[[NSView alloc]initWithFrame:NSMakeRect(navWidth+1,0,MAX(0,root.bounds.size.width-navWidth-1),root.bounds.size.height)];
+    right.autoresizingMask=NSViewWidthSizable|NSViewHeightSizable;[root addSubview:right];
     self.heading=Label(@"概览",23,YES);self.summary=Label(@"",13,NO);self.summary.textColor=NSColor.secondaryLabelColor;
     self.scan=Button(@"扫描",self,@selector(startScan:));self.cancel=Button(@"取消",self,@selector(cancel:));
     self.locate=Button(@"Finder 定位",self,@selector(reveal:));self.preview=Button(@"预览并清理…",self,@selector(preview:));
