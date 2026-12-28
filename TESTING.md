@@ -36,3 +36,5 @@ Linux 交叉构建使用 Clang/LLD 18、macOS 11.3 SDK。检查 Mach-O 架构与
 ## 在真实最低系统版本上记录证据
 
 执行 `bash Scripts/device-acceptance.sh /path/to/SysCleanMac.app` 记录系统版本、实际架构、提交（若有）、二进制 SHA-256、签名和真实 CLI 启动。可在独立授权的新建夹具上设置 `SYSCLEAN_DEVICE_SYNTHETIC_CLI=I_ACCEPT_ISOLATED_SYNTHETIC_CLI` 运行只读 CLI 夹具。该脚本不安装程序、不授予磁盘权限、不删除个人文件。GUI 首次启动、语音辅助、权限弹窗、真实废纸篓恢复与升级/回滚仍需逐项记录。
+
+本轮 2026-12-28 代码提交 `8118054` 的 [Intel/ARM 原生 CI](https://github.com/ylkangpeter/sys-clean-mac/actions/runs/52242911225) 已全通过；真实生产整目录回收仅在 disposable hosted runner 的合成夹具执行，两平台均通过；Intel 还通过独立的系统 Trash API 恢复及 APFS 跨卷扩展属性/空间不足测试。32 张原生示例截图和实际解包 ZIP/DMG 验收见 DESIGN_TRACKING.md。Catalina 与 Big Sur 实机和 Developer ID 公证仍未完成。

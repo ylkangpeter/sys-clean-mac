@@ -34,17 +34,17 @@ app=build/SysCleanMac.app/Contents/MacOS/SysCleanMac
 
 另有[只读命令](CLI_READONLY.md)。使用 --target=、--category= 或 --fixed-scope 的双横线命令由只读解析器处理，不能执行清理。原有 --scan 和 --clean 搭配位置分类、--directory、--file 或 --rule 的用法仍由清理解析器处理。新脚本建议使用 scan 和 clean。JSON 包含 mode、items、issues、exitCode。index 将更新本地索引，仅输出首批 200 项，完整分页在界面中查看。索引更新需要遍历元数据。相似图片仅供复核。
 
-普通清理只允许 cleanup、large、duplicates 和 dev。重复传入 --file 可指定多个文件。默认仅预览，传入 --yes 才会移入废纸篓。运行前核对匹配路径。退出码 0 为正常完成，1 为存储或输出失败，2 为参数或终端条件不符，3 为拒绝、取消、覆盖不足或操作未全部完成。存在普通跳过项时请查看 issues。
+普通清理只允许 cleanup、large、duplicates 和 dev。旧式明确选择 duplicates 会读取符合资格的同大小候选字节；新版 --duplicates --target=... 默认仅元数据，需显式 --verify-content 才读取内容。重复传入 --file 可指定多个文件。默认仅预览，传入 --yes 才会移入废纸篓。运行前核对匹配路径。退出码 0 为正常完成，1 为存储或输出失败，2 为参数或终端条件不符，3 为拒绝、取消、覆盖不足或操作未全部完成。存在普通跳过项时请查看 issues。
 
 ## 永久删除
 
-trash preview 只显示当前可核验清单。trash delete --file 需要指定废纸篓内的顶层绝对路径，trash empty 针对全部已枚举项目。两者均要求真实交互终端，依次核对清单并输入 REVIEW 和 DELETE。不能传 --yes。枚举出错或选中范围含不可核验项目时，命令行拒绝整批操作。已永久删除的文件无法使用软件恢复。
+trash preview 只显示当前可核验清单。trash delete --file 需要指定废纸篓内的顶层绝对路径，trash empty 针对全部已枚举项目。两者均要求真实交互终端，依次核对清单并输入 REVIEW 和 DELETE。不接受 --yes 或 --force；非交互 stdin/stdout 在枚举废纸篓前即拒绝。冻结清单不纳入后续新增文件。枚举出错或选中范围含不可核验项目时，命令行拒绝整批操作。已永久删除的文件无法使用软件恢复。
 
 ## 快照、规则与快捷指令
 
-快照按目录区分，省略目录使用默认范围。compare 比较最新两份已存记录，传入 --days N 时以最新快照为准查找至少 N 天前的基准。缺少基准返回 3。JSON 的 previousBytes 和 bytes 分别为之前和当前的大小。scan 或 clean 加 --rule 只预览唯一匹配的已保存规则，不能和 --yes、--file、--directory 或分类组合。
+本节旧格式快照按目录区分，省略目录使用默认范围；该格式只含路径统计，不与[根和卷身份核验快照](CLI_READONLY.md)混合比较。compare 比较最新两份已存记录，传入 --days N 时以最新快照为准查找至少 N 天前的基准。缺少基准返回 3。JSON 的 previousBytes 和 bytes 分别为之前和当前的大小。scan 或 clean 加 --rule 只预览唯一匹配的已保存规则，不能和 --yes、--file、--directory 或分类组合。
 
-在快捷指令的“打开 URL”动作中使用 `sysclean://scan/quick`、`sysclean://scan/space`、`sysclean://scan/full` 或 `sysclean://scan/developer`，分别启动快速扫描、空间分析、全盘索引或开发环境检查。入口不接受额外参数，忙碌时忽略请求。定时扫描由应用菜单单独配置。
+在快捷指令的“打开 URL”动作中使用 `sysclean://scan/quick`、`sysclean://scan/space`、`sysclean://scan/full` 或 `sysclean://scan/developer`，分别请求快速扫描、空间分析、全盘索引或开发环境检查。应用会先显示确认，取消不开始扫描。入口不接受额外参数，忙碌时忽略请求。定时扫描由应用菜单单独配置，后台命令只执行匹配当前完整本机用户计划的只读扫描，不执行清理。
 
 ## 查询回收批次
 

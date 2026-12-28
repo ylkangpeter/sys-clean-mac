@@ -83,4 +83,20 @@
 | 两架构原生及无障碍 | CI 矩阵 macOS 15 Intel/ARM，分别原生测试，双架构 Mach-O 最低版本核验，两个窗口中英文、浅深色和紧凑图像；应用有键盘和辅助标签。 | Intel Catalina 10.15 / Apple Silicon Big Sur 11 真正启动、VoiceOver 朗读、Quick Look 与真实授权弹窗未在本环境内执行。 |
 | 发布包 | Universal/Intel/ARM ZIP 与 DMG、SHA-256、签名与包内容复核；本机兼容切片 CLI 烟测；`package.sh --release` 支持正式 Developer ID 与公证。 | 没有已授权 Developer ID 证书/notarytool 钥匙串，开发包为临时签名；不能声称正式公证或 Gatekeeper 发布通过。真实首次 GUI 安装、升级/卸载/回滚需对应设备。 |
 
-实际构建提交、各架构 CI、截图、性能和原生夹具记录将在本轮验收通过后填写。仅成功执行且与具体提交匹配的项目才标记通过。
+### 本轮原生验收结果（代码提交 `81180540413f6f7bcc41e16fe07686775713bb02`）
+
+[GitHub Actions 双架构原生完整工作流](https://github.com/ylkangpeter/sys-clean-mac/actions/runs/52242911225) 两个 job 均成功。构建及包的验证均针对上述代码提交；记录文档的后续提交不改变可执行源码和脚本。
+
+| 证据 | 实际结果 |
+| --- | --- |
+| Intel 原生 | [job 161556277529](https://github.com/ylkangpeter/sys-clean-mac/actions/runs/52242911225/job/161556277529)，macOS 15.8.3 / 24H241、x86_64、Xcode 16.4；所有已启用步骤通过。 |
+| Apple Silicon 原生 | [job 161556277044](https://github.com/ylkangpeter/sys-clean-mac/actions/runs/52242911225/job/161556277044)，macOS 15.8.3 / 24H241、arm64、Xcode 16.4；所有已启用步骤通过。 |
+| 代码与测试 | 两平台均完成原生 build.sh、test.sh、SQLite 查询与恢复记录及模拟打包分支测试、实际 CLI 夹具。SCTrashPlanTests 各 115 通过、0 失败；所有合成测试执行完毕，SCDeveloperResourcesTests 零失败（不连接真实 Engine）。1203 组中英资源键匹配，991 个引用键，910 个内联双语对，299 个遗留字符串/路由键。 |
+| 增量索引及性能 | Intel 与 ARM 的真实 FSEvents 新建夹具增量结果和完整遍历一致；Intel 10 万新建文件、400 目录，创建 30.92 秒，断网元数据扫描 63.77 秒，子进程峰值 RSS 28,237,824 B，SIGINT 到正常取消输出 0.128 秒，contentReadBytes 0。该数字不是任意磁盘、GUI 或真实用户目录性能保证。 |
+| 系统废纸篓与恢复 | Intel 独立系统 API 样本：同一新建 inode 回收两次，原位及自选位置恢复通过，同名冲突拒绝。Intel 与 ARM 使用生产普通目录计划：新建文件夹含 2 个合成文件、10 逻辑字节，核对了源及目标 inode、后代清单、恢复记录。没有清空废纸篓或处理真实用户资料。SCTrashManagerTests 的原位/自选/冲突/保护/替换/取消夹具、SCStorageTests 损坏数据库、SCTrashDeleteTests 四范围与原生双确认默认取消、独立模拟永久删除和非交互拒绝均通过。 |
+| 实际跨卷与 ENOSPC | Intel 独立新建 APFS 映像、实际不同卷 dev_t 的生产共用复制检查：字节与扩展元数据一致、不覆盖同名、真实目标空间用尽后源文件保留、取消和不可用目标拒绝。未模拟或强制拔出正繁忙的真实磁盘，不等于真实用户应用迁移或 GUI 批次跨卷恢复。 |
+| 可复查截屏 | [主窗口 8 张](https://github.com/ylkangpeter/sys-clean-mac/actions/runs/52242911225/artifacts/18029910494)、[磁盘分析窗口 24 张](https://github.com/ylkangpeter/sys-clean-mac/actions/runs/52242911225/artifacts/18029830611)，均为实际 AppKit 合成数据界面，中英、深浅及紧凑尺寸。已抽查同一布局的 8 张主窗口及最终中英紧凑图内容；主窗口固定 198pt 侧栏，表格保留横向滚动。没有读取用户照片或采集用户桌面。辅助技术真实朗读、Quick Look 及授权弹窗尚未人工验收。 |
+| 打包 | [Intel 主机产物](https://github.com/ylkangpeter/sys-clean-mac/actions/runs/52242911225/artifacts/18028118902)、[ARM 主机产物](https://github.com/ylkangpeter/sys-clean-mac/actions/runs/52242911225/artifacts/18028701672)。两架构均验证 Universal/Intel/ARM ZIP、DMG、SHA-256、解包签名及执行位、Mach-O 最低系统目标（x86_64 10.15 / arm64 11.0），在各原生架构从包中正常启动纯 CLI 自测。DMG 实际以只读方式挂载并检查包和 Applications 快捷方式。开发包临时签名，明确不宣称完成 Developer ID、公证或 Gatekeeper 发布验收。 |
+| 独立产物复验 | 两个 ZIP 产物实际重新下载，外层 SHA-256 与 GitHub digest 一致，内层四份包与 checksums.txt 一致；Universal 二进制 3,889,600 B，Intel 2,064,208 B，ARM 1,808,832 B。两种产物内的 Mach-O 未发现已知个人邮箱及本地工作路径标记；最终截图 ZIP 的 SHA 与图片数量也核实一致。 |
+
+原合并提交的双架构 lipo 校验、路径别名、旧应用类别保护、恢复 SQLite 锁、调度 plist 路径读写，以及透明和过宽导航布局问题均通过上述本机运行或可定位的回归验证修复。实际 Catalina 10.15、Big Sur 11、真实账户的 iCloud/容器/虚拟机、物理拔盘、真实登录项与操作系统升级回滚、Developer ID 签名公证仍无完整实测证据，因此原 TODO 保留对应未勾选项。最低系统版本证据采集可以使用 `Scripts/device-acceptance.sh`。
