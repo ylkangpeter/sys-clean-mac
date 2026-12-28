@@ -23,6 +23,8 @@ FOUNDATION_EXPORT NSDictionary *SCManagementFirewallRowFromEvidence(NSData * _Nu
 FOUNDATION_EXPORT BOOL SCManagementAllowsOrdinaryMigration(SCCancellationToken *token);
 FOUNDATION_EXPORT BOOL SCManagementOrdinaryActionEvidence(NSData * _Nullable enrollment, NSData * _Nullable configuration);
 FOUNDATION_EXPORT NSArray<NSDictionary *> *SCManagementReceiptRows(NSData * _Nullable data);
-FOUNDATION_EXPORT NSArray<NSDictionary *> *SCInspectPackageReceipts(SCCancellationToken *token);
+FOUNDATION_EXPORT NSArray<NSDictionary *> *SCInspectPackageReceipts(SCCancellationToken *token,NSArray<NSString *> *protections);
+// Pure parser of bounded synthetic fixed-receipt metadata.
+FOUNDATION_EXPORT NSString * _Nullable SCManagementReceiptVersionFromEvidence(NSData * _Nullable data,NSString *identifier);
 NS_ASSUME_NONNULL_END
 #endif

@@ -204,7 +204,8 @@ NSString *SCHistoryResultLabel(NSDictionary *entry) {
           @"simulatedFailure":@"status.sim_failed",@"simulatedSuccess":@"status.sim_succeeded",
           @"simulatedUncertain":@"status.sim_uncertain",@"stopped":@"status.rejected",
           @"moved":@"parity.trash.moved",@"failed":@"parity.trash.failed",
-          @"uncertain":@"parity.trash.uncertain",@"noSurvivor":@"parity.duplicates.survivor.required"};
+          @"uncertain":@"parity.trash.uncertain",@"noSurvivor":@"parity.duplicates.survivor.required",
+          @"pending":@"journal.pending",@"reviewed":@"journal.reviewed",@"journalBlocked":@"journal.pending_failed"};
         NSString *k=map[code];if(k)return SCL(k);
     }
     id old=entry[@"result"];

@@ -23,7 +23,7 @@
 | --clean --dry-run --category=large-files --target=/absolute/dir --min-mib=100 | 所选范围内可能可复核的大文件候选，仅预览 |
 | --duplicates --target=/absolute/dir --min-mib=1 | 疑似重复，默认阈值 1 MiB |
 | --duplicates --target=/absolute/dir --verify-content | 明确同意读取符合条件的普通用户文件，SHA-256 + 逐字节相等校验；不清理 |
-| --snapshot --target=/absolute/dir | 生成有限一级空间快照 JSON 至标准输出，不自动持久化 |
+| --snapshot --target=/absolute/dir | 生成有限根目录及完整深层目录观察的空间快照 JSON 至标准输出，不自动持久化 |
 | --diff /absolute/old.json /absolute/new.json | 比较两份明确选定的本地 JSON 空间快照，只读历史观察 |
 | --apps [--filter=TEXT] | 固定应用目录的有限库存；筛选仅应用于输出 |
 | --startup | 固定 LaunchAgent、LaunchDaemon、登录项配置观察 |
@@ -87,7 +87,7 @@
     "$SC" --snapshot --target=/absolute/selected/dir --json > second.json
     "$SC" --diff "$PWD/first.json" "$PWD/second.json" --json
 
---diff 接受 CLI 快照外层 JSON 或内部 result.snapshot 对象；仅允许自己拥有的本地普通 .json / .scsnap 文件、逐组件不跟随链接、有界读取（4 MiB），拒绝非普通文件、硬链接、身份改变等不安全输入。两份记录都必须可比较：相同 scope/根身份/文件系统、覆盖完整且没有取消/截断。快照比较是历史数据，不验证当下文件是否仍存在，不授予任何清理权限。Windows 的二进制 .scsnap 无法直接导入。
+--diff 接受 CLI 快照外层 JSON 或内部 result.snapshot 对象；仅允许自己拥有的本地普通 .json / .scsnap 文件、逐组件不跟随链接、有界读取（4 MiB），拒绝非普通文件、硬链接、身份改变等不安全输入。两份记录都必须可比较：相同 scope/根身份/文件系统、覆盖完整且没有取消/截断。快照比较是历史数据，不验证当下文件是否仍存在，不授予任何清理权限。Windows 的二进制 .scsnap 无法直接导入。深层比较单独返回 `deepRows` 和覆盖统计，只有两份快照均保留的完整、相同目录身份的子项列表才比较；旧 schema-1 快照仍可比较根目录。深层行与上级汇总重叠（`deepRowsMayOverlap`），不可相加；缺少深层记录不视为零，也不会使原本完整的根目录比较失效。快照可能含有深层名称，请勿分享未经检查的私有快照。
 
 ## 验证 / Verification
 

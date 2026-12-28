@@ -62,6 +62,14 @@ int main(void){@autoreleasepool{
     NSArray *receipts=SCManagementReceiptRows([@"com.example.synthetic\nPRIVATE_MARKER@invalid\n" dataUsingEncoding:NSUTF8StringEncoding]);
     // @ is not an allowed installer ID character. No raw malformed identifiers.
     CHECK(Contains(receipts,@"com.example.synthetic"));CHECK(!Contains(receipts,@"PRIVATE_MARKER"));
+    NSData *receiptInfo=[NSPropertyListSerialization dataWithPropertyList:@{@"PackageIdentifier":@"com.example.synthetic",
+        @"PackageVersion":@"1.2.3-beta",@"InstallLocation":@"/PRIVATE_MARKER"} format:NSPropertyListXMLFormat_v1_0 options:0 error:NULL];
+    CHECK([SCManagementReceiptVersionFromEvidence(receiptInfo,@"com.example.synthetic") isEqual:@"1.2.3-beta"]);
+    CHECK(SCManagementReceiptVersionFromEvidence(receiptInfo,@"com.example.other")==nil);
+    CHECK(SCManagementReceiptVersionFromEvidence([NSMutableData dataWithLength:65*1024],@"com.example.synthetic")==nil);
+    NSData *badVersion=[NSPropertyListSerialization dataWithPropertyList:@{@"PackageIdentifier":@"com.example.synthetic",
+        @"PackageVersion":@"/PRIVATE_MARKER"} format:NSPropertyListXMLFormat_v1_0 options:0 error:NULL];
+    CHECK(SCManagementReceiptVersionFromEvidence(badVersion,@"com.example.synthetic")==nil);
     [token cancel];CHECK(Rows(nil,nil,token).count==0);CHECK(SCManagementNetworkRowsFromEvidence(overrides,tcp,token).count==0);
     return failures?1:0;
 }}

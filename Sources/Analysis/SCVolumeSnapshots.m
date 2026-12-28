@@ -14,6 +14,10 @@
 #include <float.h>
 
 static const NSUInteger SCVSRowLimit=512,SCVSTileLimit=64,SCVSFileLimit=8*1024*1024,SCVSRecordLimit=512*1024;
+// Optional schema-1 extension: bounded complete deep branch partitions.
+// Old snapshots (without these fields) remain valid for root comparisons.
+static const NSUInteger SCVSDeepBranchLimit=512,SCVSDeepRowLimit=2000,SCVSDeepByteLimit=192*1024;
+static const NSUInteger SCVSDeepChangeLimit=200;
 static NSDate *SCVSDate(NSString *text){
     if(![text isKindOfClass:NSString.class]||text.length>64)return nil;
     NSISO8601DateFormatter *formatter=[NSISO8601DateFormatter new];
@@ -45,6 +49,64 @@ NSString *SCVolumeSnapshotDateLabel(NSString *timestamp){
     NSDate *date=SCVSDate(timestamp);return date?SCFormatDate(date):SCL(@"common.unknown");
 }
 static BOOL SCVSSafeAdd(uint64_t *sum,uint64_t value){if(value>(uint64_t)INT64_MAX-*sum)return NO;*sum+=value;return YES;}
+static BOOL SCVSDeepParts(id value,NSString *scope){
+    if(![value isKindOfClass:NSArray.class]||![value count]||[value count]>64)return NO;
+    NSUInteger length=scope.length;
+    for(id part in value){if(!SCVSName(part)||length+1+[part length]>4096)return NO;length+=1+[part length];}
+    return YES;
+}
+static NSDictionary *SCVSDeepBranch(id branch,NSString *scope){
+    if(![branch isKindOfClass:NSDictionary.class]||!SCVSDeepParts(branch[@"parts"],scope)||
+       !SCVSNumber(branch[@"device"])||!SCVSNumber(branch[@"inode"])||![branch[@"inode"] unsignedLongLongValue]||
+       !SCVSNumber(branch[@"birthSeconds"])||!SCVSNumber(branch[@"birthNanoseconds"])||
+       [branch[@"birthNanoseconds"] unsignedLongLongValue]>=1000000000ULL||
+       !SCVSNumber(branch[@"logicalBytes"])||!SCVSNumber(branch[@"allocatedBytes"])||!SCVSNumber(branch[@"fileCount"])||
+       ![branch[@"rows"] isKindOfClass:NSArray.class]||[branch[@"rows"] count]>SCVSRowLimit)return nil;
+    NSMutableArray *rows=[NSMutableArray array];NSMutableSet *names=[NSMutableSet set];
+    uint64_t logical=0,allocated=0,count=0;
+    for(id r in branch[@"rows"]){
+        if(![r isKindOfClass:NSDictionary.class]||!SCVSName(r[@"name"])||[names containsObject:r[@"name"]]||
+           !SCVSNumber(r[@"logicalBytes"])||!SCVSNumber(r[@"allocatedBytes"])||!SCVSNumber(r[@"fileCount"])||
+           ![r[@"directory"] isKindOfClass:NSNumber.class]||
+           !([r[@"directory"] isEqual:@YES]||[r[@"directory"] isEqual:@NO])||
+           (![r[@"directory"] boolValue]&&[r[@"fileCount"] unsignedLongLongValue]!=1)||
+           !SCVSPath([[scope stringByAppendingPathComponent:[branch[@"parts"] componentsJoinedByString:@"/"]] stringByAppendingPathComponent:r[@"name"]])||
+           !SCVSSafeAdd(&logical,[r[@"logicalBytes"] unsignedLongLongValue])||
+           !SCVSSafeAdd(&allocated,[r[@"allocatedBytes"] unsignedLongLongValue])||
+           !SCVSSafeAdd(&count,[r[@"fileCount"] unsignedLongLongValue]))return nil;
+        [names addObject:r[@"name"]];
+        [rows addObject:@{@"name":[r[@"name"] copy],@"logicalBytes":r[@"logicalBytes"],
+            @"allocatedBytes":r[@"allocatedBytes"],@"fileCount":r[@"fileCount"],@"directory":@([r[@"directory"] boolValue])}];
+    }
+    // Exact child partition is mandatory; missing rows cannot masquerade as
+    // zero bytes in a nested comparison.
+    if(logical!=[branch[@"logicalBytes"] unsignedLongLongValue]||
+       allocated!=[branch[@"allocatedBytes"] unsignedLongLongValue]||
+       count!=[branch[@"fileCount"] unsignedLongLongValue])return nil;
+    return @{@"parts":[branch[@"parts"] copy],@"device":branch[@"device"],@"inode":branch[@"inode"],
+        @"birthSeconds":branch[@"birthSeconds"],@"birthNanoseconds":branch[@"birthNanoseconds"],
+        @"logicalBytes":@(logical),@"allocatedBytes":@(allocated),@"fileCount":@(count),@"rows":[rows copy]};
+}
+static NSArray *SCVSSanitizeDeep(id value,NSString *scope,NSArray *rootRows,NSNumber *rootDevice){
+    if(![value isKindOfClass:NSArray.class]||[value count]>SCVSDeepBranchLimit)return nil;
+    NSMutableDictionary *seen=[NSMutableDictionary dictionary];NSMutableArray *result=[NSMutableArray array];
+    NSUInteger rowCount=0;
+    for(id input in value){
+        NSDictionary *branch=SCVSDeepBranch(input,scope);NSArray *parts=branch[@"parts"];
+        if(!branch||seen[parts]||![branch[@"device"] isEqual:rootDevice])return nil;
+        NSArray *parent=parts.count==1?rootRows:seen[[parts subarrayWithRange:NSMakeRange(0,parts.count-1)]][@"rows"];
+        NSDictionary *bound=nil;
+        for(NSDictionary *r in parent)if([r[@"name"] isEqual:parts.lastObject]){bound=r;break;}
+        if(![bound[@"directory"] boolValue]||![bound[@"logicalBytes"] isEqual:branch[@"logicalBytes"]]||
+           ![bound[@"allocatedBytes"] isEqual:branch[@"allocatedBytes"]]||![bound[@"fileCount"] isEqual:branch[@"fileCount"]])return nil;
+        NSUInteger count=[branch[@"rows"] count];
+        if(count>SCVSDeepRowLimit-rowCount)return nil;
+        rowCount+=count;seen[parts]=branch;[result addObject:branch];
+    }
+    NSData *encoded=[NSJSONSerialization dataWithJSONObject:result options:0 error:NULL];
+    return encoded&&encoded.length<=SCVSDeepByteLimit?[result copy]:nil;
+}
+
 // Return a strict, whitelisted copy, never persist arbitrary keys/identity objects.
 static NSDictionary *SCVSSanitize(id s){
     if(![s isKindOfClass:NSDictionary.class]||![s[@"schema"] isEqual:@1]||!SCVSPath(s[@"scope"])||
@@ -69,7 +131,82 @@ static NSDictionary *SCVSSanitize(id s){
     }
     if(logical>[s[@"logicalBytes"] unsignedLongLongValue]||allocated>[s[@"allocatedBytes"] unsignedLongLongValue]||count>[s[@"uniqueFiles"] unsignedLongLongValue])return nil;
     BOOL missing=logical!=[s[@"logicalBytes"] unsignedLongLongValue]||allocated!=[s[@"allocatedBytes"] unsignedLongLongValue]||count!=[s[@"uniqueFiles"] unsignedLongLongValue]||[s[@"omitted"] unsignedLongLongValue]!=0;
-    return @{@"schema":@1,@"scope":[s[@"scope"] copy],@"timestamp":[s[@"timestamp"] copy],@"rootDevice":s[@"rootDevice"],@"rootInode":s[@"rootInode"],@"birthSeconds":s[@"birthSeconds"],@"birthNanoseconds":s[@"birthNanoseconds"],@"hasBirthTime":@([s[@"hasBirthTime"] boolValue]),@"filesystemID":[s[@"filesystemID"] copy],@"logicalBytes":s[@"logicalBytes"],@"allocatedBytes":s[@"allocatedBytes"],@"uniqueFiles":s[@"uniqueFiles"],@"visited":s[@"visited"],@"skipped":s[@"skipped"],@"omitted":s[@"omitted"],@"partial":@([s[@"partial"] boolValue]||missing),@"rows":[rows copy]};
+    NSMutableDictionary *clean=[@{@"schema":@1,@"scope":[s[@"scope"] copy],@"timestamp":[s[@"timestamp"] copy],@"rootDevice":s[@"rootDevice"],@"rootInode":s[@"rootInode"],@"birthSeconds":s[@"birthSeconds"],@"birthNanoseconds":s[@"birthNanoseconds"],@"hasBirthTime":@([s[@"hasBirthTime"] boolValue]),@"filesystemID":[s[@"filesystemID"] copy],@"logicalBytes":s[@"logicalBytes"],@"allocatedBytes":s[@"allocatedBytes"],@"uniqueFiles":s[@"uniqueFiles"],@"visited":s[@"visited"],@"skipped":s[@"skipped"],@"omitted":s[@"omitted"],@"partial":@([s[@"partial"] boolValue]||missing),@"rows":[rows copy]} mutableCopy];
+    if(s[@"deepBranches"]||s[@"deepOmittedBranches"]){
+        NSArray *deep=SCVSSanitizeDeep(s[@"deepBranches"],s[@"scope"],rows,s[@"rootDevice"]);
+        if(!deep||!SCVSNumber(s[@"deepOmittedBranches"]))return nil;
+        clean[@"deepBranches"]=deep;clean[@"deepOmittedBranches"]=s[@"deepOmittedBranches"];
+    }
+    return [clean copy];
+}
+// The in-memory tree is generated by one scan. Each persisted branch needs a
+// bound directory identity from its parent row and a complete listing of its
+// own immediate children. Unretained/partial branches remain explicitly absent.
+static NSDictionary *SCVSDeepFromTree(NSDictionary *branch,NSDictionary *parentRow,NSArray *parts,NSString *scope){
+    if(![branch isKindOfClass:NSDictionary.class]||![branch[@"relativeComponents"] isEqual:parts]||
+       ![branch[@"partial"] isEqual:@NO]||![branch[@"omitted"] isEqual:@0]||
+       ![parentRow[@"category"] isEqual:SCCategoryDirectory])return nil;
+    SCFileIdentity *identity=parentRow[@"identity"];
+    if(![identity isMemberOfClass:SCFileIdentity.class]||identity.fileKind!=SCFileKindDirectory||!identity.hasBirthTime)return nil;
+    NSArray *items=branch[@"rows"];
+    if(![items isKindOfClass:NSArray.class]||items.count>SCVSRowLimit)return nil;
+    NSMutableArray *rows=[NSMutableArray array];
+    for(id r in items){
+        if(![r isKindOfClass:NSDictionary.class]||!SCVSName(r[@"name"])||
+           ![r[@"relativeComponents"] isEqual:[parts arrayByAddingObject:r[@"name"]]]||
+           !SCVSNumber(r[@"bytes"])||!SCVSNumber(r[@"allocated"])||!SCVSNumber(r[@"fileCount"]))return nil;
+        [rows addObject:@{@"name":r[@"name"],@"logicalBytes":r[@"bytes"],@"allocatedBytes":r[@"allocated"],@"fileCount":r[@"fileCount"],@"directory":@([r[@"category"] isEqual:SCCategoryDirectory])}];
+    }
+    if(!SCVSNumber(branch[@"logicalBytes"])||!SCVSNumber(branch[@"allocatedBytes"])||!SCVSNumber(branch[@"fileCount"])||
+        ![branch[@"logicalBytes"] isEqual:parentRow[@"bytes"]]||![branch[@"allocatedBytes"] isEqual:parentRow[@"allocated"]]||
+        ![branch[@"fileCount"] isEqual:parentRow[@"fileCount"]])return nil;
+    return SCVSDeepBranch(@{@"parts":parts,@"device":@(identity.deviceID),@"inode":@(identity.inode),
+        @"birthSeconds":@(identity.birthTime.seconds),@"birthNanoseconds":@(identity.birthTime.nanoseconds),
+        @"logicalBytes":branch[@"logicalBytes"],@"allocatedBytes":branch[@"allocatedBytes"],@"fileCount":branch[@"fileCount"],@"rows":rows},scope);
+}
+static NSDictionary *SCVSAttachDeep(NSDictionary *base,NSDictionary *report){
+    NSDictionary *tree=report[@"spaceTree"];
+    if(![tree isKindOfClass:NSDictionary.class]||tree.count>4096)return base;
+    NSData *baseData=[NSJSONSerialization dataWithJSONObject:base options:0 error:NULL];
+    // Reserve room beneath the existing per-record limit; deep persistence
+    // never makes an otherwise valid legacy-style snapshot too large.
+    if(!baseData||baseData.length>SCVSRecordLimit-512)return base;
+    NSUInteger budget=MIN(SCVSDeepByteLimit,SCVSRecordLimit-baseData.length-512);
+    NSMutableSet *rootDirs=[NSMutableSet set];
+    for(NSDictionary *row in base[@"rows"])if([row[@"directory"] boolValue])[rootDirs addObject:row[@"name"]];
+    NSMutableArray *keys=[NSMutableArray array];
+    for(id parts in tree)if(SCVSDeepParts(parts,base[@"scope"])&&[tree[parts] isKindOfClass:NSDictionary.class])[keys addObject:parts];
+    // Retain broadest, then largest branches first. Deterministic ordering
+    // makes bounded observations and duplicate-time conflict checks stable.
+    [keys sortUsingComparator:^NSComparisonResult(NSArray *a,NSArray *b){
+        if(a.count!=b.count)return a.count<b.count?NSOrderedAscending:NSOrderedDescending;
+        NSNumber *x=[tree[a][@"logicalBytes"] isKindOfClass:NSNumber.class]?tree[a][@"logicalBytes"]:@0;
+        NSNumber *y=[tree[b][@"logicalBytes"] isKindOfClass:NSNumber.class]?tree[b][@"logicalBytes"]:@0;
+        NSComparisonResult c=[y compare:x];return c==NSOrderedSame?[[a componentsJoinedByString:@"/"] compare:[b componentsJoinedByString:@"/"]]:c;
+    }];
+    NSMutableArray *branches=[NSMutableArray array];NSMutableSet *retained=[NSMutableSet set];NSUInteger rowCount=0,encodedLength=2;
+    for(NSArray *parts in keys) @autoreleasepool {
+        if(branches.count>=SCVSDeepBranchLimit||encodedLength>=budget)break;
+        if(![rootDirs containsObject:parts.firstObject])continue;
+        NSArray *parentParts=[parts subarrayWithRange:NSMakeRange(0,parts.count-1)];
+        if(parentParts.count&&![retained containsObject:parentParts])continue;
+        NSArray *parentRows=parentParts.count?tree[parentParts][@"rows"]:report[@"rows"];
+        if(![parentRows isKindOfClass:NSArray.class])continue;
+        NSDictionary *parentRow=nil;
+        for(id row in parentRows)if([row isKindOfClass:NSDictionary.class]&&[row[@"relativeComponents"] isEqual:parts]){
+            if(parentRow){parentRow=nil;break;}parentRow=row;
+        }
+        NSDictionary *record=SCVSDeepFromTree(tree[parts],parentRow,parts,base[@"scope"]);
+        if(!record)continue;
+        NSUInteger count=[record[@"rows"] count];if(count>SCVSDeepRowLimit-rowCount)continue;
+        NSData *data=[NSJSONSerialization dataWithJSONObject:record options:0 error:NULL];
+        if(!data||data.length+1>budget-encodedLength)continue;
+        encodedLength+=data.length+1;rowCount+=count;[branches addObject:record];[retained addObject:parts];
+    }
+    uint64_t omitted=tree.count-branches.count;
+    if(SCVSNumber(report[@"treeOmittedBranches"])&&!SCVSSafeAdd(&omitted,[report[@"treeOmittedBranches"] unsignedLongLongValue]))return base;
+    NSMutableDictionary *result=[base mutableCopy];result[@"deepBranches"]=[branches copy];result[@"deepOmittedBranches"]=@(omitted);
+    return SCVSSanitize(result)?:base;
 }
 NSDictionary *SCVolumeSnapshotFromReport(NSDictionary *report){
     if(![report isKindOfClass:NSDictionary.class]||![report[@"mode"] isEqual:@(SCMetadataModeSpace)]||[report[@"cancelled"] boolValue])return nil;
@@ -84,7 +221,8 @@ NSDictionary *SCVolumeSnapshotFromReport(NSDictionary *report){
         [rows addObject:@{@"name":r[@"name"],@"logicalBytes":r[@"bytes"],@"allocatedBytes":r[@"allocated"],@"fileCount":r[@"fileCount"],@"directory":@([r[@"category"] isEqual:SCCategoryDirectory])}];
     }
     if(!SCVSNumber(report[@"omitted"]))return nil;uint64_t omitted=[report[@"omitted"] unsignedLongLongValue];if(!SCVSSafeAdd(&omitted,capped))return nil;
-    return SCVSSanitize(@{@"schema":@1,@"scope":report[@"scope"],@"timestamp":SCVSDatetime(),@"rootDevice":@(root.deviceID),@"rootInode":@(root.inode),@"birthSeconds":@(root.hasBirthTime?root.birthTime.seconds:0),@"birthNanoseconds":@(root.hasBirthTime?root.birthTime.nanoseconds:0),@"hasBirthTime":@(root.hasBirthTime),@"filesystemID":[fsid base64EncodedStringWithOptions:0],@"logicalBytes":report[@"logicalBytes"]?:@0,@"allocatedBytes":report[@"allocatedBytes"]?:@0,@"uniqueFiles":report[@"uniqueFiles"]?:@0,@"visited":report[@"visited"]?:@0,@"skipped":report[@"skipped"]?:@0,@"omitted":@(omitted),@"partial":@([report[@"partial"] boolValue]||capped!=0),@"rows":rows});
+    NSDictionary *base=SCVSSanitize(@{@"schema":@1,@"scope":report[@"scope"],@"timestamp":SCVSDatetime(),@"rootDevice":@(root.deviceID),@"rootInode":@(root.inode),@"birthSeconds":@(root.hasBirthTime?root.birthTime.seconds:0),@"birthNanoseconds":@(root.hasBirthTime?root.birthTime.nanoseconds:0),@"hasBirthTime":@(root.hasBirthTime),@"filesystemID":[fsid base64EncodedStringWithOptions:0],@"logicalBytes":report[@"logicalBytes"]?:@0,@"allocatedBytes":report[@"allocatedBytes"]?:@0,@"uniqueFiles":report[@"uniqueFiles"]?:@0,@"visited":report[@"visited"]?:@0,@"skipped":report[@"skipped"]?:@0,@"omitted":@(omitted),@"partial":@([report[@"partial"] boolValue]||capped!=0),@"rows":rows});
+    return base?SCVSAttachDeep(base,report):nil;
 }
 static void SCVSTiles(NSArray *items,NSUInteger lo,NSUInteger hi,double x,double y,double w,double h,NSMutableArray *tiles){
     if(lo>=hi||w<=0||h<=0)return;
@@ -184,6 +322,53 @@ NSDictionary *SCVolumeTrend(NSArray<NSDictionary *> *saved,NSDictionary *current
     return @{@"available":@(points.count>1&&span>0),@"points":[points copy],@"scope":now[@"scope"],
         @"minBytes":@(min),@"maxBytes":@(max),@"deltaBytes":@(delta),@"averageBytesPerDay":@(average),@"spanSeconds":@(span)};
 }
+static NSDictionary *SCVSCompareDeep(NSDictionary *baseline,NSDictionary *current){
+    NSArray *old=baseline[@"deepBranches"],*now=current[@"deepBranches"];
+    NSMutableDictionary *oldByPath=[NSMutableDictionary dictionary];NSMutableSet *matchedPaths=[NSMutableSet set],*comparablePaths=[NSMutableSet set];
+    NSMutableArray *changes=[NSMutableArray array];NSUInteger matched=0,identityChanges=0;
+    for(NSDictionary *branch in old)oldByPath[branch[@"parts"]]=branch;
+    for(NSDictionary *b in now){
+        NSArray *parts=b[@"parts"];NSDictionary *a=oldByPath[parts];
+        if(!a)continue;
+        [matchedPaths addObject:parts];
+        BOOL same=YES;
+        for(NSString *key in @[@"device",@"inode",@"birthSeconds",@"birthNanoseconds"])if(![a[key] isEqual:b[key]]){same=NO;break;}
+        if(parts.count>1&&![comparablePaths containsObject:[parts subarrayWithRange:NSMakeRange(0,parts.count-1)]])same=NO;
+        if(!same){identityChanges++;continue;}
+        matched++;[comparablePaths addObject:parts];
+        NSMutableDictionary *ar=[NSMutableDictionary dictionary],*br=[NSMutableDictionary dictionary];
+        for(NSDictionary *r in a[@"rows"])ar[r[@"name"]]=r;
+        for(NSDictionary *r in b[@"rows"])br[r[@"name"]]=r;
+        NSMutableSet *names=[NSMutableSet setWithArray:ar.allKeys];[names addObjectsFromArray:br.allKeys];
+        for(NSString *name in names){
+            uint64_t x=[ar[name][@"logicalBytes"] unsignedLongLongValue],y=[br[name][@"logicalBytes"] unsignedLongLongValue];
+            int64_t delta=(int64_t)y-(int64_t)x;
+            if(!delta&&ar[name]&&br[name])continue;
+            // Missing child can be a genuine addition/removal only because
+            // both parent partitions were validated as complete and bound.
+            NSString *status=!ar[name]?@"snapshot.change.added":!br[name]?@"snapshot.change.removed":
+                delta>0?@"snapshot.change.grew":delta<0?@"snapshot.change.shrank":@"snapshot.change.same";
+            BOOL hotspot=delta>=(INT64_C(1024)*1024*1024)||(delta>=(INT64_C(256)*1024*1024)&&(!x||(long double)delta/x>=0.5L));
+            NSString *relative=[[parts arrayByAddingObject:name] componentsJoinedByString:@"/"];
+            [changes addObject:@{@"name":relative,@"path":[current[@"scope"] stringByAppendingPathComponent:relative],
+                @"category":[(br[name]?:ar[name])[@"directory"] boolValue]?SCCategoryDirectory:@"category.metadata_file",
+                @"bytes":@(y),@"oldBytes":@(x),@"deltaBytes":@(delta),@"status":SCL(status),
+                @"detail":[NSString stringWithFormat:SCL(@"snapshot.compare.detail"),SCFormatBytes(@(x)),SCFormatBytes(@(y))],
+                @"risk":SCL(@"broad.risk.none"),@"hotspot":@(hotspot),@"metadataOnly":@YES,@"preview":@NO}];
+        }
+    }
+    [changes sortUsingComparator:^NSComparisonResult(NSDictionary *a,NSDictionary *b){
+        NSComparisonResult c=[b[@"deltaBytes"] compare:a[@"deltaBytes"]];
+        return c==NSOrderedSame?[a[@"name"] compare:b[@"name"]]:c;
+    }];
+    NSUInteger total=changes.count,keep=MIN(total,SCVSDeepChangeLimit);
+    // No unmatched branch is represented as a zero-size snapshot. Overlapping
+    // nested changes are diagnostic only and must not be summed.
+    return @{@"deepRows":[changes subarrayWithRange:NSMakeRange(0,keep)],@"deepComparedBranches":@(matched),
+        @"deepUnmatchedBranches":@(old.count+now.count-2*matchedPaths.count+identityChanges),
+        @"deepOmittedBefore":baseline[@"deepOmittedBranches"]?:@0,@"deepOmittedAfter":current[@"deepOmittedBranches"]?:@0,
+        @"deepOmittedChanges":@(total-keep),@"deepBothRecorded":(old&&now)?@YES:@NO};
+}
 static NSDictionary *SCVSCompareFailure(NSString *key){return @{@"comparable":@NO,@"partial":@YES,@"reason":SCL(key),@"rows":@[]};}
 NSDictionary *SCCompareVolumeSnapshots(NSDictionary *baseline,NSDictionary *current){
     NSDictionary *a=SCVSSanitize(baseline),*b=SCVSSanitize(current);if(!a||!b)return SCVSCompareFailure(@"snapshot.compare.invalid");
@@ -196,7 +381,8 @@ NSDictionary *SCCompareVolumeSnapshots(NSDictionary *baseline,NSDictionary *curr
         BOOL hotspot=delta>=(INT64_C(1024)*1024*1024)||(delta>=(INT64_C(256)*1024*1024)&&(!x||(long double)delta/x>=0.5L));
         [out addObject:@{@"name":name,@"path":[b[@"scope"] stringByAppendingPathComponent:name],@"category":@"category.directory",@"bytes":@(y),@"oldBytes":@(x),@"deltaBytes":@(delta),@"status":SCL(key),@"detail":[NSString stringWithFormat:SCL(@"snapshot.compare.detail"),SCFormatBytes(@(x)),SCFormatBytes(@(y))],@"risk":SCL(@"broad.risk.none"),@"hotspot":@(hotspot),@"metadataOnly":@YES,@"preview":@NO}];}
     [out sortUsingComparator:^NSComparisonResult(NSDictionary *x,NSDictionary *y){NSComparisonResult c=[y[@"deltaBytes"] compare:x[@"deltaBytes"]];return c==NSOrderedSame?[x[@"name"] compare:y[@"name"]]:c;}];
-    return @{@"comparable":@YES,@"partial":@NO,@"scope":b[@"scope"],@"deltaBytes":@((int64_t)[b[@"logicalBytes"] unsignedLongLongValue]-(int64_t)[a[@"logicalBytes"] unsignedLongLongValue]),@"rows":[out copy],@"reason":SCL(@"snapshot.compare.observed")};
+    NSMutableDictionary *result=[@{@"comparable":@YES,@"partial":@NO,@"scope":b[@"scope"],@"deltaBytes":@((int64_t)[b[@"logicalBytes"] unsignedLongLongValue]-(int64_t)[a[@"logicalBytes"] unsignedLongLongValue]),@"rows":[out copy],@"reason":SCL(@"snapshot.compare.observed")} mutableCopy];
+    [result addEntriesFromDictionary:SCVSCompareDeep(a,b)];return [result copy];
 }
 
 // Fixed current-account private storage, independent of the selected scan path.

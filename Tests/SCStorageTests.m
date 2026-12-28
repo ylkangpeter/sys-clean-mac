@@ -24,6 +24,74 @@ static BOOL FixtureAncestorsTrusted(NSString *path){
     }
     return st.st_uid==getuid();
 }
+static NSDictionary *JournalFixture(NSString *ident,NSString *state,NSString *time,NSNumber *bytes){
+    return @{@"journalVersion":@1,@"journalID":ident,@"planID":@"00112233-4455-6677-8899-AABBCCDDEEFF",
+      @"path":@"/synthetic-root/SECRET",@"page":@"page.review",@"timestamp":time,@"outcome":state,
+      @"movedBytes":bytes,@"count":@1,@"issues":@0,@"cancelled":@NO};
+}
+static NSData *FixtureJSONL(NSArray *records){
+    NSMutableData *data=[NSMutableData data];
+    for(NSDictionary *r in records){
+        [data appendData:[NSJSONSerialization dataWithJSONObject:r options:0 error:NULL]];
+        [data appendBytes:"\n" length:1];
+    }
+    return [data copy];
+}
+static void TestJournal(NSDate *now,NSDate *since){
+    NSString *ident=@"AABBCCDD-EEFF-0011-2233-445566778899";
+    NSDictionary *pending=JournalFixture(ident,@"pending",@"2024-12-01T00:00:00Z",@0);
+    NSDictionary *moved=JournalFixture(ident,@"moved",@"2024-12-01T00:00:01Z",@123);
+    NSDictionary *uncertain=JournalFixture(ident,@"uncertain",@"2025-03-30T00:00:01Z",@0);
+    NSDictionary *reviewed=JournalFixture(ident,@"reviewed",@"2025-03-31T00:00:01Z",@0);
+    NSDictionary *failed=JournalFixture(ident,@"failed",@"2024-12-01T00:00:01Z",@0);
+    NSData *data=FixtureJSONL(@[pending]);
+    assert(!SCStorageTestJournalAllowsMove(data)&&!SCStorageTestJournalAllowsClear(data));
+    NSArray *display=SCStorageTestHistoryDisplay(data);assert(display.count==1&&SCTrashJournalNeedsReview(display.firstObject));
+    assert([SCFilterHistory(display,@"",since) isEqual:display]); // old unresolved remains reviewable
+    NSUInteger removed=999;
+    assert([SCStorageTestPruneData(data,now,&removed) isEqual:data]&&removed==0);
+    assert(![SCHistoryResultLabel(pending) isEqual: SCL(@"history.unknown_result")]);
+    assert(![[[NSString alloc] initWithData:SCHistoryCSVData(display,NO,NULL) encoding:NSUTF8StringEncoding] containsString:@"SECRET"]);
+    for(NSDictionary *terminal in @[moved,failed]){
+        data=FixtureJSONL(@[pending,terminal]);
+        display=SCStorageTestHistoryDisplay(data);
+        assert(display.count==1&&[display.firstObject isEqual:terminal]&&!SCTrashJournalNeedsReview(display.firstObject));
+        assert(SCStorageTestJournalAllowsMove(data)&&SCStorageTestJournalAllowsClear(data));
+        assert(SCStorageTestPruneData(data,now,&removed).length==0&&removed==2);
+    }
+    data=FixtureJSONL(@[pending,uncertain]);
+    display=SCStorageTestHistoryDisplay(data);
+    assert(display.count==1&&SCTrashJournalNeedsReview(display.firstObject));
+    assert(!SCStorageTestJournalAllowsMove(data)&&!SCStorageTestJournalAllowsClear(data));
+    assert([SCStorageTestPruneData(data,now,&removed) isEqual:data]&&removed==0); // preserve even old intent
+    for(NSArray *reviewChain in @[@[pending,reviewed],@[pending,uncertain,reviewed]]){
+        data=FixtureJSONL(reviewChain);display=SCStorageTestHistoryDisplay(data);
+        assert(display.count==1&&[display.firstObject isEqual:reviewed]&&!SCTrashJournalNeedsReview(display.firstObject));
+        assert(SCStorageTestJournalAllowsMove(data)&&SCStorageTestJournalAllowsClear(data));
+        assert([SCStorageTestPruneData(data,now,&removed) isEqual:data]&&removed==0);
+    }
+    NSMutableDictionary *conflicting=[moved mutableCopy];conflicting[@"path"]=@"/synthetic-root/replaced";
+    NSMutableDictionary *badState=[pending mutableCopy];badState[@"outcome"]=@"invented";
+    NSMutableDictionary *badBytes=[failed mutableCopy];badBytes[@"movedBytes"]=@5;
+    NSMutableDictionary *extra=[pending mutableCopy];extra[@"secretContent"]=@"fixture-no";
+    NSArray *invalidChains=@[@[moved],@[pending,pending],@[pending,moved,reviewed],@[pending,conflicting],
+        @[badState],@[pending,badBytes],@[extra],@[pending,uncertain,moved]];
+    for(NSArray *chain in invalidChains){
+        data=FixtureJSONL(chain);assert(!SCStorageTestHistoryDisplay(data));
+        assert(!SCStorageTestJournalAllowsMove(data)&&!SCStorageTestJournalAllowsClear(data));
+        assert(!SCStorageTestPruneData(data,now,&removed)&&removed==0);
+    }
+    data=FixtureJSONL(@[pending,moved]);
+    NSData *torn=[data subdataWithRange:NSMakeRange(0,data.length-1)];
+    assert(!SCStorageTestHistoryDisplay(torn)&&!SCStorageTestJournalAllowsMove(torn));
+    NSMutableData *damaged=[data mutableCopy];[damaged appendBytes:"{" length:1];
+    assert(!SCStorageTestHistoryDisplay(damaged)&&!SCStorageTestJournalAllowsClear(damaged));
+    // Explicit acknowledgement API rejects fabricated IDs or invalid status;
+    // SCCurrentHome is nil in this test, so no production history is reached.
+    assert(!SCTrashJournalAcknowledge(@"invalid",@"pending",NULL));
+    assert(!SCTrashJournalAcknowledge(ident,@"moved",NULL));
+    assert(!SCTrashJournalBegin(@"invalid",@"/synthetic-root/test",NULL));
+}
 int main(void){
     @autoreleasepool{
         NSISO8601DateFormatter *d=[NSISO8601DateFormatter new];
@@ -117,6 +185,7 @@ int main(void){
         NSData *line=[NSJSONSerialization dataWithJSONObject:boundary options:0 error:NULL];
         assert(SCStorageTestPruneData(line,now,&removed)&&removed==0); // exactly 90 days
         assert(SCStorageTestPruneData([NSData data],now,&removed)&&removed==0);
+        TestJournal(now,start);
     }
     return 0;
 }

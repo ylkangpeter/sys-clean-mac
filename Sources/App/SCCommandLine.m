@@ -4,6 +4,7 @@
 #import "SCInspection.h"
 #import "SCPackageInventory.h"
 #import "SCSystemStorageDiagnostics.h"
+#import "SCExtraDiagnostics.h"
 #import "SCManagementInspector.h"
 #import "SCDeveloperInventory.h"
 #import "SCStorage.h"
@@ -372,6 +373,7 @@ static NSDictionary *CLIInspectResult(NSString *command,NSString *category,NSDic
             rows=[(rows?:@[]) arrayByAddingObjectsFromArray:SCInspectPackageInventory(token,protections)];
         if([page isEqual:SCPageSystem]&&!token.isCancelled)
             rows=[[(rows?:@[]) arrayByAddingObjectsFromArray:SCInspectManagement(token)] arrayByAddingObjectsFromArray:SCSystemStorageDiagnostics(token)];
+        if([page isEqual:SCPageSystem]&&!token.isCancelled)rows=[rows arrayByAddingObjectsFromArray:SCExtraSystemDiagnostics(token)];
         // Inspection APIs intentionally omit unsupported/inaccessible
         // sources and expose no complete-coverage machine flag. Preserve the
         // conservative partial status even when useful rows are returned.
@@ -427,7 +429,7 @@ static NSDictionary *CLIMetadataResult(NSString *command,NSString *category,NSDi
     result[@"minimumMiB"]=@(mode==SCMetadataModeSpace?0:min);
     if(snapshot){
         NSDictionary *capture=SCVolumeSnapshotFromReport(report);
-        // Snapshot already contains the bounded first-level projected rows.
+        // Snapshot already contains bounded root rows and optional complete nested partitions.
         [result removeObjectForKey:@"rows"];result[@"cliOmittedRows"]=@0;*omitted=0;
         result[@"snapshot"]=capture?:NSNull.null;
         if(!capture||[capture[@"partial"] boolValue])*partial=YES;
@@ -513,6 +515,14 @@ int SCCommandLineRun(int argc,const char *argv[]){
                     @"rows":CLIProjectRows(compared[@"rows"],&omitted),@"reason":compared[@"reason"]?:@"",
                     @"cliOmittedRows":@(omitted),@"metadataOnly":@YES} mutableCopy];
                 if([compared[@"deltaBytes"] isKindOfClass:NSNumber.class])clean[@"deltaBytes"]=compared[@"deltaBytes"];
+                if([compared[@"deepRows"] isKindOfClass:NSArray.class]){
+                    NSUInteger deepOmitted=0;
+                    clean[@"deepRows"]=CLIProjectRows(compared[@"deepRows"],&deepOmitted);
+                    clean[@"deepCliOmittedRows"]=@(deepOmitted);
+                    clean[@"deepRowsMayOverlap"]=@YES;
+                    for(NSString *key in @[@"deepComparedBranches",@"deepUnmatchedBranches",@"deepOmittedBefore",@"deepOmittedAfter",@"deepOmittedChanges",@"deepBothRecorded"])
+                        if([compared[key] isKindOfClass:NSNumber.class])clean[key]=compared[key];
+                }
                 result=[clean copy];
             }
         }else if(opt[@"--target"])result=CLIMetadataResult(command,category,opt,token,issue,&partial,&omitted);

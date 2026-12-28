@@ -104,6 +104,18 @@ def main():
     second.write_text(json.dumps(run("--snapshot", target, code=0)), encoding="utf-8")
     comparison = run("--diff", str(first), str(second), code=0)["result"]
     require(comparison["comparable"] and comparison["deltaBytes"] == 4, comparison)
+    require(comparison["deepBothRecorded"] is True and comparison["deepComparedBranches"] == 2, comparison)
+    require(not comparison["deepRows"] and comparison["deepRowsMayOverlap"] is True, comparison)
+    # A changed file inside one matched nested folder is attributed to that
+    # relative path without double-counting it in the top-level delta.
+    third = root / "third.json"
+    a.write_bytes(b"abcdef123")
+    third.write_text(json.dumps(run("--snapshot", target, code=0)), encoding="utf-8")
+    detailed = run("--diff", str(second), str(third), code=0)["result"]
+    require(detailed["deltaBytes"] == 3 and detailed["deepComparedBranches"] == 2, detailed)
+    require(len(detailed["deepRows"]) == 1 and detailed["deepRows"][0]["name"] == "one/same.dat"
+            and detailed["deepRows"][0]["deltaBytes"] == 3, detailed)
+    a.write_bytes(b"abcdef")
     # Raw inner snapshot format is also accepted (but is never a cleanup permit).
     raw = root / "raw.scsnap"
     raw.write_text(json.dumps(capture["result"]["snapshot"]), encoding="utf-8")

@@ -81,6 +81,7 @@ static int Run(void){
        fstat(file,&s)!=0||!S_ISREG(s.st_mode)||s.st_uid!=getuid()||s.st_nlink!=1||
        (s.st_mode&0777)!=0600||s.st_size!=(off_t)(sizeof(sample)-1))goto done;
 
+    step="sync synthetic fixture directory";if(fsync(fixture)!=0)goto done;
     step="recheck source binding";
     if(!Bound(tmp,base.fileSystemRepresentation,fixture,d)||!Bound(fixture,generatedName.fileSystemRepresentation,file,s))goto done;
     sourcePath=[[NSString stringWithUTF8String:directory] stringByAppendingPathComponent:generatedName];

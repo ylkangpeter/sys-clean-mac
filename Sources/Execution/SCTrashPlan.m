@@ -359,8 +359,32 @@ typedef NSInteger (^SCMove)(NSDictionary *);
 #endif
 
 
-#ifndef SC_TRASH_TESTING
 typedef NS_ENUM(NSInteger,SCNativeResult){SCNativeFailed=0,SCNativeMoved=1,SCNativeUncertain=2};
+// Shared ordering boundary. Test builds inject only fake blocks; production
+// supplies the durably locked journal and normal native move. A failed begin
+// never reaches move, and exceptions/missing result records are uncertain.
+static SCNativeResult SCJournaledAttempt(BOOL (^begin)(void),SCNativeResult (^move)(void),
+    BOOL (^finish)(SCNativeResult),BOOL *began,BOOL *persisted){
+    *began=NO;*persisted=NO;
+    @try {*began=begin&&begin();} @catch(NSException *exception){(void)exception;}
+    if(!*began)return SCNativeFailed;
+    SCNativeResult result=SCNativeUncertain;
+    @try {if(move)result=move();} @catch(NSException *exception){(void)exception;}
+    if(result!=SCNativeFailed&&result!=SCNativeMoved)result=SCNativeUncertain;
+    @try {*persisted=finish&&finish(result);} @catch(NSException *exception){(void)exception;}
+    return *persisted?result:SCNativeUncertain;
+}
+#ifdef SC_TRASH_TESTING
+NSDictionary *SCTrashTestJournalOrdering(BOOL (^begin)(void),SCTrashSyntheticResult (^move)(void),
+    BOOL (^finish)(SCTrashSyntheticResult)){
+    BOOL began=NO,persisted=NO;
+    SCNativeResult result=SCJournaledAttempt(begin,^SCNativeResult{return (SCNativeResult)move();},
+        ^BOOL(SCNativeResult r){return finish((SCTrashSyntheticResult)r);},&began,&persisted);
+    return @{@"began":@(began),@"persisted":@(persisted),@"result":@(result)};
+}
+#endif
+
+#ifndef SC_TRASH_TESTING
 @interface SCTrashDirectory : NSObject
 @property(nonatomic) int fd;
 @property(nonatomic,copy) NSString *leaf;
@@ -581,11 +605,43 @@ static NSArray<NSDictionary *> *PerformInternal(NSDictionary *plan, NSArray<NSSt
         // has a separate, no-argument native API experiment.
         [out addObject:Outcome(row,nil,@"blocked",SCL(@"execution.not.moved"),SCL(@"parity.trash.not.eligible"),0)];
 #else
-        NSString *trashPath=nil;NSError *nativeError=nil;
-        SCNativeResult result=SCNativeTrash(row,survivor,p,token,epoch,reviewer,&trashPath,&nativeError);
+        // A private durable Pending record must exist before performing the
+        // native operation. Its validated history inode remains exclusively
+        // locked until the observed result is written, so another process
+        // cannot acknowledge an active attempt or clear/prune its intent.
+        __block NSString *journalError=nil,*trashPath=nil;
+        __block NSError *nativeError=nil;
+        __block SCTrashJournalTransaction *journal=nil;
+        BOOL began=NO,persisted=NO;
+        SCNativeResult result=SCJournaledAttempt(^BOOL{
+            NSString *error=nil;journal=SCTrashJournalBegin(plan[@"planID"],row[@"path"],&error);
+            journalError=error;return journal!=nil;
+        },^SCNativeResult{
+            NSString *path=nil;NSError *error=nil;
+            SCNativeResult native=SCNativeTrash(row,survivor,p,token,epoch,reviewer,&path,&error);
+            trashPath=path;nativeError=error;return native;
+        },^BOOL(SCNativeResult native){
+            NSString *state=native==SCNativeMoved?@"moved":native==SCNativeUncertain?@"uncertain":@"failed";
+            uint64_t observed=native==SCNativeMoved?[row[@"bytes"] unsignedLongLongValue]:0;
+            NSString *error=nil;BOOL saved=SCTrashJournalFinish(journal,state,observed,&error);
+            journalError=error;return saved;
+        },&began,&persisted);
+        if(!began){
+            NSMutableDictionary *entry=[Outcome(row,nil,@"journalBlocked",SCL(@"execution.not.moved"),
+                journalError?:SCL(@"journal.pending_failed"),0) mutableCopy];
+            entry[@"journalHandled"]=@YES;entry[@"journalPersisted"]=@NO;[out addObject:[entry copy]];
+            blocked=SCL(@"journal.pending_failed");blockedCode=@"stopped";continue;
+        }
+        if(!persisted){
+            NSMutableDictionary *entry=[Outcome(row,nil,@"uncertain",SCL(@"parity.trash.uncertain"),
+                journalError?:SCL(@"journal.finish_failed"),0) mutableCopy];
+            entry[@"journalHandled"]=@YES;entry[@"journalPersisted"]=@NO;[out addObject:[entry copy]];
+            blocked=SCL(@"journal.finish_failed");blockedCode=@"stopped";continue;
+        }
         if(result==SCNativeMoved){
             NSMutableDictionary *entry=[Outcome(row,nil,@"moved",SCL(@"parity.trash.moved"),SCL(@"parity.trash.moved.detail"),0) mutableCopy];
             entry[@"movedBytes"]=row[@"bytes"];entry[@"trashPath"]=trashPath;
+            entry[@"journalHandled"]=@YES;entry[@"journalPersisted"]=@YES;
             [out addObject:[entry copy]];
             if(survivor&&!SCMetadataRowCanReview(survivor,p)){
                 blocked=SCL(@"parity.duplicates.survivor.changed");blockedCode=@"stopped";
@@ -594,7 +650,8 @@ static NSArray<NSDictionary *> *PerformInternal(NSDictionary *plan, NSArray<NSSt
             NSString *code=result==SCNativeUncertain?@"uncertain":@"failed";
             NSString *detail=SCL(result==SCNativeUncertain?@"parity.trash.uncertain.detail":@"parity.trash.failed.detail");
             if(nativeError)detail=[detail stringByAppendingFormat:@" (%@ %ld)",nativeError.domain,(long)nativeError.code];
-            [out addObject:Outcome(row,nil,code,SCL(result==SCNativeUncertain?@"parity.trash.uncertain":@"parity.trash.failed"),detail,0)];
+            NSMutableDictionary *entry=[Outcome(row,nil,code,SCL(result==SCNativeUncertain?@"parity.trash.uncertain":@"parity.trash.failed"),detail,0) mutableCopy];
+            entry[@"journalHandled"]=@YES;entry[@"journalPersisted"]=@YES;[out addObject:[entry copy]];
             blocked=SCL(@"execution.the.prior.operation.failed.or.had.an");blockedCode=@"stopped";
         }
 #endif

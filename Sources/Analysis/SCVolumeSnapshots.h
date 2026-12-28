@@ -1,7 +1,8 @@
 #import <Foundation/Foundation.h>
 NS_ASSUME_NONNULL_BEGIN
 // Consumes a completed or partial SPACE metadata report. Does not rescan.
-// Only bounded first-level names and aggregate sizes are retained. No content.
+// Bounded first-level and optional complete nested branch names/aggregates
+// are retained. No file content; old schema-1 root records remain valid.
 FOUNDATION_EXPORT NSDictionary *_Nullable SCVolumeSnapshotFromReport(NSDictionary *report);
 // Stable normalized rectangles, positive logical sizes only, at most 64 tiles.
 FOUNDATION_EXPORT NSArray<NSDictionary *> *SCVolumeTreemap(NSDictionary *snapshot);
@@ -10,7 +11,9 @@ FOUNDATION_EXPORT NSArray<NSDictionary *> *SCVolumeTreemap(NSDictionary *snapsho
 // drill-down. The remainder is observed but not individually represented.
 FOUNDATION_EXPORT NSArray<NSDictionary *> *SCVolumeBranchTreemap(NSDictionary *branch);
 // Compares two observations only when same authenticated root/filesystem and
-// no partial/cancelled/truncated observations. Rows are historical, not actionable.
+// no partial/cancelled/truncated root observations. Optional deepRows compare
+// only complete partitions with matching directory identity in both records;
+// omitted/unmatched branches never imply zero size. Rows are read-only history.
 FOUNDATION_EXPORT NSDictionary *SCCompareVolumeSnapshots(NSDictionary *baseline, NSDictionary *current);
 // Eligible saved baselines are strictly earlier, complete and the exact same
 // authenticated root/filesystem. Conflicting duplicate timestamps are excluded.

@@ -9,6 +9,8 @@
 #include <spawn.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <sys/stat.h>
+#include <sys/mount.h>
 
 static const NSUInteger SCMLimit = 2 * 1024 * 1024;
 static const NSUInteger SCMMaxProfiles = 256;
@@ -334,6 +336,109 @@ NSArray<NSDictionary *> *SCManagementReceiptRows(NSData *data) {
         @"status":SCL(text?@"management.observed":@"management.unknown"),@"risk":SCL(@"management.readonly")}];
     return rows;
 }
-NSArray<NSDictionary *> *SCInspectPackageReceipts(SCCancellationToken *token){
-    return token.isCancelled?@[]:SCManagementReceiptRows(SCMReadTool(SCMToolPackageIDs,token));
+NSString *SCManagementReceiptVersionFromEvidence(NSData *data,NSString *identifier){
+    if(!data.length||data.length>64*1024||![identifier isKindOfClass:NSString.class]||!identifier.length)return nil;
+    NSDictionary *plist=SCMDict([NSPropertyListSerialization propertyListWithData:data options:NSPropertyListImmutable format:NULL error:NULL]);
+    if(![plist[@"PackageIdentifier"] isEqual:identifier])return nil;
+    NSString *version=SCMString(plist[@"PackageVersion"]);
+    NSCharacterSet *safe=[NSCharacterSet characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._+-"];
+    if(!version.length||version.length>96||[version rangeOfCharacterFromSet:safe.invertedSet].location!=NSNotFound)return nil;
+    return version;
+}
+// Only root-owned nonwritable metadata in fixed local installer receipts.
+// No BOM/package payload, scripts, receipts forgetting or arbitrary roots.
+static BOOL SCMReceiptSame(struct stat a,struct stat b){
+    return a.st_dev==b.st_dev&&a.st_ino==b.st_ino&&a.st_uid==b.st_uid&&a.st_mode==b.st_mode&&
+        a.st_size==b.st_size&&a.st_nlink==b.st_nlink&&
+        a.st_mtimespec.tv_sec==b.st_mtimespec.tv_sec&&a.st_mtimespec.tv_nsec==b.st_mtimespec.tv_nsec&&
+        a.st_ctimespec.tv_sec==b.st_ctimespec.tv_sec&&a.st_ctimespec.tv_nsec==b.st_ctimespec.tv_nsec;
+}
+static BOOL SCMReceiptDir(int fd){
+    struct stat s;struct statfs fs;
+    return fd>=0&&fstat(fd,&s)==0&&S_ISDIR(s.st_mode)&&s.st_uid==0&&!(s.st_mode&(S_IWGRP|S_IWOTH))&&
+        fstatfs(fd,&fs)==0&&(fs.f_flags&MNT_LOCAL);
+}
+static BOOL SCMReceiptBinding(int parent,const char *name,int fd){
+    struct stat a,b;return fstatat(parent,name,&a,AT_SYMLINK_NOFOLLOW)==0&&fstat(fd,&b)==0&&SCMReceiptSame(a,b);
+}
+static NSString *SCMReceiptVersion(int fd,NSString *identifier,NSUInteger *readBudget,SCCancellationToken *token){
+    if(token.isCancelled||*readBudget==0)return nil;
+    NSCharacterSet *safe=[NSCharacterSet characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-"];
+    if(!identifier.length||identifier.length>192||[identifier rangeOfCharacterFromSet:safe.invertedSet].location!=NSNotFound||
+        [identifier isEqual:@"."]||[identifier isEqual:@".."])return nil;
+    NSString *leaf=[identifier stringByAppendingPathExtension:@"plist"];
+    struct stat before,opened,after;struct statfs fs;
+    const char *name=leaf.fileSystemRepresentation;
+    if(fstatat(fd,name,&before,AT_SYMLINK_NOFOLLOW)!=0||!S_ISREG(before.st_mode)||before.st_uid!=0||
+        (before.st_mode&(S_IWGRP|S_IWOTH))||before.st_nlink!=1||before.st_size<=0||
+        before.st_size>64*1024||(uint64_t)before.st_size>*readBudget)return nil;
+    int file=openat(fd,name,O_RDONLY|O_NONBLOCK|O_NOFOLLOW|O_CLOEXEC);
+    if(file<0)return nil;
+    NSString *version=nil;
+    if(fstat(file,&opened)==0&&SCMReceiptSame(before,opened)&&fstatfs(file,&fs)==0&&(fs.f_flags&MNT_LOCAL)){
+        NSMutableData *data=[NSMutableData dataWithLength:(NSUInteger)opened.st_size];
+        NSUInteger offset=0;*readBudget-=data.length;
+        while(offset<data.length&&!token.isCancelled){
+            ssize_t n=pread(file,(unsigned char *)data.mutableBytes+offset,data.length-offset,(off_t)offset);
+            if(n<0&&errno==EINTR)continue;
+            if(n<=0)break;
+            offset+=(NSUInteger)n;
+        }
+        if(!token.isCancelled&&offset==data.length&&fstat(file,&after)==0&&SCMReceiptSame(opened,after)&&SCMReceiptBinding(fd,name,file))
+            version=SCManagementReceiptVersionFromEvidence(data,identifier);
+    }
+    if(close(file)!=0)return nil;
+    return version;
+}
+static BOOL SCMReceiptProtected(NSArray *protections,NSString *identifier){
+    if(![protections isKindOfClass:NSArray.class])return YES;
+    NSString *leaf=[identifier stringByAppendingPathExtension:@"plist"];
+    for(id raw in protections){
+        if(![raw isKindOfClass:NSString.class])return YES;
+        NSString *value=raw;
+        if([value caseInsensitiveCompare:@"ext:plist"]==NSOrderedSame||
+           [value caseInsensitiveCompare:[@"bundle:" stringByAppendingString:identifier]]==NSOrderedSame)return YES;
+        if(![value hasPrefix:@"/"])continue;
+        NSString *a=[value stringByStandardizingPath].lowercaseString;
+        for(NSString *root in @[@"/private/var/db/receipts",@"/var/db/receipts"]){
+            NSString *b=[[root stringByAppendingPathComponent:leaf] lowercaseString];
+            if([a isEqual:@"/"]||[b isEqual:a]||[b hasPrefix:[a stringByAppendingString:@"/"]])return YES;
+        }
+    }
+    return NO;
+}
+NSArray<NSDictionary *> *SCInspectPackageReceipts(SCCancellationToken *token,NSArray<NSString *> *protections){
+    if(token.isCancelled)return @[];
+    NSArray *base=SCManagementReceiptRows(SCMReadTool(SCMToolPackageIDs,token));
+    const char *names[]={"private","var","db","receipts"};
+    int fds[5]={-1,-1,-1,-1,-1};
+    fds[0]=open("/",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
+    BOOL available=SCMReceiptDir(fds[0]);
+    for(NSUInteger i=0;available&&i<4;i++){
+        fds[i+1]=openat(fds[i],names[i],O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
+        available=SCMReceiptDir(fds[i+1])&&SCMReceiptBinding(fds[i],names[i],fds[i+1]);
+    }
+    NSMutableArray *enriched=[NSMutableArray array];NSUInteger checked=0,known=0,readBudget=16*1024*1024;
+    for(NSDictionary *row in base){
+        if(token.isCancelled)break;
+        if(![row[@"category"] isEqual:SCCategoryApplication])continue;
+        NSString *version=nil;
+        if(available&&checked<512&&readBudget&&!SCMReceiptProtected(protections,row[@"name"])){
+            checked++;for(NSUInteger i=0;i<4&&available;i++)available=SCMReceiptBinding(fds[i],names[i],fds[i+1]);
+            if(available)version=SCMReceiptVersion(fds[4],row[@"name"],&readBudget,token);
+        }
+        NSMutableDictionary *entry=[row mutableCopy];
+        if(version){entry[@"version"]=version;entry[@"detail"]=SCL(@"inspection.actions.pkg_version_detail");known++;}
+        [enriched addObject:[entry copy]];
+    }
+    // A rebound ancestor invalidates all newly inferred versions but not the
+    // authoritative pkgutil list. No unsafe path or raw metadata displayed.
+    for(NSUInteger i=0;i<4&&available;i++)available=SCMReceiptBinding(fds[i],names[i],fds[i+1]);
+    for(NSUInteger i=5;i>0;i--)if(fds[i-1]>=0&&close(fds[i-1])!=0)available=NO;
+    if(token.isCancelled)return @[];
+    if(!available)return base;
+    if(base.count){NSMutableDictionary *summary=[base.lastObject mutableCopy];
+        summary[@"detail"]=[NSString stringWithFormat:SCL(@"inspection.actions.pkg_version_scope"),(unsigned long)known,(unsigned long)enriched.count];
+        [enriched addObject:[summary copy]];}
+    return [enriched copy];
 }

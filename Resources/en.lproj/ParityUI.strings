@@ -27,7 +27,7 @@
 "parity.save_snapshot" = "Save Snapshot…";
 "parity.compare_snapshot" = "Compare Snapshot…";
 "parity.save_snapshot_title" = "Save Local Space Snapshot?";
-"parity.save_snapshot_message" = "Save the selected scope path, bounded first-level folder/file names, aggregate byte counts, coverage and timestamp in this app’s private local store. Names and paths may contain personal information. No file contents or uploads.";
+"parity.save_snapshot_message" = "Save the selected scope path, bounded folder and file names from root and complete nested directory observations, aggregate byte counts, coverage and timestamp in this app’s private local store. Names and paths may contain personal information. No file contents or uploads.";
 "parity.save_snapshot_done" = "Space snapshot saved locally.";
 "parity.compare_title" = "Choose a Baseline Snapshot";
 "parity.compare_message" = "Only snapshots with matching authenticated filesystem scope and complete coverage can be compared.";

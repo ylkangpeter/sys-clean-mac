@@ -1,5 +1,6 @@
 #import "SCAppActions.h"
 #import "SCInspection.h"
+#import "SCStorage.h"
 #import "SCManagementInspector.h"
 #import "SCLocalization.h"
 #import <AppKit/AppKit.h>
@@ -104,5 +105,19 @@ NSString *SCAppTrashPerformConfirmed(NSDictionary *preview,NSArray<NSString *> *
        NSProcessInfo.processInfo.systemUptime>[preview[@"deadline"] doubleValue])return @"inspection.actions.refused";
     NSDictionary *row=preview[@"row"],*review=SCAppReview(row,protections,token);
     if(!review||![review isEqual:preview[@"fingerprint"]]||token.isCancelled)return @"inspection.actions.refused";
-    return SCInspectionMoveConfirmedAppToTrash(row,protections,review,token);
+    if(![protections isEqual:SCLoadProtections()])return @"inspection.actions.refused";
+    NSString *error=nil;
+    SCTrashJournalTransaction *journal=SCTrashJournalBegin(NSUUID.UUID.UUIDString,row[@"path"],&error);
+    if(!journal)return @"journal.pending_failed";
+    // The app-specific native action performs its own fresh identity checks.
+    // A durable pending event does not authorize it or permit retries.
+    NSString *result=@"inspection.actions.refused";
+    if(!token.isCancelled&&[protections isEqual:SCLoadProtections()]){
+        @try{result=SCInspectionMoveConfirmedAppToTrash(row,protections,review,token);}
+        @catch(NSException *exception){(void)exception;result=@"inspection.actions.uncertain";}
+    }
+    NSString *state=[result isEqual:@"inspection.actions.trashed"]?@"moved":
+        ([result isEqual:@"inspection.actions.refused"]?@"failed":@"uncertain");
+    if(!SCTrashJournalFinish(journal,state,0,&error))return @"journal.finish_failed";
+    return result;
 }

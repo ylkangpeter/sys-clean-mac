@@ -14,7 +14,37 @@ static void TestPure(void){
     ordinary.st_nlink=1;ordinary.st_mode=S_IFREG|0666;CHECK(!SCIActionStatOK(&ordinary,NO));
     ordinary.st_mode=S_IFREG|0600;ordinary.st_flags=UF_IMMUTABLE;CHECK(!SCIActionStatOK(&ordinary,NO));
     CHECK(SCInspectionUserAppFingerprint(@{},@[],[[SCCancellationToken alloc]init])==nil);
-    CHECK(!SCInspectionRemoveConfirmedLoginItem(@{},@[])); // malformed row returns before any OS API
+    CHECK(!SCInspectionRemoveConfirmedLoginItem(@{},@[],^{return @[];})); // malformed row returns before any OS API
+    CHECK([SCInspectionRestoreConfirmedLoginItem(@{},@[],^{return @[];}) isEqual:@"inspection.login.restore_refused"]);
+    CHECK(!SCInspectionForgetLoginRecoveryRecord(@{},@[]));
+    NSString *home=@"/Users/fixture",*digest=SCILoginFingerprintDigest(@{@"":@[@1,@2]});
+    CHECK(digest.length==64);CHECK(([digest isEqual:SCILoginFingerprintDigest(@{@"":@[@1,@2]})]));
+    CHECK((![digest isEqual:SCILoginFingerprintDigest(@{@"":@[@1,@3]})]));
+    NSDictionary *record=@{@"schema":@1,@"state":@"removed",@"id":@"64A3E8C6-9A03-4EDD-8580-D40740D6EA5A",
+        @"path":@"/Users/fixture/Applications/Example.app",@"bundleID":@"test.fixture",@"device":@1,@"inode":@2,@"owner":@501,
+        @"fingerprint":digest,@"removedAt":@100};
+    CHECK(SCILoginRecordValid(record,home,501));
+    CHECK(SCILoginRecoveryValidate(@[record],home,501).count==1);
+    CHECK(SCILoginRecoveryValidate(@[record,record],home,501)==nil);
+    NSArray *pendingRestore=SCILoginRecoveryChanged(@[record],record,@"pendingRestore",home,501);
+    CHECK([[pendingRestore.firstObject objectForKey:@"state"] isEqual:@"pendingRestore"]);
+    CHECK(SCILoginRecoveryChanged(pendingRestore,record,nil,home,501)==nil); // stale expected record
+    CHECK(SCILoginRecoveryChanged(pendingRestore,pendingRestore.firstObject,@"removed",home,501)==nil); // no retry
+    CHECK(SCILoginRecoveryChanged(pendingRestore,pendingRestore.firstObject,nil,home,501).count==0);
+    NSUInteger matching=0;UInt32 matchedID=0;
+    CHECK(SCILoginCountCandidate(record[@"path"],record[@"path"],1,&matching,&matchedID)&&matching==1);
+    CHECK(SCILoginCountCandidate(record[@"path"],record[@"path"],2,&matching,&matchedID)&&matching==2);
+    CHECK(!SCILoginCountCandidate(nil,record[@"path"],3,&matching,&matchedID));
+    NSMutableDictionary *changed=[record mutableCopy];changed[@"path"]=@"/Applications/Example.app";
+    CHECK(!SCILoginRecordValid(changed,home,501));
+    changed=[record mutableCopy];changed[@"bundleID"]=@"com.apple.system";
+    CHECK(!SCILoginRecordValid(changed,home,501));
+    changed=[record mutableCopy];changed[@"owner"]=@502;CHECK(!SCILoginRecordValid(changed,home,501));
+    changed=[record mutableCopy];changed[@"state"]=@"forged";CHECK(!SCILoginRecordValid(changed,home,501));
+    changed=[record mutableCopy];changed[@"inode"]=@YES;CHECK(!SCILoginRecordValid(changed,home,501));
+    CHECK(SCILoginSamePath(@"/Users/fixture/Applications/Example.app",@"/Users/fixture/Applications/example.app"));
+    CHECK(!SCILoginSamePath(@"/Users/fixture/Applications/Example.app",@"/Users/fixture/Applications/Example.app/Contents"));
+    CHECK(!SCILoginSamePath(@"/Users/fixture/Applications/Example.app",@"/Users/fixture/Applications/../Example.app"));
     CHECK(SCIVersionParts(@"2.1.0")!=nil);CHECK(SCIVersionParts(@"2.1-beta")==nil);
     CHECK(SCIVersionCompare(SCIVersionParts(@"2.10"),SCIVersionParts(@"2.9"))==NSOrderedDescending);
     CHECK(SCIVersionCompare(SCIVersionParts(@"1.2"),SCIVersionParts(@"1.2.0"))==NSOrderedSame);

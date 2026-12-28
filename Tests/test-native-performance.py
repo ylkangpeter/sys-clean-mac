@@ -19,14 +19,14 @@ def main():
     args = argparse.ArgumentParser(description=__doc__)
     args.add_argument("--binary", default="build/SysCleanMac.app/Contents/MacOS/SysCleanMac")
     binary = os.path.abspath(args.parse_args().binary)
-    require(sys.platform == "darwin" and os.uname().machine == "x86_64" and
+    if not (sys.platform == "darwin" and os.uname().machine == "x86_64" and
             os.getuid() != 0 and os.getuid() == os.geteuid() and
             os.environ.get("GITHUB_ACTIONS") == "true" and
             os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted" and
             os.environ.get("RUNNER_OS") == "macOS" and
             os.environ.get("RUNNER_ARCH") == "X64" and
-            os.environ.get("SYSCLEAN_CI_PERFORMANCE") == "I_ACCEPT_DISPOSABLE_SYNTHETIC_FILES",
-            "Performance acceptance requires explicitly opted-in disposable GitHub Intel Mac runner.")
+            os.environ.get("SYSCLEAN_CI_PERFORMANCE") == "I_ACCEPT_DISPOSABLE_SYNTHETIC_FILES"):
+        raise SystemExit("Performance acceptance requires explicitly opted-in disposable GitHub Intel Mac runner.")
     # Force known local temp rather than TMPDIR. Leave the uniquely named
     # synthetic fixture intact; VM teardown owns cleanup, never this program.
     root = Path(tempfile.mkdtemp(prefix="sysclean-performance-ci-", dir="/private/tmp"))

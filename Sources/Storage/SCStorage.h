@@ -21,6 +21,26 @@ FOUNDATION_EXPORT NSData * _Nullable SCImportPrivateJSON(NSURL *source, NSString
 FOUNDATION_EXPORT BOOL SCSaveProtections(NSArray<NSString *> *entries);
 FOUNDATION_EXPORT BOOL SCAppendHistory(NSDictionary *entry, NSString * _Nullable * _Nullable error);
 FOUNDATION_EXPORT NSArray<NSDictionary *> *SCReadHistory(NSString * _Nullable * _Nullable error);
+// Private, append-only per-target cleanup journal. Begin holds the validated
+// exclusive history-file lock until Finish or transaction destruction. It
+// rejects damaged history and unresolved prior attempts; no file operation is
+// authorized by history. Pending is fsynced before the caller's native move.
+@class SCTrashJournalTransaction;
+FOUNDATION_EXPORT SCTrashJournalTransaction * _Nullable SCTrashJournalBegin(NSString *planID,NSString *path,NSString * _Nullable * _Nullable error);
+// Finish persists the observed outcome (moved, failed or uncertain) only
+// once and releases the lock. Failure leaves an unresolved/unknown journal;
+// the caller must stop subsequent moves, never replay them.
+FOUNDATION_EXPORT BOOL SCTrashJournalFinish(SCTrashJournalTransaction *transaction,NSString *outcome,
+    uint64_t movedBytes,NSString * _Nullable * _Nullable error);
+// History presents the latest journal event. An interrupted or uncertain
+// attempt needs explicit acknowledgement; acknowledgement does not assert
+// that the source moved or authorize any filesystem operation.
+FOUNDATION_EXPORT BOOL SCTrashJournalNeedsReview(NSDictionary *record);
+FOUNDATION_EXPORT BOOL SCTrashJournalAcknowledge(NSString *journalID,NSString *expectedOutcome,
+    NSString * _Nullable * _Nullable error);
+// Returns nil on any unreadable/damaged history; empty array means no pending
+// or uncertain operations. Does not prune or modify history.
+FOUNDATION_EXPORT NSArray<NSDictionary *> * _Nullable SCTrashJournalUnresolved(NSString * _Nullable * _Nullable error);
 // Pure filter and CSV serializer. By default omit stored paths; even path-free
 // exports are private operation history. Dates with unknown legacy timezone
 // are excluded by an explicit date filter, but never automatically pruned.
@@ -41,5 +61,8 @@ FOUNDATION_EXPORT BOOL SCPruneHistory90Days(NSDate *now, NSUInteger * _Nullable 
 // Pure maintenance transformation: validates all records, retains unknown
 // timestamps and preserves original lines exactly, with no filesystem access.
 FOUNDATION_EXPORT NSData * _Nullable SCStorageTestPruneData(NSData *data, NSDate *now, NSUInteger *removed);
+FOUNDATION_EXPORT NSArray<NSDictionary *> * _Nullable SCStorageTestHistoryDisplay(NSData *data);
+FOUNDATION_EXPORT BOOL SCStorageTestJournalAllowsMove(NSData *data);
+FOUNDATION_EXPORT BOOL SCStorageTestJournalAllowsClear(NSData *data);
 #endif
 NS_ASSUME_NONNULL_END

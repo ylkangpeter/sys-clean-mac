@@ -20,7 +20,10 @@ FOUNDATION_EXPORT void SCTrashInvalidatePreview(void);
 // No permanent removal or fallback. "movedBytes" is verified logical bytes
 // moved to Trash, NOT disk space freed. Pathname-based native Trash has a
 // residual same-UID check/use race; a native result that cannot be confirmed
-// stops remaining operations without retry.
+// stops remaining operations without retry. A durable, locked Pending history
+// event is mandatory before every native move; a failed result append also
+// stops remaining operations. journalHandled/journalPersisted indicate that
+// the result has its own journal trail and must not be logged a second time.
 FOUNDATION_EXPORT NSArray<NSDictionary *> *SCTrashPerformPreview(NSDictionary *plan,
     NSArray<NSString *> *currentProtections, SCCancellationToken *token);
 
@@ -34,6 +37,11 @@ typedef NS_ENUM(NSInteger, SCTrashSyntheticResult) {
     SCTrashSyntheticUncertain = 2
 };
 typedef SCTrashSyntheticResult (^SCTrashSyntheticMove)(NSDictionary *);
+// Exercises the same pre-record -> move -> result-record ordering as the
+// production boundary, solely with synthetic callbacks. No real history or
+// file operation is called by this test helper.
+FOUNDATION_EXPORT NSDictionary *SCTrashTestJournalOrdering(BOOL (^begin)(void),
+    SCTrashSyntheticResult (^move)(void),BOOL (^finish)(SCTrashSyntheticResult));
 FOUNDATION_EXPORT NSDictionary *SCTrashSyntheticPreview(NSArray<NSDictionary *> *scanRows,
     NSSet<NSString *> *selected, NSArray<NSString *> *protections, BOOL partial,
     SCTrashSyntheticReviewer reviewer);

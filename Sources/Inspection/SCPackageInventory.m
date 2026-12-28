@@ -65,7 +65,7 @@ static NSArray *SCNames(int fd,NSUInteger limit,BOOL *partial){
 NSArray<NSDictionary *> *SCInspectPackageInventory(SCCancellationToken *token,NSArray<NSString *> *protections){
     NSMutableArray *rows=[NSMutableArray array];
     if(token.isCancelled)return @[];
-    [rows addObjectsFromArray:SCInspectPackageReceipts(token)];
+    [rows addObjectsFromArray:SCInspectPackageReceipts(token,protections)];
     NSUInteger total=0;
     for(NSString *root in @[@"/usr/local/Cellar",@"/opt/homebrew/Cellar",@"/usr/local/Caskroom",@"/opt/homebrew/Caskroom"]){
         if(token.isCancelled)break;

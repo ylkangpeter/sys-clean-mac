@@ -33,8 +33,9 @@ run_test SCScanEngineTests "$core" "$policy" "$walker" "$storage" Tests/SCScanEn
 run_test SCInspectionTests "$core" "$management" Tests/SCInspectionTests.m
 run_test SCMetadataAnalyzerTests -DSC_METADATA_TESTING "$core" "$policy" "$walker" "$engine" "$storage" "$metadata" Tests/SCMetadataAnalyzerTests.m
 run_test SCManagementInspectorTests "$core" "$management" Tests/SCManagementInspectorTests.m
-run_test SCAppActionsTests "$core" "$management" Sources/Inspection/SCInspection.m Sources/Inspection/SCAppActions.m Tests/SCAppActionsTests.m
+run_test SCAppActionsTests "$core" "$management" "$storage" Sources/Inspection/SCInspection.m Sources/Inspection/SCAppActions.m Tests/SCAppActionsTests.m
 run_test SCSystemStorageDiagnosticsTests "$core" Sources/Inspection/SCSystemStorageDiagnostics.m Tests/SCSystemStorageDiagnosticsTests.m
+run_test SCExtraDiagnosticsTests "$core" Sources/Inspection/SCExtraDiagnostics.m Tests/SCExtraDiagnosticsTests.m
 run_test SCStorageTests -DSC_STORAGE_TESTING "$storage" Tests/SCStorageTests.m
 run_test SCVolumeSnapshotsTests "$core" Sources/Analysis/SCVolumeSnapshots.m Tests/SCVolumeSnapshotsTests.m
 run_test SCDeveloperInventoryTests -DSC_METADATA_TESTING "$core" "$metadata" Sources/Analysis/SCDeveloperInventory.m Tests/SCDeveloperInventoryTests.m

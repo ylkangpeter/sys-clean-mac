@@ -32,6 +32,12 @@ FOUNDATION_EXPORT NSDictionary *SCMetadataAnalyze(NSURL *rootURL, SCMetadataMode
 FOUNDATION_EXPORT NSDictionary *_Nullable SCMetadataSpaceBranch(NSDictionary *report,
     NSArray<NSString *> *relativeComponents);
 
+// Render a branch's already-observed type breakdown and bounded largest-file
+// rank. No stat, content read, filesystem traversal, reveal, or cleanup.
+// The details do not depend on which child rows were retained in the tree.
+// Hard-linked objects are counted once in the original scan's observed path.
+FOUNDATION_EXPORT NSString *SCMetadataSpaceDetailsText(NSDictionary *branch);
+
 // Directory-only or recursive ordinary-file metadata listing for custom rules.
 FOUNDATION_EXPORT NSDictionary *SCMetadataAnalyzeFiles(NSURL *rootURL,SCCancellationToken *token,
     NSUInteger minimumMiB,BOOL recursive,SCIssueSink issue);

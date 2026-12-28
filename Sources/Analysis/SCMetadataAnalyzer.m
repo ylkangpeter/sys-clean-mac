@@ -28,6 +28,12 @@ static const NSUInteger SCMetaTreeBranchLimit=4096;
 static const NSUInteger SCMetaTreeRowLimit=12000;
 static const NSUInteger SCMetaTreeChildrenLimit=256;
 static const NSUInteger SCMetaTreePathBudget=4000000;
+// A rank accumulator exists only on the bounded recursion stack. The root
+// always retains its top 100. Retained branch ranks have their own display
+// budget, independent of scan totals and the tree's child-row budget.
+static const NSUInteger SCMetaSpaceRankLimit=100;
+static const NSUInteger SCMetaSpaceRankRowBudget=4000;
+static const NSUInteger SCMetaSpaceRankPathBudget=2000000;
 
 typedef struct { NSUInteger entries,depth,rows,candidates; } MetaLimits;
 typedef struct { uint64_t logical,allocated,files; } MetaTotals;
@@ -62,9 +68,26 @@ typedef struct { uint64_t logical,allocated,files; } MetaTotals;
 @implementation SCMetaScope
 @end
 
+@interface SCMetaSpaceDetail : NSObject
+@property(nonatomic,strong) NSMutableDictionary<NSString *,NSNumber *> *bytes;
+@property(nonatomic,strong) NSMutableDictionary<NSString *,NSNumber *> *counts;
+@property(nonatomic,strong) NSMutableArray<NSDictionary *> *largest;
+@end
+@implementation SCMetaSpaceDetail
+- (instancetype)init {
+    if((self=[super init])){
+        _bytes=[NSMutableDictionary dictionary];
+        _counts=[NSMutableDictionary dictionary];
+        _largest=[NSMutableArray array];
+    }
+    return self;
+}
+@end
+
 @interface SCMetaTreeBranch : NSObject
 @property(nonatomic,strong) NSMutableArray<NSDictionary *> *heap;
 @property(nonatomic) MetaTotals totals;
+@property(nonatomic,copy) NSDictionary *spaceDetail;
 @property(nonatomic) NSUInteger omitted;
 @property(nonatomic) NSUInteger visited;
 @property(nonatomic) NSUInteger skipped;
@@ -105,6 +128,8 @@ typedef struct { uint64_t logical,allocated,files; } MetaTotals;
 @property(nonatomic) NSUInteger treePathUnits;
 @property(nonatomic) NSUInteger treeOmittedBranches;
 @property(nonatomic) NSUInteger treeOmittedRows;
+@property(nonatomic) NSUInteger spaceRankRows;
+@property(nonatomic) NSUInteger spaceRankPathUnits;
 @end
 @implementation SCMetaState
 @end
@@ -510,6 +535,60 @@ static void SCIPushLargest(SCMetaState *s,NSDictionary *row) {
         SCSwap(heap,a,i);i=a;}
 }
 
+// Use the same deterministic size/lexical-path ordering as the main heap,
+// but keep reporting records separate from rows that can authorize reveal or
+// Trash. No identity, metadataScope, or preview flag is emitted here.
+static void SCDetailPush(SCMetaSpaceDetail *detail,NSDictionary *row){
+    NSMutableArray *heap=detail.largest;
+    if(heap.count<SCMetaSpaceRankLimit){
+        NSUInteger i=heap.count;[heap addObject:row];
+        while(i){NSUInteger p=(i-1)/2;if(SCRowSizeCompare(heap[i],heap[p])!=NSOrderedAscending)break;SCSwap(heap,p,i);i=p;}
+        return;
+    }
+    if(SCRowSizeCompare(row,heap[0])!=NSOrderedDescending)return;
+    heap[0]=row;NSUInteger i=0;
+    for(;;){NSUInteger a=i*2+1;if(a>=heap.count)break;NSUInteger b=a+1;
+        if(b<heap.count&&SCRowSizeCompare(heap[b],heap[a])==NSOrderedAscending)a=b;
+        if(SCRowSizeCompare(heap[a],heap[i])!=NSOrderedAscending)break;
+        SCSwap(heap,a,i);i=a;}
+}
+static void SCDetailFile(SCMetaState *state,SCMetaSpaceDetail *detail,NSString *category,
+    NSString *path,MetaTotals item){
+    if(!detail)return;
+    detail.bytes[category]=@(SCAdd(state,[detail.bytes[category] unsignedLongLongValue],item.logical));
+    detail.counts[category]=@(SCAdd(state,[detail.counts[category] unsignedLongLongValue],1));
+    // Avoid building a reporting dictionary for files outside the bounded rank.
+    NSDictionary *smallest=detail.largest.firstObject;
+    if(detail.largest.count>=SCMetaSpaceRankLimit){
+        uint64_t size=[smallest[@"bytes"] unsignedLongLongValue];
+        if(item.logical<size||(item.logical==size&&[path compare:smallest[@"path"]]!=NSOrderedAscending))return;
+    }
+    SCDetailPush(detail,@{@"path":path,@"bytes":@(item.logical),@"allocated":@(item.allocated),@"type":category});
+}
+static void SCDetailMerge(SCMetaState *state,SCMetaSpaceDetail *parent,SCMetaSpaceDetail *child){
+    if(!parent||!child)return;
+    for(NSString *key in child.counts){
+        parent.bytes[key]=@(SCAdd(state,[parent.bytes[key] unsignedLongLongValue],[child.bytes[key] unsignedLongLongValue]));
+        parent.counts[key]=@(SCAdd(state,[parent.counts[key] unsignedLongLongValue],[child.counts[key] unsignedLongLongValue]));
+    }
+    // A child's top N is sufficient to compute the exact top N of all
+    // observed files at the parent, even if that child has no display branch.
+    for(NSDictionary *row in child.largest)SCDetailPush(parent,row);
+}
+static NSDictionary *SCDetailPublish(SCMetaState *state,SCMetaSpaceDetail *detail,BOOL root){
+    if(!detail)return @{};
+    NSArray *ordered=[detail.largest sortedArrayUsingComparator:^NSComparisonResult(NSDictionary *a,NSDictionary *b){return -SCRowSizeCompare(a,b);}];
+    NSMutableArray *retained=[NSMutableArray array];
+    for(NSDictionary *row in ordered){
+        NSUInteger cost=64+2*[row[@"path"] length];
+        if(!root&&(state.spaceRankRows>=SCMetaSpaceRankRowBudget||cost>SCMetaSpaceRankPathBudget-state.spaceRankPathUnits))break;
+        if(!root){state.spaceRankRows++;state.spaceRankPathUnits+=cost;}
+        [retained addObject:row];
+    }
+    return @{@"categoryLogicalBytes":[detail.bytes copy],@"categoryFileCounts":[detail.counts copy],
+        @"largestFiles":[retained copy],@"rankAvailable":@(ordered.count),@"rankLimit":@(SCMetaSpaceRankLimit)};
+}
+
 static NSUInteger SCTreePathCost(NSString *path){
     // Estimate duplicate components, joined path, and dictionary keys. Bound
     // the total independently of row count and individual path-length limits.
@@ -572,7 +651,8 @@ static NSDictionary *SCTreePublish(SCMetaState *s,NSArray<NSDictionary *> *rootR
         published[parts]=@{@"rows":[children copy],@"path":SCJoin(s.scope.path,parts),
             @"relativeComponents":parts,@"logicalBytes":@(branch.totals.logical),
             @"allocatedBytes":@(branch.totals.allocated),@"fileCount":@(branch.totals.files),
-            @"partial":@(branch.partial),@"omitted":@(branch.omitted),@"visited":@(branch.visited),@"skipped":@(branch.skipped)};
+            @"partial":@(branch.partial),@"omitted":@(branch.omitted),@"visited":@(branch.visited),@"skipped":@(branch.skipped),
+            @"spaceDetail":branch.spaceDetail?:@{}};
         SCTreeRegisterRows(s.scope,children);[queue addObjectsFromArray:children];
     }
     NSUInteger built=s.treeBranches.count?s.treeBranches.count-1:0;
@@ -636,7 +716,7 @@ static NSString *SCMetadataCoarseCategory(NSArray<NSString *> *components) {
 }
 
 static MetaTotals SCWalk(SCMetaState *s,NSMutableArray<SCMetaFrame *> *chain,
-    NSArray<NSString *> *parts,NSUInteger depth) {
+    NSArray<NSString *> *parts,NSUInteger depth,SCMetaSpaceDetail *detail) {
     MetaTotals total={0,0,0};
     if(s.stopped||s.token.isCancelled)return total;
     NSString *directory=SCJoin(s.scope.path,parts);
@@ -702,11 +782,13 @@ static MetaTotals SCWalk(SCMetaState *s,NSMutableArray<SCMetaFrame *> *chain,
             [chain addObject:f];
             if(!SCChainStable(chain)){[chain removeLastObject];SCUnsafe(s,path);break;}
             [s.seenDirectories addObject:key];
-            item=SCWalk(s,chain,childParts,depth+1);
+            SCMetaSpaceDetail *childDetail=detail?[SCMetaSpaceDetail new]:nil;
+            item=SCWalk(s,chain,childParts,depth+1,childDetail);
             BOOL stillBound=SCChainStable(chain);
             [chain removeLastObject];
             if(!stillBound){SCUnsafe(s,path);break;}
             if(s.unsafe)break;
+            SCDetailMerge(s,detail,childDetail);
         }else{
             if([s.seenFiles containsObject:key]){SCReport(s,@"broad.issue.alias",path,0,NO);continue;}
             [s.seenFiles addObject:key];
@@ -714,6 +796,7 @@ static MetaTotals SCWalk(SCMetaState *s,NSMutableArray<SCMetaFrame *> *chain,
             NSString *category=SCMetadataCoarseCategory(childParts);
             s.categoryLogicalBytes[category]=@(SCAdd(s,[s.categoryLogicalBytes[category] unsignedLongLongValue],item.logical));
             SCMetadataFileCandidate(s,identity,childParts,item);
+            SCDetailFile(s,detail,category,path,item);
         }
         SCAddTotals(s,&total,item);
         // Space view partitions total by each immediate child subtree and
@@ -727,7 +810,12 @@ static MetaTotals SCWalk(SCMetaState *s,NSMutableArray<SCMetaFrame *> *chain,
     }
     int closeResult=closedir(stream);if(closeResult!=0)SCReport(s,@"broad.issue.enumerate",directory,errno,YES);
     if(!SCChainStable(chain))SCUnsafe(s,directory);
-    if(branch){branch.totals=total;branch.visited=s.visited-beforeVisited;branch.skipped=s.skipped-beforeSkipped;branch.partial=beforeBranchIssues!=s.partialIssues||s.unsafe||s.stopped||s.token.isCancelled;}
+    if(branch){
+        branch.totals=total;branch.visited=s.visited-beforeVisited;branch.skipped=s.skipped-beforeSkipped;
+        branch.partial=beforeBranchIssues!=s.partialIssues||s.unsafe||s.stopped||s.token.isCancelled;
+        // Root is published independently after final identity checks.
+        if(depth>0&&!s.unsafe)branch.spaceDetail=SCDetailPublish(s,detail,NO);
+    }
     return total;
 }
 
@@ -809,6 +897,7 @@ static NSDictionary *SCMetadataRun(NSURL *rootURL,SCMetadataMode mode,SCCancella
     s.heap=[NSMutableArray array];s.groups=[NSMutableDictionary dictionary];s.recursive=recursive;
     s.categoryLogicalBytes=[NSMutableDictionary dictionary];s.treeBranches=[NSMutableDictionary dictionary];
     MetaTotals totals={0,0,0};NSArray *rows=@[];
+    SCMetaSpaceDetail *rootDetail=mode==SCMetadataModeSpace?[SCMetaSpaceDetail new]:nil;
     NSString *selected=[rootURL isKindOfClass:NSURL.class]&&rootURL.isFileURL?rootURL.path:nil;
     NSArray *parts=SCPathParts(selected);
     NSString *scope=parts?SCJoin(@"/",parts):@"";
@@ -844,7 +933,7 @@ static NSDictionary *SCMetadataRun(NSURL *rootURL,SCMetadataMode mode,SCCancella
 #endif
                 s.scope=permit;s.rootDevice=root.identity.st_dev;s.rootFSID=fsid;
                 [s.seenDirectories addObject:SCFileKey(root.identity.st_dev,root.identity.st_ino)];
-                totals=SCWalk(s,chain,@[],0);
+                totals=SCWalk(s,chain,@[],0,rootDetail);
                 if(s.unsafe){totals=(MetaTotals){0,0,0};}
                 else{
                     rows=SCComposeRows(s);
@@ -866,6 +955,7 @@ static NSDictionary *SCMetadataRun(NSURL *rootURL,SCMetadataMode mode,SCCancella
         report[@"rootIdentity"]=s.scope.identity;report[@"rootFilesystemID"]=s.scope.fsid;
         if(mode==SCMetadataModeSpace){
             report[@"spaceTree"]=SCTreePublish(s,rows);
+            report[@"spaceDetail"]=SCDetailPublish(s,rootDetail,YES);
             report[@"treeOmittedRows"]=@(s.treeOmittedRows);
             report[@"treeOmittedBranches"]=@(s.treeOmittedBranches);
         }
@@ -883,7 +973,50 @@ NSDictionary *SCMetadataSpaceBranch(NSDictionary *report,NSArray<NSString *> *re
     if(![report[@"rows"] isKindOfClass:NSArray.class])return nil;
     return @{@"rows":report[@"rows"],@"path":report[@"scope"]?:@"",@"relativeComponents":@[],
         @"logicalBytes":report[@"logicalBytes"]?:@0,@"allocatedBytes":report[@"allocatedBytes"]?:@0,
-        @"fileCount":report[@"uniqueFiles"]?:@0,@"partial":report[@"partial"]?:@YES,@"omitted":report[@"omitted"]?:@0,@"visited":report[@"visited"]?:@0,@"skipped":report[@"skipped"]?:@0};
+        @"fileCount":report[@"uniqueFiles"]?:@0,@"partial":report[@"partial"]?:@YES,@"omitted":report[@"omitted"]?:@0,@"visited":report[@"visited"]?:@0,@"skipped":report[@"skipped"]?:@0,
+        @"spaceDetail":report[@"spaceDetail"]?:@{}};
+}
+
+NSString *SCMetadataSpaceDetailsText(NSDictionary *branch){
+    NSDictionary *detail=[branch[@"spaceDetail"] isKindOfClass:NSDictionary.class]?branch[@"spaceDetail"]:nil;
+    NSDictionary *bytes=detail[@"categoryLogicalBytes"],*counts=detail[@"categoryFileCounts"];
+    NSArray *rank=detail[@"largestFiles"];
+    if(![bytes isKindOfClass:NSDictionary.class]||![counts isKindOfClass:NSDictionary.class]||
+       ![rank isKindOfClass:NSArray.class])return SCL(@"space.details.unavailable");
+    uint64_t total=[branch[@"logicalBytes"] unsignedLongLongValue];
+    NSArray *keys=@[@"images",@"video",@"audio",@"documents",@"apps",@"archive",@"other"];
+    NSDictionary *names=@{@"images":SCL(@"volume.category.images"),@"video":SCL(@"volume.category.video"),
+        @"audio":SCL(@"volume.category.audio"),@"documents":SCL(@"volume.category.documents"),
+        @"apps":SCL(@"volume.category.apps"),@"archive":SCL(@"volume.category.archive"),@"other":SCL(@"volume.category.other")};
+    keys=[keys sortedArrayUsingComparator:^NSComparisonResult(NSString *a,NSString *b){
+        NSComparisonResult c=[(bytes[b]?:@0) compare:(bytes[a]?:@0)];
+        return c==NSOrderedSame?[a compare:b]:c;
+    }];
+    NSMutableArray<NSString *> *lines=[NSMutableArray arrayWithObjects:SCL(@"space.details.types"),SCL(@"space.details.method"),
+        [NSString stringWithFormat:SCL(@"space.details.totals"),SCFormatBytes(@(total)),branch[@"fileCount"]?:@0],nil];
+    if([branch[@"partial"] boolValue])[lines addObject:SCL(@"space.details.partial")];
+    [lines addObject:@""];
+    for(NSString *key in keys){
+        uint64_t size=[bytes[key] unsignedLongLongValue],count=[counts[key] unsignedLongLongValue];
+        if(!count&&!size)continue;
+        double share=total?100.0*(double)((long double)size/total):0;
+        [lines addObject:[NSString stringWithFormat:SCL(@"space.details.type_line"),names[key],SCFormatBytes(@(size)),@(count),share]];
+    }
+    if(![branch[@"fileCount"] unsignedLongLongValue])[lines addObject:SCL(@"space.details.empty")];
+    NSUInteger available=[detail[@"rankAvailable"] unsignedIntegerValue],limit=[detail[@"rankLimit"] unsignedIntegerValue];
+    [lines addObjectsFromArray:@[@"",SCL(@"space.details.rank"),
+        [NSString stringWithFormat:SCL(@"space.details.rank_note"),(unsigned long)rank.count,(unsigned long)available,(unsigned long)limit]]];
+    if(rank.count<available)[lines addObject:SCL(@"space.details.rank_limited")];
+    if(!available)[lines addObject:SCL(@"space.details.empty")];
+    // Display full observed paths for clarity; these are not clickable or
+    // executable and carry no in-process authorization.
+    NSUInteger i=0;
+    for(NSDictionary *file in rank){
+        if(++i>SCMetaSpaceRankLimit)break;
+        [lines addObject:[NSString stringWithFormat:SCL(@"space.details.rank_line"),(unsigned long)i,
+            SCFormatBytes(file[@"bytes"]),names[file[@"type"]]?:names[@"other"],file[@"path"]?:@""]];
+    }
+    return [lines componentsJoinedByString:@"\n"];
 }
 
 NSDictionary *SCMetadataAnalyze(NSURL *rootURL,SCMetadataMode mode,SCCancellationToken *token,

@@ -125,12 +125,28 @@ static void Run(void) {
     CHECK(!SCMetadataSpaceBranch(space,@[@"escape-link"]));
     CHECK(!SCMetadataSpaceBranch(space,@[@"System",@"Videos",@"largest.bin"]));
     CHECK([space[@"contentReadBytes"] unsignedLongLongValue]==0);
+    NSDictionary *rootDetail=rootBranch[@"spaceDetail"];
+    NSDictionary *nestedDetail=videoBranch[@"spaceDetail"];
+    CHECK([rootDetail[@"categoryLogicalBytes"][@"other"] unsignedLongLongValue]==known);
+    CHECK([rootDetail[@"categoryFileCounts"][@"other"] unsignedIntegerValue]==5);
+    CHECK([rootDetail[@"largestFiles"] count]==5);
+    CHECK([rootDetail[@"largestFiles"][0][@"path"] hasSuffix:@"/System/Videos/largest.bin"]);
+    CHECK([nestedDetail[@"categoryLogicalBytes"][@"other"] unsignedLongLongValue]==4*M);
+    CHECK([nestedDetail[@"categoryFileCounts"][@"other"] unsignedIntegerValue]==1);
+    CHECK([nestedDetail[@"largestFiles"] count]==1);
+    NSDictionary *ranked=nestedDetail[@"largestFiles"][0];
+    CHECK(!ranked[@"identity"]&&!ranked[@"metadataScope"]&&!ranked[@"preview"]);
+    CHECK(!SCMetadataRowCanReveal(ranked)&&!SCMetadataRowCanReview(ranked,@[]));
+    CHECK([SCMetadataSpaceDetailsText(rootBranch) containsString:SCL(@"space.details.partial")]);
+    CHECK([SCMetadataSpaceDetailsText(videoBranch) containsString:@"largest.bin"]);
+    CHECK([SCMetadataSpaceDetailsText(@{}) isEqual:SCL(@"space.details.unavailable")]);
 
     // A tree display cap must not falsify a complete root's observed totals.
     // This unrelated fixture has one root child but five nested child files.
     int treeRoot=Dir(fixture,"TreeBound");NEED(treeRoot>=0);
     int treeChild=Dir(treeRoot,"Child");NEED(treeChild>=0);
-    for(int i=1;i<=5;i++){char name[24];snprintf(name,sizeof name,"file%d.bin",i);int fd=File(treeChild,name,i*128,(unsigned char)i);NEED(fd>=0);close(fd);}
+    const char *detailFiles[]={"image.png","video.mov","document.pdf","audio.wav","file5.bin"};
+    for(int i=1;i<=5;i++){int fd=File(treeChild,detailFiles[i-1],i*128,(unsigned char)i);NEED(fd>=0);close(fd);}
     NSString *treePath=[[base stringByDeletingLastPathComponent] stringByAppendingPathComponent:@"TreeBound"];
     NSURL *treeURL=[NSURL fileURLWithPath:treePath isDirectory:YES];
     NSDictionary *treeReport=SCMetadataTestAnalyze(treeURL,SCMetadataModeSpace,[SCCancellationToken new],0,issue,1000,64,2,200);
@@ -140,6 +156,34 @@ static void Run(void) {
     CHECK(childTree&&[childTree[@"omitted"] unsignedIntegerValue]==3&&![childTree[@"partial"] boolValue]);
     CHECK([childTree[@"rows"] count]==2&&[childTree[@"rows"][0][@"name"] isEqual:@"file5.bin"]);
     CHECK([childTree[@"logicalBytes"] unsignedLongLongValue]==15*128&&[treeReport[@"contentReadBytes"] unsignedLongLongValue]==0);
+    NSDictionary *childDetail=childTree[@"spaceDetail"],*typeBytes=childDetail[@"categoryLogicalBytes"],*typeCounts=childDetail[@"categoryFileCounts"];
+    CHECK([typeBytes[@"images"] unsignedLongLongValue]==128);
+    CHECK([typeBytes[@"video"] unsignedLongLongValue]==256);
+    CHECK([typeBytes[@"documents"] unsignedLongLongValue]==384);
+    CHECK([typeBytes[@"audio"] unsignedLongLongValue]==512);
+    CHECK([typeBytes[@"other"] unsignedLongLongValue]==640);
+    CHECK([typeCounts[@"images"] unsignedIntegerValue]==1&&[typeCounts[@"documents"] unsignedIntegerValue]==1);
+    CHECK([childDetail[@"largestFiles"] count]==5&&[childDetail[@"largestFiles"][4][@"path"] hasSuffix:@"/image.png"]);
+    CHECK([SCMetadataSpaceDetailsText(childTree) containsString:SCL(@"volume.category.images")]);
+    CHECK([SCMetadataSpaceDetailsText(childTree) containsString:@"image.png"]);
+    // Display rows and rank limits are independent; all observed files still
+    // contribute to category statistics, even when the top-100 rank is full.
+    for(int i=1;i<=120;i++){
+        char name[24];snprintf(name,sizeof name,"rank-%03d.txt",i);
+        int fd=File(treeChild,name,1024+i,(unsigned char)i);NEED(fd>=0);close(fd);
+    }
+    NSDictionary *rankReport=SCMetadataTestAnalyze(treeURL,SCMetadataModeSpace,[SCCancellationToken new],0,issue,1000,64,2,200);
+    NSDictionary *rankRoot=SCMetadataSpaceBranch(rankReport,@[])[@"spaceDetail"];
+    NSDictionary *rankChild=SCMetadataSpaceBranch(rankReport,@[@"Child"])[@"spaceDetail"];
+    CHECK(![rankReport[@"partial"] boolValue]&&[rankReport[@"treeOmittedRows"] unsignedIntegerValue]==123);
+    CHECK([rankRoot[@"largestFiles"] count]==100&&[rankRoot[@"rankAvailable"] unsignedIntegerValue]==100);
+    CHECK([rankChild[@"largestFiles"] count]==100);
+    CHECK([rankRoot[@"largestFiles"][0][@"path"] hasSuffix:@"rank-120.txt"]);
+    CHECK([rankRoot[@"largestFiles"][99][@"path"] hasSuffix:@"rank-021.txt"]);
+    CHECK([rankChild[@"largestFiles"] isEqual:rankRoot[@"largestFiles"]]);
+    CHECK([rankRoot[@"categoryFileCounts"][@"documents"] unsignedIntegerValue]==121);
+    CHECK([rankRoot[@"categoryLogicalBytes"][@"documents"] unsignedLongLongValue]==384+120*1024+120*121/2);
+    CHECK([rankReport[@"contentReadBytes"] unsignedLongLongValue]==0);
     close(treeChild);close(treeRoot);
 
     NSDictionary *large=SCMetadataAnalyze(url,SCMetadataModeLargeFiles,token,1,issue);

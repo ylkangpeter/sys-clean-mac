@@ -27,7 +27,7 @@
 "parity.save_snapshot" = "保存快照…";
 "parity.compare_snapshot" = "比较快照…";
 "parity.save_snapshot_title" = "保存本地空间快照？";
-"parity.save_snapshot_message" = "在应用私有本地存储中保存选定范围路径、有限数量的一级文件夹和文件名、汇总字节数、覆盖情况及时间戳。名称及路径可能含个人信息。不保存文件内容，不上传。";
+"parity.save_snapshot_message" = "在应用私有本地存储中保存选定范围路径、根目录以及完整深层目录观察中有限数量的文件夹和文件名、汇总字节数、覆盖情况及时间戳。名称及路径可能含个人信息。不保存文件内容，不上传。";
 "parity.save_snapshot_done" = "空间快照已在本地保存。";
 "parity.compare_title" = "选择基准快照";
 "parity.compare_message" = "仅相同且已验证的文件系统范围、覆盖完整的快照才可比较。";
