@@ -14,7 +14,16 @@ static NSColor *UsageColor(NSUInteger index){
     switch(index){
         case 0:return NSColor.systemBlueColor;
         case 1:return NSColor.systemOrangeColor;
-        default:return NSColor.quaternaryLabelColor;
+        default:{
+            // Quaternary label ink is intentionally translucent. Filling the
+            // native chart with it can leave a transparent strip in the
+            // backing image (seen as black by PNG viewers). Resolve the
+            // semantic colors against the card's background instead.
+            NSColor *background=[NSColor.controlBackgroundColor colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+            NSColor *label=[NSColor.labelColor colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+            NSColor *neutral=[background blendedColorWithFraction:0.15 ofColor:label];
+            return [neutral colorWithAlphaComponent:1.0]?:NSColor.grayColor;
+        }
     }
 }
 @interface SCVolumeBar : NSView
