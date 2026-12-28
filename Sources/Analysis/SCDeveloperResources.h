@@ -12,5 +12,7 @@ FOUNDATION_EXPORT NSArray<NSDictionary *> *SCTestDockerRows(NSDictionary *data);
 FOUNDATION_EXPORT NSString * _Nullable SCTestDockerDeleteEndpoint(NSDictionary *row);
 FOUNDATION_EXPORT BOOL SCTestDockerSameCandidate(NSDictionary *before,NSDictionary *after);
 FOUNDATION_EXPORT NSArray<NSDictionary *> * _Nullable SCTestVBoxDependencies(NSData *data);
+// Isolated fixture seam: production never accepts caller-selected socket paths.
+FOUNDATION_EXPORT NSDictionary * _Nullable SCTestDockerResolveSocket(NSString *home,NSString *physical,NSString *alias,NSString *requested);
 #endif
 NS_ASSUME_NONNULL_END

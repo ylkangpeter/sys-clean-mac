@@ -8,6 +8,7 @@
 #include <string.h>
 #include <fcntl.h>
 #include <math.h>
+#include <limits.h>
 #include <poll.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -29,12 +30,28 @@ static BOOL Hex(NSString *s,BOOL image){
 }
 static BOOL VolumeName(NSString *s){return s.length>0&&s.length<=255&&[s rangeOfCharacterFromSet:[[NSCharacterSet characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-"] invertedSet]].location==NSNotFound&&![s hasPrefix:@"."]&&![s hasPrefix:@"-"];}
 
+// A validation-only lexical split. NSString's stringByStandardizingPath
+// consults the filesystem and can strip a valid /private prefix. In
+// particular, /private/var/run is quite distinct from opening the /var
+// symlink. Reject malformed input; never normalize or resolve it.
+static NSArray<NSString *> *BoundComponents(NSString *path){
+    if(![path isKindOfClass:NSString.class]||![path hasPrefix:@"/"]||
+       path.length<2||![path canBeConvertedToEncoding:NSUTF8StringEncoding]||
+       [path lengthOfBytesUsingEncoding:NSUTF8StringEncoding]>=PATH_MAX||
+       [path rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location!=NSNotFound)return nil;
+    NSArray<NSString *> *parts=[path componentsSeparatedByString:@"/"];
+    for(NSUInteger i=1;i<parts.count;i++){
+        NSString *part=parts[i];
+        if(!part.length||[part isEqual:@"."]||[part isEqual:@".."]||
+           [part lengthOfBytesUsingEncoding:NSUTF8StringEncoding]>NAME_MAX||!part.fileSystemRepresentation)return nil;
+    }
+    return parts;
+}
 // Each directory component must be an actual directory on the local filesystem.
 // This is not an atomic authorization: a same-UID process can still race path
 // inspection. Docker's own no-force conflict checks are required separately.
 static int OpenBound(NSString *path,BOOL directory,struct stat *observed){
-    if(!path.length||![path hasPrefix:@"/"]||![path isEqual:path.stringByStandardizingPath])return -1;
-    NSArray *parts=path.pathComponents;if(parts.count<2)return -1;
+    NSArray<NSString *> *parts=BoundComponents(path);if(!parts)return -1;
     int fd=open("/",O_RDONLY|O_DIRECTORY|O_CLOEXEC);
     for(NSUInteger i=1;fd>=0&&i<parts.count;i++){
         NSString *part=parts[i];BOOL final=i+1==parts.count;
@@ -221,20 +238,61 @@ static void AddVM(NSMutableArray *rows,NSString *home,SCCancellationToken *token
     }
 }
 
-// Fixed local Docker Unix socket. Never follow a configured remote host. A
-// standard Docker Desktop compatibility symlink is not necessary: the real
-// per-account socket is tried first. A root-owned system socket is accepted
-// only if its final component is itself a socket.
+// The only production paths are Docker Desktop's per-user socket and
+// /private/var/run/docker.sock, the physical spelling of /var/run/docker.sock.
+// Docker documents a compatibility link from the latter to the former:
+// https://docs.docker.com/desktop/setup/install/mac-permission-requirements/
+// No use of environment, context settings, arbitrary paths, general realpath,
+// or arbitrary symbolic links. Connect only to a nofollow-verified socket.
+static int SocketParent(NSString *path,NSString **leaf){
+    NSArray<NSString *> *parts=BoundComponents(path);
+    if(parts.count<3)return -1;
+    NSString *parent=[[parts subarrayWithRange:NSMakeRange(0,parts.count-1)] componentsJoinedByString:@"/"];
+    int fd=OpenBound(parent,YES,NULL);if(fd>=0&&leaf)*leaf=parts.lastObject;
+    return fd;
+}
+static BOOL SocketOwner(struct stat s){return s.st_uid==getuid()||s.st_uid==0;}
 static BOOL SocketStat(NSString *path,struct stat *out){
-    NSString *parent=path.stringByDeletingLastPathComponent;int fd=OpenBound(parent,YES,NULL);if(fd<0)return NO;
-    struct stat s;BOOL ok=fstatat(fd,path.lastPathComponent.fileSystemRepresentation,&s,AT_SYMLINK_NOFOLLOW)==0&&S_ISSOCK(s.st_mode)&&(s.st_uid==getuid()||s.st_uid==0);
+    NSString *leaf=nil;int fd=SocketParent(path,&leaf);if(fd<0)return NO;
+    struct stat s;BOOL ok=fstatat(fd,leaf.fileSystemRepresentation,&s,AT_SYMLINK_NOFOLLOW)==0&&S_ISSOCK(s.st_mode)&&SocketOwner(s);
     close(fd);if(ok&&out)*out=s;return ok;
 }
+static NSString *UserDockerSocket(NSString *home){
+    return BoundComponents(home)?[home stringByAppendingString:@"/.docker/run/docker.sock"]:nil;
+}
+static NSString *ResolveDockerSocket(NSString *home,NSString *systemPhysical,NSString *systemAlias,NSString *requested,struct stat *out){
+    NSString *user=UserDockerSocket(home);if(!user||!BoundComponents(requested))return nil;
+    if([requested isEqual:user])return SocketStat(user,out)?user:nil;
+    if(![requested isEqual:systemPhysical]&&![requested isEqual:systemAlias])return nil;
+    // Map only the exact documented alias to the physical constant. The
+    // alias path itself is never opened or resolved (no /var traversal).
+    NSString *leaf=nil;int fd=SocketParent(systemPhysical,&leaf);if(fd<0)return nil;
+    struct stat observed;BOOL found=fstatat(fd,leaf.fileSystemRepresentation,&observed,AT_SYMLINK_NOFOLLOW)==0&&SocketOwner(observed);
+    if(found&&S_ISSOCK(observed.st_mode)){
+        close(fd);if(out)*out=observed;return systemPhysical;
+    }
+    // Permit one compatibility link ONLY when its exact link bytes are the
+    // allowlisted current user's physical socket path. No relative links,
+    // path normalization, fallback chains, arbitrary aliases or traversal.
+    const char *expected=user.fileSystemRepresentation;char target[PATH_MAX];struct stat after;BOOL matches=NO;
+    if(found&&S_ISLNK(observed.st_mode)&&expected){
+        ssize_t n=readlinkat(fd,leaf.fileSystemRepresentation,target,sizeof target);
+        matches=n>=0&&(size_t)n<sizeof target&&(size_t)n==strlen(expected)&&memcmp(target,expected,(size_t)n)==0&&
+            fstatat(fd,leaf.fileSystemRepresentation,&after,AT_SYMLINK_NOFOLLOW)==0&&
+            S_ISLNK(after.st_mode)&&after.st_dev==observed.st_dev&&after.st_ino==observed.st_ino&&after.st_uid==observed.st_uid&&
+            after.st_ctimespec.tv_sec==observed.st_ctimespec.tv_sec&&after.st_ctimespec.tv_nsec==observed.st_ctimespec.tv_nsec;
+    }
+    close(fd);
+    // Return the verified user socket itself. No connection uses the link,
+    // so later replacement of the compatibility link cannot retarget it.
+    return matches&&SocketStat(user,out)?user:nil;
+}
 static NSString *SocketPath(NSString *home,struct stat *out){
-    if(getuid()==0||getuid()!=geteuid())return nil;
-    NSString *p=[home stringByAppendingPathComponent:@".docker/run/docker.sock"];
-    if(SocketStat(p,out))return p;
-    p=@"/private/var/run/docker.sock";return SocketStat(p,out)?p:nil;
+    if(getuid()==0||getuid()!=geteuid()||![home isEqual:SCCurrentHome()])return nil;
+    NSString *physical=@"/private/var/run/docker.sock",*alias=@"/var/run/docker.sock",*user=UserDockerSocket(home);
+    if(!user)return nil;
+    NSString *socket=ResolveDockerSocket(home,physical,alias,user,out);
+    return socket?:ResolveDockerSocket(home,physical,alias,alias,out);
 }
 static NSDictionary *SocketIdentity(struct stat st){return @{@"device":@((uint64_t)st.st_dev),@"inode":@((uint64_t)st.st_ino),@"owner":@((uint64_t)st.st_uid)};}
 static BOOL SocketMatches(NSString *path,NSDictionary *expected){struct stat current;return SocketStat(path,&current)&&[SocketIdentity(current) isEqual:expected];}
@@ -510,4 +568,8 @@ NSArray *SCTestDockerRows(NSDictionary *data){return DockerRows(data);}
 NSString *SCTestDockerDeleteEndpoint(NSDictionary *row){return DeleteEndpoint(row);}
 BOOL SCTestDockerSameCandidate(NSDictionary *before,NSDictionary *after){return SameCandidate(before,after);}
 NSArray<NSDictionary *> *SCTestVBoxDependencies(NSData *data){return VBoxDependencies(data);}
+NSDictionary *SCTestDockerResolveSocket(NSString *home,NSString *physical,NSString *alias,NSString *requested){
+    struct stat observed;NSString *path=ResolveDockerSocket(home,physical,alias,requested,&observed);
+    return path?@{@"path":path,@"identity":SocketIdentity(observed)}:nil;
+}
 #endif

@@ -1,14 +1,48 @@
 // Exercise real AppKit layout and controller state without loading private records.
 #import "SCStorage.h"
 #import "SCStorageWindowController.h"
+#import "SCIndex.h"
+#import "SCLanguage.h"
 #include <assert.h>
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+// Inject only a synthetic index generation at the real controller entry
+// point. SCIndexTests independently exercise real SQLite/traversal status.
+// Never open the test account's protection store or native history here.
+static SCIndexScanStatus FixtureIndexStatus;
+static BOOL FixtureIndexQueryFailed;
+static NSDictionary *FixtureIndexQuery(SCIndexScanStatus expected,NSUInteger offset,NSString *query){
+    if(FixtureIndexQueryFailed||!SCIndexStatusCanBrowse(expected))return nil;
+    NSMutableArray *matches=[NSMutableArray array];
+    for(NSUInteger i=0;i<205;i++){
+        NSString *name=[NSString stringWithFormat:@"file%03lu",(unsigned long)i];
+        if(query.length&&[name rangeOfString:query options:NSCaseInsensitiveSearch].location==NSNotFound)continue;
+        [matches addObject:@{@"name":name,@"path":[@"/example/" stringByAppendingString:name],@"bytes":@1,@"preview":@NO}];
+    }
+    NSUInteger count=matches.count;
+    NSArray *page=offset<count?[matches subarrayWithRange:NSMakeRange(offset,MIN((NSUInteger)200,count-offset))]:@[];
+    return @{@"count":@(count),@"rows":page,@"summary":@{}};
+}
+static NSArray *FixtureIndexScan(NSURL *directory,SCCancellationToken *token,NSArray *protections,SCIndexScanStatus *status,void (^issue)(NSString *)){
+    (void)directory;(void)token;(void)protections;
+    *status=FixtureIndexStatus;
+    // Deliberately vary human text independently of the typed status.
+    if(status->completion!=SCIndexCompletionComplete)issue(SCBilingual(@"[覆盖受限] 测试文本",@"[Incomplete] Synthetic diagnostic"));
+    return FixtureIndexQuery(*status,0,@"")[@"rows"]?:@[];
+}
 #define SCLoadSavedProtections() (@[@"name:*.backup"])
+#define SCLoadProtections() (@[])
+#define SCAppendHistory(entry,error) ((void)(entry),(void)(error),YES)
+#define SCIndexScanWithStatus(dir,token,policy,status,issue) FixtureIndexScan(dir,token,policy,status,issue)
+#define SCIndexQuery(status,offset,query) FixtureIndexQuery(status,offset,query)
 #define SCReadHistory(error) ((void)(error), @[@{@"page":@"系统清理",@"count":@1}])
 #import "../Sources/UI/SCMainWindowController.m"
 #undef SCLoadSavedProtections
+#undef SCLoadProtections
+#undef SCAppendHistory
+#undef SCIndexScanWithStatus
+#undef SCIndexQuery
 #undef SCReadHistory
 
 static BOOL PrimaryVisible(NSBitmapImageRep *bm,NSView *root,NSTextField *heading,BOOL dark){
@@ -93,6 +127,50 @@ static void CapturePrimarySamples(SCMainWindowController *controller){
     assert(SCSetLanguagePreference(original));
 }
 
+static BOOL WaitForIndexUI(BOOL (^condition)(void)){
+    NSDate *deadline=[NSDate dateWithTimeIntervalSinceNow:5];
+    while(!condition()&&deadline.timeIntervalSinceNow>0)
+        [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.02]];
+    return condition();
+}
+static void TestIndexPaging(SCMainWindowController *controller){
+    NSString *before=SCLanguagePreference();
+    for(NSString *lang in @[SCLanguageEnglish,SCLanguageChinese]){
+        assert(SCSetLanguagePreference(lang));
+        for(NSNumber *completion in @[@(SCIndexCompletionLimited),@(SCIndexCompletionPartial)]){
+            FixtureIndexStatus=(SCIndexScanStatus){.completion=completion.unsignedIntegerValue,.excluded=1,
+                .unavailable=[completion unsignedIntegerValue]==SCIndexCompletionPartial?1:0,
+                .totalIndexed=205,.totalKnown=YES,.committed=YES};
+            FixtureIndexQueryFailed=NO;
+            controller.page=@"全盘索引";[controller loadPage];
+            [controller startScanDirectory:[NSURL fileURLWithPath:@"/example"]];
+            assert(WaitForIndexUI(^BOOL{return !controller.busy&&controller.indexReady&&controller.indexCount==205;}));
+            assert(controller.rows.count==200&&controller.next.enabled&&!controller.previous.enabled&&controller.preview.hidden);
+            assert(controller.partial==([completion unsignedIntegerValue]==SCIndexCompletionPartial));
+            [controller changeIndexPage:controller.next];
+            assert(WaitForIndexUI(^BOOL{return controller.offset==200&&controller.rows.count==5;}));
+            assert(controller.previous.enabled&&!controller.next.enabled);
+            // Search after a partial scan uses all 205 indexed entries, not
+            // only the 5 presently shown or the first 200.
+            controller.search.stringValue=@"file204";
+            [controller controlTextDidChange:[NSNotification notificationWithName:NSControlTextDidChangeNotification object:controller.search]];
+            assert(WaitForIndexUI(^BOOL{return controller.indexCount==1&&controller.rows.count==1;}));
+            assert([controller.rows.firstObject[@"name"] isEqual:@"file204"]);
+            FixtureIndexQueryFailed=YES;
+            [controller changeIndexPage:nil];
+            assert(WaitForIndexUI(^BOOL{return !controller.indexReady;}));
+            assert(!controller.rows.count&&!controller.next.enabled&&!controller.previous.enabled&&controller.partial);
+        }
+        for(NSNumber *completion in @[@(SCIndexCompletionFailed),@(SCIndexCompletionCancelled)]){
+            FixtureIndexQueryFailed=NO;FixtureIndexStatus=(SCIndexScanStatus){.completion=completion.unsignedIntegerValue};
+            controller.page=@"全盘索引";[controller loadPage];
+            [controller startScanDirectory:[NSURL fileURLWithPath:@"/example"]];
+            assert(WaitForIndexUI(^BOOL{return !controller.busy;}));
+            assert(!controller.indexReady&&!controller.rows.count&&controller.partial&&!controller.next.enabled);
+        }
+    }
+    assert(SCSetLanguagePreference(before));
+}
 int main(void){@autoreleasepool{
     [NSApplication sharedApplication];
     SCMainWindowController *controller=[SCMainWindowController new];
@@ -127,6 +205,7 @@ int main(void){@autoreleasepool{
     [controller filter:nil];
     [controller.table selectRowIndexes:[NSIndexSet indexSetWithIndex:0] byExtendingSelection:NO];
     [controller updateControls];assert(controller.preview.hidden&&!controller.tools.hidden&&controller.tools.enabled);
+    TestIndexPaging(controller);
     controller.busy=YES;[controller updateControls];
     assert(!controller.tools.enabled&&!controller.scan.enabled&&!controller.locate.enabled);
     // The two live controllers share one language preference and refuse a

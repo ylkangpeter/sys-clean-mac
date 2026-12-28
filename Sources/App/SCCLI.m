@@ -42,10 +42,11 @@ static NSArray *PublicRows(NSArray *rows){
     }
     return out;
 }
-static int Report(NSArray *rows,NSArray *issues,BOOL json,NSString *mode,int status){
+static int ReportWithDetails(NSArray *rows,NSArray *issues,BOOL json,NSString *mode,int status,NSDictionary *details){
     NSArray *items=PublicRows(rows);
     if(json){
-        NSDictionary *result=@{@"mode":mode,@"items":items,@"issues":issues,@"exitCode":@(status)};
+        NSMutableDictionary *result=[@{@"mode":mode,@"items":items,@"issues":issues,@"exitCode":@(status)} mutableCopy];
+        if(details)[result addEntriesFromDictionary:details];
         NSData *data=[NSJSONSerialization dataWithJSONObject:result options:0 error:NULL];
         if(!data||fwrite(data.bytes,1,data.length,stdout)!=data.length)return 1;
         putchar('\n');
@@ -59,6 +60,19 @@ static int Report(NSArray *rows,NSArray *issues,BOOL json,NSString *mode,int sta
         }
     }
     return status;
+}
+static int Report(NSArray *rows,NSArray *issues,BOOL json,NSString *mode,int status){
+    return ReportWithDetails(rows,issues,json,mode,status,nil);
+}
+static NSString *IndexCompletionCode(SCIndexScanStatus status){
+    switch(status.completion){
+        case SCIndexCompletionComplete:return @"complete";
+        case SCIndexCompletionLimited:return @"limited";
+        case SCIndexCompletionPartial:return @"partial";
+        case SCIndexCompletionCancelled:return @"cancelled";
+        case SCIndexCompletionFailed:return @"failed";
+    }
+    return @"failed";
 }
 int SCCommand(NSArray<NSString *> *args){
     if(args.count==1&&[args[0] isEqual:@"--help"])return Usage(0);
@@ -183,8 +197,9 @@ int SCCommand(NSArray<NSString *> *args){
     if(!p)return Report(@[],@[@"Protection settings unavailable."],json,@"error",1);
     SCCancellationToken *token=[SCCancellationToken new];
     NSMutableArray *issues=[NSMutableArray array];__block BOOL partial=NO;
+    BOOL indexTask=[choice isEqual:@"index"]&&!rule;
     SCIssueSink issue=^(NSString *message){
-        if(SCIsIncompleteIssue(message)||[message hasPrefix:@"[覆盖受限]"])partial=YES;
+        if(!indexTask&&(SCIsIncompleteIssue(message)||[message hasPrefix:@"[覆盖受限]"]))partial=YES;
         if(issues.count<300)[issues addObject:message];
     };
     NSUserDefaults *prefs=NSUserDefaults.standardUserDefaults;
@@ -199,8 +214,9 @@ int SCCommand(NSArray<NSString *> *args){
         if(![SCLoadProtections() isEqual:p])return 3;
         return Report(matched,issues,json,@"rule-preview",partial?3:0);
     }
+    SCIndexScanStatus indexStatus={.completion=SCIndexCompletionFailed};
     NSArray *rows=apple?SCAppleInspect(page,token,p,issue):
-        [choice isEqual:@"index"]?SCIndexScan(dir?:[NSURL fileURLWithPath:@"/"],token,p,issue):
+        indexTask?SCIndexScanWithStatus(dir?:[NSURL fileURLWithPath:@"/"],token,p,&indexStatus,issue):
         [choice isEqual:@"developer"]?SCDeveloperInspect(dir,token,p,issue):
         [SCSpecialPages() containsObject:page]?SCSpecialScan(page,dir,token,p,issue):
         inspect?SCInspect(page,token,p,issue):folder?
@@ -208,9 +224,15 @@ int SCCommand(NSArray<NSString *> *args){
         SCAnalyze(page,token,p,large,dup,issue);
     if(![SCLoadProtections() isEqual:p])return Report(@[],@[@"Protection settings changed."],json,@"error",1);
     if(scan){
-        if([choice isEqual:@"index"]&&(!partial||rows.count)){
-            NSUInteger total=SCIndexCount(@"");
-            [issues addObject:[NSString stringWithFormat:@"Index contains %lu items. Showing first %lu.",(unsigned long)total,(unsigned long)rows.count]];
+        if(indexTask){
+            BOOL published=SCIndexStatusCanBrowse(indexStatus);
+            NSUInteger total=published?indexStatus.totalIndexed:0;
+            if(published)[issues addObject:[NSString stringWithFormat:SCBilingual(@"索引包含 %lu 项，展示前 %lu 项。",@"Index contains %lu items. Showing first %lu."),(unsigned long)total,(unsigned long)rows.count]];
+            NSDictionary *details=@{@"indexStatus":IndexCompletionCode(indexStatus),@"indexCommitted":@(indexStatus.committed),@"indexBrowsable":@(published),
+                @"excluded":@(indexStatus.excluded),@"unavailable":@(indexStatus.unavailable),@"totalIndexed":@(total)};
+            // Limited and partial are explicitly non-complete even though
+            // their newly committed read-only inventory may be browsed.
+            return ReportWithDetails(published?rows:@[],issues,json,choice,indexStatus.completion==SCIndexCompletionComplete?0:3,details);
         }
         return Report(rows,issues,json,choice,partial?3:0);
     }

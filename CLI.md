@@ -33,6 +33,7 @@ app=build/SysCleanMac.app/Contents/MacOS/SysCleanMac
 | index、system-data | 本地磁盘索引、系统数据估算 |
 
 另有[只读命令](CLI_READONLY.md)。使用 --target=、--category= 或 --fixed-scope 的双横线命令由只读解析器处理，不能执行清理。原有 --scan 和 --clean 搭配位置分类、--directory、--file 或 --rule 的用法仍由清理解析器处理。新脚本建议使用 scan 和 clean。JSON 包含 mode、items、issues、exitCode。index 将更新本地索引，仅输出首批 200 项，完整分页在界面中查看。索引更新需要遍历元数据。相似图片仅供复核。
+索引 JSON 另有语言无关的 `indexStatus`（`complete`、`limited`、`partial`、`failed`、`cancelled`）、`indexCommitted`、`indexBrowsable`、`excluded`、`unavailable` 和 `totalIndexed` 字段。`limited` 表示按范围排除，`partial` 表示有无法取得的元数据；两者退出码均保持 3，但成功提交的只读结果可在界面分页、搜索。失败、取消、索引已清除或已被其他范围重新索引时不会展示旧索引冒充当前结果。正常完整扫描退出码 0。
 
 普通清理只允许 cleanup、large、duplicates 和 dev。旧式明确选择 duplicates 会读取符合资格的同大小候选字节；新版 --duplicates --target=... 默认仅元数据，需显式 --verify-content 才读取内容。重复传入 --file 可指定多个文件。默认仅预览，传入 --yes 才会移入废纸篓。运行前核对匹配路径。退出码 0 为正常完成，1 为存储或输出失败，2 为参数或终端条件不符，3 为拒绝、取消、覆盖不足或操作未全部完成。存在普通跳过项时请查看 issues。
 
@@ -44,7 +45,7 @@ trash preview 只显示当前可核验清单。trash delete --file 需要指定�
 
 本节旧格式快照按目录区分，省略目录使用默认范围；该格式只含路径统计，不与[根和卷身份核验快照](CLI_READONLY.md)混合比较。compare 比较最新两份已存记录，传入 --days N 时以最新快照为准查找至少 N 天前的基准。缺少基准返回 3。JSON 的 previousBytes 和 bytes 分别为之前和当前的大小。scan 或 clean 加 --rule 只预览唯一匹配的已保存规则，不能和 --yes、--file、--directory 或分类组合。
 
-在快捷指令的“打开 URL”动作中使用 `sysclean://scan/quick`、`sysclean://scan/space`、`sysclean://scan/full` 或 `sysclean://scan/developer`，分别请求快速扫描、空间分析、全盘索引或开发环境检查。应用会先显示确认，取消不开始扫描。入口不接受额外参数，忙碌时忽略请求。定时扫描由应用菜单单独配置，后台命令只执行匹配当前完整本机用户计划的只读扫描，不执行清理。
+在快捷指令的“打开 URL”动作中使用 `sysclean://scan/quick`、`sysclean://scan/space`、`sysclean://scan/full` 或 `sysclean://scan/developer`，分别请求快速扫描、空间分析、全盘索引或开发环境检查。应用会先显示确认，取消不开始扫描。入口不接受额外参数，忙碌时忽略请求。定时扫描由应用菜单单独配置，后台命令只执行匹配当前完整本机用户计划及实际运行应用位置的只读扫描，不执行清理。移动或重命名应用须在新位置打开应用，确认界面展示的旧、新路径及时间后重新绑定；其他仍存在的安装、无法验证的配置或注册服务保持不变。
 
 ## 查询回收批次
 

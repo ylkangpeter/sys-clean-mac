@@ -26,6 +26,33 @@ static BOOL File(int dir,const char *name,unsigned char byte,BOOL old){
     if(old){struct timeval tv[2];gettimeofday(&tv[0],NULL);tv[0].tv_sec-=30*86400;tv[1]=tv[0];if(futimes(fd,tv)!=0)ok=NO;}
     return close(fd)==0&&ok;
 }
+// All ACL mutations in this test target fixture descriptors created by
+// this translation unit; no real filesystem permissions are changed.
+static BOOL SetFixtureACL(int fd,const uuid_t principal,acl_permset_mask_t rights,BOOL inherit){
+    acl_t acl=acl_init(1);acl_entry_t entry=NULL;
+    if(!acl)return NO;
+    BOOL ok=acl_create_entry(&acl,&entry)==0&&acl_set_tag_type(entry,ACL_EXTENDED_ALLOW)==0&&
+        acl_set_qualifier(entry,principal)==0&&acl_set_permset_mask_np(entry,rights)==0;
+    if(ok&&inherit){
+        acl_flagset_t flags=NULL;
+        ok=acl_get_flagset_np(entry,&flags)==0&&acl_add_flag_np(flags,ACL_ENTRY_FILE_INHERIT)==0&&
+            acl_add_flag_np(flags,ACL_ENTRY_DIRECTORY_INHERIT)==0;
+    }
+    if(ok)ok=acl_set_fd_np(fd,acl,ACL_TYPE_EXTENDED)==0;
+    acl_free(acl);return ok;
+}
+static BOOL FixtureHasInheritedGrant(int fd) {
+    acl_t acl=acl_get_fd_np(fd,ACL_TYPE_EXTENDED);if(!acl)return NO;
+    BOOL inherited=NO;
+    for(int index=0;index<ACL_MAX_ENTRIES;index++){
+        acl_entry_t entry=NULL;acl_tag_t tag;acl_flagset_t flags=NULL;acl_permset_mask_t mask=0;
+        if(acl_get_entry(acl,index,&entry)!=0)break;
+        if(acl_get_tag_type(entry,&tag)==0&&tag==ACL_EXTENDED_ALLOW&&
+           acl_get_permset_mask_np(entry,&mask)==0&&(mask&ACL_WRITE_DATA)&&
+           acl_get_flagset_np(entry,&flags)==0&&acl_get_flag_np(flags,ACL_ENTRY_INHERITED)==1){inherited=YES;break;}
+    }
+    acl_free(acl);return inherited;
+}
 static NSDictionary *Find(NSArray *rows,NSString *name){
     for(NSDictionary *row in rows)if([row[@"name"] isEqual:name])return row;return nil;
 }
@@ -271,6 +298,72 @@ static void Run(void){
     NEED(renameat(personal,"Unreadable",personal,"RenamedFixture")==0);
     NEED(Mk(personal,"Unreadable")>=0);
     CHECK(!SCScanRowCanTrash(beforeRename,@[]));
+    // Extended ACLs are independent of the POSIX mode. Grant only within
+    // newly created private fixtures, never outside their pinned parent.
+    uuid_t groupUUID,ownerUUID;
+    NEED(mbr_gid_to_uuid(getgid(),groupUUID)==0&&mbr_uid_to_uuid(getuid(),ownerUUID)==0&&
+         memcmp(groupUUID,ownerUUID,sizeof groupUUID)!=0);
+    BOOL foreignWrite=YES;
+    CHECK(FolderACLSignature(-1,&foreignWrite)==nil&&!foreignWrite);
+    int aclReview=Mk(personal,"ACLReview");NEED(aclReview>=0);
+    int aclNested=Mk(aclReview,"Nested");NEED(aclNested>=0&&File(aclNested,"item.dat",33,NO));
+    NSString *aclPath=[SCTestHome stringByAppendingPathComponent:@"Documents/ACLReview"];
+    NSURL *aclURL=[NSURL fileURLWithPath:aclPath isDirectory:YES];
+    NSDictionary *cleanACL=SCAnalyzeItem(aclURL,token,@[],issue).firstObject;
+    NEED([cleanACL[@"preview"] boolValue]);
+    CHECK(FolderACLSignature(aclReview,&foreignWrite)!=nil&&!foreignWrite);
+    // A read-only group ACE and an exact owner-only grant do not broaden
+    // anyone else's write authority. Their changed ACL signature invalidates
+    // the previously observed folder and is captured by a fresh plan.
+    NEED(SetFixtureACL(aclReview,groupUUID,ACL_READ_DATA|ACL_READ_ATTRIBUTES,NO));
+    CHECK(!SCScanRowCanTrash(cleanACL,@[]));
+    NSDictionary *readACL=SCAnalyzeItem(aclURL,token,@[],issue).firstObject;
+    NEED([readACL[@"preview"] boolValue]);CHECK(SCScanRowCanTrash(readACL,@[]));
+    NEED(SetFixtureACL(aclReview,ownerUUID,ACL_ADD_FILE|ACL_ADD_SUBDIRECTORY,NO));
+    NSDictionary *ownerACL=SCAnalyzeItem(aclURL,token,@[],issue).firstObject;
+    NEED([ownerACL[@"preview"] boolValue]);CHECK(SCScanRowCanTrash(ownerACL,@[]));
+    NEED(SetFixtureACL(aclReview,groupUUID,ACL_ADD_FILE|ACL_DELETE_CHILD,NO));
+    struct stat aclStat;NEED(fstat(aclReview,&aclStat)==0&&!(aclStat.st_mode&0022));
+    CHECK(FolderACLSignature(aclReview,&foreignWrite)==nil&&foreignWrite);
+    CHECK(!SCScanRowCanTrash(ownerACL,@[]));
+    blocked=SCAnalyzeItem(aclURL,token,@[],issue).firstObject;
+    CHECK(blocked&&![blocked[@"preview"] boolValue]&&[blocked[@"detail"] containsString:@"ACL"]);
+    NEED(SetFixtureACL(aclReview,groupUUID,ACL_READ_DATA,NO));
+    NSDictionary *beforeDescendantACL=SCAnalyzeItem(aclURL,token,@[],issue).firstObject;
+    NEED([beforeDescendantACL[@"preview"] boolValue]);
+    int aclFile=openat(aclNested,"item.dat",O_RDONLY|O_NOFOLLOW|O_CLOEXEC);NEED(aclFile>=0);
+    NEED(SetFixtureACL(aclFile,groupUUID,ACL_WRITE_DATA|ACL_WRITE_SECURITY,NO));
+    NEED(fstat(aclFile,&aclStat)==0&&!(aclStat.st_mode&0022));
+    CHECK(FolderACLSignature(aclFile,&foreignWrite)==nil&&foreignWrite);
+    CHECK(!SCScanRowCanTrash(beforeDescendantACL,@[]));
+    blocked=SCAnalyzeItem(aclURL,token,@[],issue).firstObject;
+    CHECK(blocked&&![blocked[@"preview"] boolValue]&&[blocked[@"detail"] containsString:@"Nested/item.dat"]);
+    NEED(SetFixtureACL(aclFile,groupUUID,ACL_READ_DATA,NO));close(aclFile);
+    // Real inherited ACEs: create an inheritable group grant on a synthetic
+    // subdirectory, create a child, then replace only the parent's mutating
+    // ACE with a read-only non-inheriting ACE. The retained inherited child
+    // grant, not the parent, must block the
+    // whole-directory observation even though POSIX mode bits stay private.
+    int carrier=Mk(aclReview,"Inheritance");NEED(carrier>=0);
+    NEED(SetFixtureACL(carrier,groupUUID,ACL_WRITE_DATA|ACL_ADD_SUBDIRECTORY,YES));
+    int inherited=Mk(carrier,"Inherited");NEED(inherited>=0);
+    NEED(FixtureHasInheritedGrant(inherited));
+    NEED(SetFixtureACL(carrier,groupUUID,ACL_READ_DATA,NO));
+    NEED(FixtureHasInheritedGrant(inherited)&&fstat(inherited,&aclStat)==0&&!(aclStat.st_mode&0022));
+    blocked=SCAnalyzeItem(aclURL,token,@[],issue).firstObject;
+    CHECK(blocked&&![blocked[@"preview"] boolValue]&&[blocked[@"detail"] containsString:@"Inheritance/Inherited"]);
+    NEED(SetFixtureACL(inherited,groupUUID,ACL_READ_DATA,NO));
+    CHECK([SCAnalyzeItem(aclURL,token,@[],issue).firstObject[@"preview"] boolValue]);
+    // Parent-ACL delete-child grants can permit swapping the selected root
+    // despite private permissions inside it.
+    int unsafeParent=Mk(personal,"ACLParent");NEED(unsafeParent>=0);
+    int safeChild=Mk(unsafeParent,"Child");NEED(safeChild>=0);
+    NSURL *childURL=[NSURL fileURLWithPath:[SCTestHome stringByAppendingPathComponent:@"Documents/ACLParent/Child"]];
+    NEED([SCAnalyzeItem(childURL,token,@[],issue).firstObject[@"preview"] boolValue]);
+    NEED(SetFixtureACL(unsafeParent,groupUUID,ACL_DELETE_CHILD,NO));
+    blocked=SCAnalyzeItem(childURL,token,@[],issue).firstObject;
+    CHECK(blocked&&![blocked[@"preview"] boolValue]&&[blocked[@"detail"] containsString:@"ACL"]);
+    NEED(SetFixtureACL(unsafeParent,groupUUID,ACL_READ_DATA,NO));
     // The volume-root check is exercised without requiring a real mount.
     SCFolderManifest *wrongVolume=ReadFolderManifest(review,whole,whole,@[],^BOOL{return NO;});
     wrongVolume.error=nil;wrongVolume.device=0;wrongVolume.records=[NSMutableDictionary dictionary];

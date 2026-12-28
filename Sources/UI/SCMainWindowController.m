@@ -106,6 +106,7 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
 @property(nonatomic,strong) NSButton *previous;
 @property(nonatomic) NSUInteger offset;
 @property(nonatomic) BOOL indexReady;
+@property(nonatomic) SCIndexScanStatus indexStatus;
 @property(nonatomic) NSUInteger indexCount;
 @property(nonatomic) NSUInteger request;
 @property(nonatomic,strong) NSPopUpButton *language;
@@ -359,19 +360,27 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
 }
 - (void)changeIndexPage:(id)sender{
     if(self.busy||!self.indexReady)return;
-    if(sender==self.next)self.offset+=200;
+    if(sender==self.next){if(self.offset+200>=self.indexCount)return;self.offset+=200;}
     else if(sender==self.previous)self.offset=self.offset>=200?self.offset-200:0;
     else self.offset=0;
     NSUInteger request=++self.request,offset=self.offset;
     NSString *query=self.search.stringValue;
+    SCIndexScanStatus expected=self.indexStatus;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY,0),^{
-        NSDictionary *summary=offset==0&&!query.length?SCIndexSummary():nil;
-        NSUInteger count=SCIndexCount(query);NSArray *page=SCIndexPage(offset,query);
+        NSDictionary *view=SCIndexQuery(expected,offset,query);
         dispatch_async(dispatch_get_main_queue(),^{
             if(request!=self.request||self.busy||![self.page isEqual:@"全盘索引"])return;
+            if(!view){
+                self.indexReady=NO;self.partial=YES;SCIndexScanStatus failed=self.indexStatus;failed.completion=SCIndexCompletionFailed;self.indexStatus=failed;
+                self.indexCount=self.offset=0;self.rows=@[];
+                self.summary.stringValue=SCBilingual(@"索引查询失败、已清除或范围已改变；请重新扫描。",@"Index query failed, was cleared, or its scope changed. Scan again.");
+                [self filter:nil];return;
+            }
+            NSUInteger count=[view[@"count"] unsignedIntegerValue];NSArray *page=view[@"rows"];NSDictionary *summary=view[@"summary"];
             self.indexCount=count;self.rows=page;
             self.summary.stringValue=[NSString stringWithFormat:SCBilingual(@"索引 %lu 项 · 第 %lu 页 · 只读 · 跳过/错误 %lu",@"%lu indexed · page %lu · read only · %lu skipped/errors"),(unsigned long)count,(unsigned long)(offset/200+1),(unsigned long)self.issueCount];
-            if(self.limited)self.summary.stringValue=[self.summary.stringValue stringByAppendingString:SCBilingual(@" · 覆盖受限",@" · Partial coverage")];
+            if(self.indexStatus.excluded)self.summary.stringValue=[self.summary.stringValue stringByAppendingFormat:SCBilingual(@" · 范围排除 %lu",@" · %lu scope exclusions"),(unsigned long)self.indexStatus.excluded];
+            if(self.indexStatus.unavailable)self.summary.stringValue=[self.summary.stringValue stringByAppendingFormat:SCBilingual(@" · 不完整：%lu 个不可读取",@" · Incomplete: %lu unavailable"),(unsigned long)self.indexStatus.unavailable];
             if(summary[@"uniqueFiles"])self.summary.stringValue=[self.summary.stringValue stringByAppendingFormat:SCBilingual(@" · 去重 %@ 项 · %@",@" · %@ unique · %@"),summary[@"uniqueFiles"],SizeText(summary[@"bytes"])];
             [self filter:nil];
         });
@@ -379,7 +388,7 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
 }
 - (void)controlTextDidChange:(NSNotification *)n{
     if(n.object!=self.search)return;
-    if([self.page isEqual:@"全盘索引"]&&!self.partial)[self changeIndexPage:nil];else [self filter:nil];
+    if([self.page isEqual:@"全盘索引"]&&self.indexReady)[self changeIndexPage:nil];else [self filter:nil];
 }
 - (void)filter:(id)sender{
     (void)sender; NSString *term=[self.page isEqual:@"全盘索引"]?@"":self.search.stringValue;
@@ -409,8 +418,8 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
     BOOL indexPage=[self.page isEqual:@"全盘索引"];
     self.section.enabled=!self.busy;
     self.next.hidden=self.previous.hidden=!indexPage;
-    self.next.enabled=!self.busy&&self.offset+200<self.indexCount;
-    self.previous.enabled=!self.busy&&self.offset>=200;
+    self.next.enabled=indexPage&&!self.busy&&self.indexReady&&self.offset+200<self.indexCount;
+    self.previous.enabled=indexPage&&!self.busy&&self.indexReady&&self.offset>=200;
     self.scan.title=[self.page isEqual:@"概览"]?SCBilingual(@"快速扫描",@"Quick scan"):SCText(@"扫描");
     BOOL management=ApplePage(self.page)||[self.page isEqual:@"应用管理"]||[self.page isEqual:@"启动项"];
     NSString *tool=@{@"历史记录":@"历史工具…",@"空间分析":@"快照与矩形图…",@"系统清理":@"自定义规则…",
@@ -458,6 +467,7 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
 - (void)loadPage{
     SCTrashInvalidatePreview();[self.selection removeAllObjects];self.rows=@[];self.diagnostics=@[];self.issueCount=0;self.partial=NO;self.limited=NO;
     self.request++;self.indexReady=NO;self.indexCount=self.offset=0;
+    self.indexStatus=(SCIndexScanStatus){.completion=SCIndexCompletionFailed};
     NSArray *sections=Sections(self.page);[self.section removeAllItems];
     for(NSString *section in sections)[self.section addItemWithTitle:SCText(section)];
     [self.section selectItemAtIndex:[sections indexOfObject:self.page]];self.section.hidden=sections.count==1;
@@ -684,13 +694,16 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
     NSArray *p=SCLoadProtections();
     if(!p){
         SCTrashInvalidatePreview();[self.selection removeAllObjects];self.rows=@[];self.partial=YES;
+        self.indexReady=NO;self.indexCount=self.offset=0;self.indexStatus=(SCIndexScanStatus){.completion=SCIndexCompletionFailed};
         self.summary.stringValue=SCBilingual(@"保护名单读取失败，扫描已停止。",@"Could not read the protection list; scanning stopped.");[self filter:nil];return;
     }
     SCTrashInvalidatePreview();[self.selection removeAllObjects];self.rows=@[];self.diagnostics=@[];self.issueCount=0;self.partial=NO;self.limited=NO;self.busy=YES;
     self.request++;self.indexReady=NO;self.indexCount=self.offset=0;
+    self.indexStatus=(SCIndexScanStatus){.completion=SCIndexCompletionFailed};
     self.token=[SCCancellationToken new];SCCancellationToken *token=self.token;
     self.taskID=NSUUID.UUID.UUIDString;NSString *taskID=self.taskID,*page=self.page;
     NSDictionary *rule=self.customRule;
+    BOOL indexTask=[page isEqual:@"全盘索引"]&&!snapshot&&!item&&!rule;
     self.scope=snapshot[@"path"]?:item.path?:directory.path?:@"default";
     self.heading.stringValue=rule?[NSString stringWithFormat:@"%@ · %@",SCText(page),rule[@"name"]]:SCText(page);
     NSUInteger large=self.largeMB,dup=self.dupMB;
@@ -698,11 +711,13 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY,0),^{
         @autoreleasepool{
             NSMutableArray *issues=[NSMutableArray array];__block NSUInteger issueCount=0;__block BOOL incomplete=NO,limited=NO;
-            void (^issue)(NSString *)=^(NSString *s){++issueCount;if(SCIsIncompleteIssue(s))incomplete=YES;if([s hasPrefix:@"[覆盖受限]"]){
+            void (^issue)(NSString *)=^(NSString *s){++issueCount;
+                if(indexTask){if(issues.count<300&&s)[issues addObject:s];return;}
+                if(SCIsIncompleteIssue(s))incomplete=YES;if([s hasPrefix:@"[覆盖受限]"]){
                     if(!limited)[issues insertObject:s atIndex:0];limited=YES;
                     if(issues.count>300)[issues removeLastObject];
                 }else if(issues.count<300&&s)[issues addObject:s];};
-            NSArray *result=nil;
+            NSArray *result=nil;SCIndexScanStatus indexStatus={.completion=SCIndexCompletionFailed};
             @try {
                 if(snapshot){
                     result=@[];
@@ -728,7 +743,7 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
                         if(SCRuleMatches(rule,file))[matched addObject:file];
                     }
                     result=matched;
-                }else if([page isEqual:@"全盘索引"])result=SCIndexScan(directory?:[NSURL fileURLWithPath:@"/" isDirectory:YES],token,p,issue);
+                }else if(indexTask)result=SCIndexScanWithStatus(directory?:[NSURL fileURLWithPath:@"/" isDirectory:YES],token,p,&indexStatus,issue);
                 else if(ApplePage(page))result=SCAppleInspect(page,token,p,issue);
                 else if([page isEqual:@"废纸篓"])result=SCTrashInventory(token,p,issue);
                 else if([page isEqual:@"开发环境"])result=SCDeveloperInspect(directory,token,p,issue);
@@ -736,11 +751,17 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
                 else if(directory)result=SCAnalyzeDirectory(directory,page,token,p,large,dup,issue);
                 else if([@[@"应用管理",@"启动项",@"系统检查"] containsObject:page])result=SCInspect(page,token,p,issue);
                 else result=SCAnalyze(page,token,p,large,dup,issue);
-            }@catch(NSException *e){(void)e;issue(SCBilingual(@"[不完整] 内部任务异常；本次结果未发布。",@"[不完整] An internal task failed; results were not published."));result=@[];}
+            }@catch(NSException *e){(void)e;indexStatus.completion=SCIndexCompletionFailed;issue(SCBilingual(@"[不完整] 内部任务异常；本次结果未发布。",@"[不完整] An internal task failed; results were not published."));result=@[];}
             if(!result)result=@[];
-            BOOL cancelled=token.isCancelled;
+            if(indexTask){
+                incomplete=indexStatus.completion==SCIndexCompletionFailed||indexStatus.completion==SCIndexCompletionPartial;
+                limited=indexStatus.completion==SCIndexCompletionLimited||indexStatus.excluded>0;
+            }
+            BOOL cancelled=token.isCancelled||(indexTask&&indexStatus.completion==SCIndexCompletionCancelled);
+            BOOL committedIndex=indexTask&&SCIndexStatusCanBrowse(indexStatus);
+            NSUInteger observedCount=committedIndex?indexStatus.totalIndexed:result.count;
             // Store summary only. No absolute paths, metadata identities, content or secrets.
-            NSDictionary *history=@{@"page":page,@"timestamp":DateText(NSDate.date),@"count":@(result.count),@"issues":@(issueCount),@"cancelled":@(cancelled),@"partial":@(cancelled||incomplete||limited)};
+            NSDictionary *history=@{@"page":page,@"timestamp":DateText(NSDate.date),@"count":@(observedCount),@"issues":@(issueCount),@"cancelled":@(cancelled),@"partial":@(cancelled||incomplete||limited)};
             NSString *historyError=nil;
             if(!SCAppendHistory(history,&historyError)&&historyError)issue(historyError);
             NSArray *finished=[result copy],*notes=[issues copy];NSUInteger count=issueCount;
@@ -749,13 +770,21 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
                 self.busy=NO;self.token=nil;[self.spinner stopAnimation:nil];
                 BOOL stale=![SCLoadProtections() isEqual:p];
                 self.partial=cancelled||token.isCancelled||stale||incomplete;self.limited=limited;
+                self.indexReady=committedIndex&&!stale&&!cancelled&&!token.isCancelled;
+                if(indexTask)self.indexStatus=indexStatus;
                 // User cancellation, invalid protections and stale tasks can never make a preview.
-                self.rows=stale?@[]:finished;self.diagnostics=notes;self.issueCount=count;
+                self.rows=(stale||(indexTask&&!self.indexReady))?@[]:finished;self.diagnostics=notes;self.issueCount=count;
+                NSString *stateLabel=nil;
+                if(stale)stateLabel=SCBilingual(@"保护已变化，结果丢弃",@"Protections changed; results discarded");
+                else if(cancelled||token.isCancelled)stateLabel=SCBilingual(@"已取消（部分结果）",@"Cancelled (partial results)");
+                else if(indexTask&&indexStatus.completion==SCIndexCompletionFailed)stateLabel=SCBilingual(@"索引失败，本次结果未发布",@"Index failed; no new results published");
+                else if(incomplete)stateLabel=SCBilingual(@"不完整（部分结果）",@"Incomplete (partial results)");
+                else if(limited)stateLabel=SCBilingual(@"覆盖受限",@"Limited coverage");
+                else stateLabel=count?SCBilingual(@"完成（含跳过）",@"Complete (some skipped)"):SCBilingual(@"完成",@"Complete");
                 self.summary.stringValue=[NSString stringWithFormat:SCBilingual(@"%@ · %lu 项 · 跳过/错误 %lu · %@",@"%@ · %lu items · %lu skipped/errors · %@"),
-                   stale?SCBilingual(@"保护已变化，结果丢弃",@"Protections changed; results discarded"):(cancelled||token.isCancelled?SCBilingual(@"已取消（部分结果）",@"Cancelled (partial results)"):(incomplete?SCBilingual(@"不完整（部分结果）",@"Incomplete (partial results)"):(limited?SCBilingual(@"覆盖受限",@"Limited coverage"):(count?SCBilingual(@"完成（含跳过）",@"Complete (some skipped)"):SCBilingual(@"完成",@"Complete"))))),
-                   (unsigned long)self.rows.count,(unsigned long)count,snapshot?snapshot[@"path"]:item?item.path:directory?directory.path:SCBilingual(@"默认范围",@"Default scope")];
+                   stateLabel,(unsigned long)self.rows.count,(unsigned long)count,snapshot?snapshot[@"path"]:item?item.path:directory?directory.path:SCBilingual(@"默认范围",@"Default scope")];
                 [self filter:nil];
-                if([page isEqual:@"全盘索引"]&&!self.partial){self.indexReady=YES;[self changeIndexPage:nil];}
+                if(self.indexReady)[self changeIndexPage:nil];
             });
         }
     });

@@ -38,3 +38,7 @@ Linux 交叉构建使用 Clang/LLD 18、macOS 11.3 SDK。检查 Mach-O 架构与
 执行 `bash Scripts/device-acceptance.sh /path/to/SysCleanMac.app` 记录系统版本、实际架构、提交（若有）、二进制 SHA-256、签名和真实 CLI 启动。可在独立授权的新建夹具上设置 `SYSCLEAN_DEVICE_SYNTHETIC_CLI=I_ACCEPT_ISOLATED_SYNTHETIC_CLI` 运行只读 CLI 夹具。该脚本不安装程序、不授予磁盘权限、不删除个人文件。GUI 首次启动、语音辅助、权限弹窗、真实废纸篓恢复与升级/回滚仍需逐项记录。
 
 本轮 2026-12-28 代码提交 `8118054` 的 [Intel/ARM 原生 CI](https://github.com/ylkangpeter/sys-clean-mac/actions/runs/52242911225) 已全通过；真实生产整目录回收仅在 disposable hosted runner 的合成夹具执行，两平台均通过；Intel 还通过独立的系统 Trash API 恢复及 APFS 跨卷扩展属性/空间不足测试。32 张原生示例截图和实际解包 ZIP/DMG 验收见 DESIGN_TRACKING.md。Catalina 与 Big Sur 实机和 Developer ID 公证仍未完成。
+
+## 2026-12-28 review 回归验收
+
+复核中文版及英文版超过 200 条的实际分页、筛选、覆盖受限、部分不可读、查询错误、取消和旧索引代次拒绝；CLI 检查结构化索引状态及退出码。整目录回收采用描述符 ACL 检查，测试真实读权限、其他主体的写入/删除、继承权限、直接父目录以及预览后权限变化。定时扫描使用隔离文件测试搬迁旧/新应用路径、旧配置身份、异源配置拒绝及原子交换；Docker 使用真实合成 Unix socket inode 测试固定规范路径、官方兼容别名与其他链接拒绝（不连接 Engine）。另新增托管 disposable runner 的三目录批次回收/恢复生产入口验收，测试确认之后同名目标出现时保留冲突目标及废纸篓原件，并核对持久恢复记录；不枚举其他废纸篓内容。实际原生 CI 结果见本次提交工作流，不能由 Linux 静态测试推定。

@@ -2,6 +2,7 @@
 #import "../Sources/Analysis/SCIndex.m"
 #include <stdio.h>
 #include <fcntl.h>
+#import "SCLocalization.h"
 #define CHECK(x) do { if(!(x)){fprintf(stderr,"FAIL line %d: %s\n",__LINE__,#x);return 1;} } while(0)
 int main(void){ @autoreleasepool {
     NSFileManager *fm=NSFileManager.defaultManager;
@@ -44,10 +45,53 @@ int main(void){ @autoreleasepool {
     CHECK(chmod(canonical.fileSystemRepresentation,0755)==0);
     for(int i=0;i<205;i++) CHECK(([[@"x" dataUsingEncoding:NSUTF8StringEncoding] writeToURL:[input URLByAppendingPathComponent:[NSString stringWithFormat:@"file%03d",i]] atomically:YES]));
     SCCancellationToken *token=[SCCancellationToken new];
-    NSArray *first=SCIndexScan(input,token,@[],^(NSString *issue){fprintf(stderr,"%s\n",issue.UTF8String);});
+    SCIndexScanStatus firstStatus;
+    NSArray *first=SCIndexScanWithStatus(input,token,@[],&firstStatus,^(NSString *issue){fprintf(stderr,"%s\n",issue.UTF8String);});
+    CHECK(firstStatus.completion==SCIndexCompletionComplete&&SCIndexStatusCanBrowse(firstStatus)&&firstStatus.totalKnown&&firstStatus.totalIndexed==205);
     CHECK(first.count==200);CHECK(SCIndexCount(@"")==205);CHECK(SCIndexPage(200,@"").count==5);
     CHECK(SCIndexCount(@"file001")==1);CHECK(![first[0][@"preview"] boolValue]);
     CHECK([SCIndexSummary()[@"uniqueFiles"] unsignedIntegerValue]==205);
+    NSDictionary *page2=SCIndexQuery(firstStatus,200,@"");
+    CHECK([page2[@"count"] unsignedIntegerValue]==205&&[page2[@"rows"] count]==5);
+    // The same 205 ordinary rows remain browsable in both languages despite
+    // intentional symlink exclusions and independently unreadable metadata.
+    NSString *linkFixture=[nested stringByAppendingPathComponent:@"read-only-link"];
+    NSString *blocked=[nested stringByAppendingPathComponent:@"unreadable-folder"];
+    CHECK(symlink([input URLByAppendingPathComponent:@"file000"].path.fileSystemRepresentation,linkFixture.fileSystemRepresentation)==0);
+    CHECK([fm createDirectoryAtPath:blocked withIntermediateDirectories:NO attributes:@{NSFilePosixPermissions:@0700} error:NULL]);
+    NSString *originalLanguage=SCLanguagePreference();
+    SCIndexScanStatus limitedStatus={0};
+    for(NSString *language in @[SCLanguageChinese,SCLanguageEnglish]){
+        CHECK(SCSetLanguagePreference(language));
+        NSMutableArray *notes=[NSMutableArray array];
+        SCIndexScanStatus status;
+        NSArray *rows=SCIndexScanWithStatus(input,token,@[],&status,^(NSString *note){[notes addObject:note];});
+        CHECK(status.completion==SCIndexCompletionLimited&&status.excluded==1&&!status.unavailable&&SCIndexStatusCanBrowse(status));
+        CHECK(status.totalIndexed==205&&rows.count==200&&[SCIndexQuery(status,200,@"")[@"rows"] count]==5);
+        CHECK(!SCIndexQuery(firstStatus,0,@"")); // new generation replaces previous
+        CHECK([notes.lastObject hasPrefix:(SCEnglish()?@"[Limited coverage]":@"[覆盖受限]")]);
+        limitedStatus=status;
+        CHECK(chmod(blocked.fileSystemRepresentation,0000)==0);
+        [notes removeAllObjects];
+        rows=SCIndexScanWithStatus(input,token,@[],&status,^(NSString *note){[notes addObject:note];});
+        CHECK(chmod(blocked.fileSystemRepresentation,0700)==0);
+        CHECK(status.completion==SCIndexCompletionPartial&&status.excluded==1&&status.unavailable>=1&&SCIndexStatusCanBrowse(status));
+        CHECK(status.totalIndexed==205&&rows.count==200&&[SCIndexQuery(status,200,@"")[@"rows"] count]==5);
+        NSDictionary *filtered=SCIndexQuery(status,0,@"file204");
+        CHECK([filtered[@"count"] unsignedIntegerValue]==1&&[filtered[@"rows"] count]==1&&![[filtered[@"rows"] firstObject][@"preview"] boolValue]);
+        CHECK(!SCIndexQuery(limitedStatus,0,@""));
+        SCIndexScanStatus failed;
+        NSURL *missing=[input URLByAppendingPathComponent:@"does-not-exist-isolated" isDirectory:YES];
+        CHECK(!SCIndexScanWithStatus(missing,token,@[],&failed,^(NSString *note){(void)note;}).count);
+        CHECK(failed.completion==SCIndexCompletionFailed&&!failed.committed&&!SCIndexStatusCanBrowse(failed)&&!SCIndexQuery(failed,0,@""));
+        CHECK(SCIndexQuery(status,200,@"")!=nil); // failed new scope retained prior generation privately
+    }
+    CHECK(SCSetLanguagePreference(originalLanguage));
+    CHECK(unlink(linkFixture.fileSystemRepresentation)==0);
+    CHECK(rmdir(blocked.fileSystemRepresentation)==0);
+    // Force a fresh complete fixture before subsequent incremental tests.
+    CHECK(SCIndexScan(input,token,@[],^(NSString *note){(void)note;}).count==200);
+    fprintf(stderr,"Index coverage/paging: Chinese and English, 205 rows, deliberate exclusions and unreadability, old generation rejected.\n");
     NSString *sample=[nested stringByAppendingPathComponent:@"new-file"];
     CHECK([@"abc" writeToFile:sample atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
     SCTestDirtyFolders=@[nested];
@@ -77,7 +121,9 @@ int main(void){ @autoreleasepool {
     NSArray *second=SCIndexScan(input,token,@[],^(NSString *issue){(void)issue;});
     CHECK([second.firstObject[@"bytes"] intValue]==6&&SCIndexCount(@"file002")==0);
     SCCancellationToken *cancelled=[SCCancellationToken new];[cancelled cancel];
-    CHECK(SCIndexScan(input,cancelled,@[],^(NSString *issue){(void)issue;}).count==0);
+    SCIndexScanStatus cancelStatus;
+    CHECK(SCIndexScanWithStatus(input,cancelled,@[],&cancelStatus,^(NSString *issue){(void)issue;}).count==0);
+    CHECK(cancelStatus.completion==SCIndexCompletionCancelled&&!SCIndexStatusCanBrowse(cancelStatus)&&!SCIndexQuery(cancelStatus,0,@""));
     CHECK(SCIndexCount(@"")==204);
     // Real FSEvents delivery on a disposable local fixture. A hosted
     // environment may not allow a stream (or may signal event loss); the
@@ -102,10 +148,24 @@ int main(void){ @autoreleasepool {
     fprintf(stderr,"Live FSEvents fixture: %s, full traversal comparison passed\n",incrementalUsed?"incremental used":"full fallback");
     CHECK([fm removeItemAtPath:sample error:NULL]);
     // Scanning an ancestor of the index must not index the database itself.
-    CHECK(SCIndexScan(base,token,@[],^(NSString *issue){(void)issue;}).count==200);
+    SCIndexScanStatus scopeBefore,scopeAfter;
+    CHECK(SCIndexScanWithStatus(input,token,@[],&scopeBefore,^(NSString *issue){(void)issue;}).count==200);
+    CHECK(SCIndexScanWithStatus(base,token,@[],&scopeAfter,^(NSString *issue){(void)issue;}).count==200);
+    CHECK(!SCIndexQuery(scopeBefore,0,@"")&&SCIndexQuery(scopeAfter,0,@""));
     CHECK(SCIndexCount(@"file-index.sqlite3")==0);
     CHECK(SCIndexCount(@"file001")==1);
-    CHECK(SCIndexClear());CHECK(!SCIndexCount(@""));
+    // Actual COUNT failure under the expected-generation token. Only this
+    // disposable SQLite fixture is altered; read-only query must not recreate
+    // the missing table or return an empty page as a successful result.
+    sqlite3 *broken=OpenIndex();CHECK(broken!=NULL);
+    CHECK(sqlite3_exec(broken,"ALTER TABLE files RENAME TO damaged_files",NULL,NULL,NULL)==SQLITE_OK);
+    sqlite3_close(broken);
+    CHECK(!SCIndexQuery(scopeAfter,0,@""));
+    broken=OpenIndexMode(YES);CHECK(broken!=NULL);
+    CHECK(sqlite3_exec(broken,"DROP TABLE files; ALTER TABLE damaged_files RENAME TO files",NULL,NULL,NULL)==SQLITE_OK);
+    sqlite3_close(broken);
+    CHECK(SCIndexQuery(scopeAfter,0,@""));
+    CHECK(SCIndexClear());CHECK(!SCIndexCount(@"")&&!SCIndexQuery(scopeAfter,0,@""));
     CHECK([fm fileExistsAtPath:snapshot[@"path"]]);
     CHECK(SCIndexScan(input,token,@[],^(NSString *issue){(void)issue;}).count==200);
     NSURL *db=[SCTestIndexDirectory URLByAppendingPathComponent:@"file-index.sqlite3"];
