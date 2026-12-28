@@ -418,6 +418,7 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
     self.locate.enabled=!self.busy&&(row[@"identity"]||row[@"inspectionInode"]||(InventoryPage(self.page)&&[row[@"path"] length]));
     self.preview.hidden=!cleanup;self.preview.enabled=!self.busy&&!self.partial&&self.selection.count>0;
     self.chooseDirectory.hidden=!([@[@"系统清理",@"空间分析",@"大文件",@"重复文件",@"全盘索引",@"开发环境"] containsObject:self.page]||[SCSpecialPages() containsObject:self.page]);self.chooseDirectory.enabled=!self.busy;
+    self.chooseDirectory.title=[self.page isEqual:@"系统清理"]?SCBilingual(@"选择文件或目录…",@"Choose File or Folder…"):SCText(@"选择目录…");
     self.add.hidden=!settings;self.remove.hidden=!settings;self.options.hidden=!settings;
     self.add.enabled=!self.busy;self.remove.enabled=!self.busy&&self.table.selectedRow>=0;
     self.options.enabled=!self.busy;[self.table tableColumnWithIdentifier:@"pick"].hidden=!cleanup;
@@ -567,7 +568,15 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
         NSInteger idx=self.table.selectedRow;
         if(idx>=0&&idx<(NSInteger)self.visible.count)SCAppleManage(self.window,self.visible[idx],^{[self startScan:nil];});
     }else if([self.page isEqual:@"空间分析"]){
-        SCShowSnapshots(self.window,self.rows,self.scope,!self.partial&&!self.limited&&self.rows.count>0);
+        NSAlert *alert=[NSAlert new];
+        alert.messageText=SCBilingual(@"选择空间快照入口",@"Choose space snapshot workflow");
+        alert.informativeText=SCBilingual(@"推荐使用磁盘分析中的根及卷身份核验快照。原有历史只含路径及大小，不能与身份核验快照混合比较；仍可查看旧记录与当前旧格式分析。",@"Use Disk Analysis for identity-bound root and volume snapshots. Existing legacy records contain only paths and sizes and cannot be compared with identity-bound snapshots. You can still review legacy records and the current legacy scan.");
+        [alert addButtonWithTitle:SCText(@"取消")];
+        [alert addButtonWithTitle:SCBilingual(@"磁盘分析快照",@"Disk Analysis snapshots")];
+        [alert addButtonWithTitle:SCBilingual(@"旧格式快照",@"Legacy snapshots")];
+        NSModalResponse response=[alert runModal];
+        if(response==NSAlertSecondButtonReturn)[NSApp sendAction:@selector(showSpaceAnalysis:) to:NSApp.delegate from:self];
+        else if(response==NSAlertThirdButtonReturn)SCShowSnapshots(self.window,self.rows,self.scope,!self.partial&&!self.limited&&self.rows.count>0);
     }else if([self.page isEqual:@"系统清理"]){
         SCShowRules(self.window,^(NSURL *directory,NSDictionary *rule){
             self.customRule=rule;[self startScanDirectory:directory];self.customRule=nil;
@@ -584,14 +593,45 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
 }
 - (void)chooseDirectory:(id)sender{
     (void)sender;if(self.busy)return;
-    NSOpenPanel *panel=[NSOpenPanel openPanel];panel.canChooseDirectories=YES;panel.canChooseFiles=NO;panel.allowsMultipleSelection=NO;
-    panel.message=[self.page isEqual:@"重复文件"]?SCBilingual(@"选择本地卷上的文件夹。重复文件分析会读取文件内容进行比较，每组须保留一个文件。",@"Choose a folder on a local volume. Duplicate analysis reads file contents for comparison; keep one file in each group."):SCBilingual(@"选择本地卷上的文件夹。系统清理将扫描其中的普通文件，请仔细检查后再选择。",@"Choose a folder on a local volume. Cleanup scans its ordinary files; review them carefully before selecting.");
-    [panel beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response){if(response==NSModalResponseOK && panel.URL)[self startScanDirectory:panel.URL];}];
+    BOOL cleanup=[self.page isEqual:@"系统清理"];
+    NSOpenPanel *panel=[NSOpenPanel openPanel];panel.canChooseDirectories=YES;panel.canChooseFiles=cleanup;panel.allowsMultipleSelection=NO;
+    panel.resolvesAliases=NO;panel.canCreateDirectories=NO;
+    panel.message=cleanup?SCBilingual(@"选择本地普通文件或目录。可复核整目录，也可扫描其中的单个文件。",@"Choose an ordinary local file or folder. Review the entire folder, or scan its individual files."):
+        ([self.page isEqual:@"重复文件"]?SCBilingual(@"选择本地卷上的文件夹。重复文件分析会读取文件内容进行比较，每组须保留一个文件。",@"Choose a folder on a local volume. Duplicate analysis reads file contents for comparison; keep one file in each group."):SCBilingual(@"选择本地卷上的文件夹。系统清理将扫描其中的普通文件，请仔细检查后再选择。",@"Choose a folder on a local volume. Cleanup scans its ordinary files; review them carefully before selecting."));
+    [panel beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response){
+        if(response!=NSModalResponseOK||!panel.URL)return;
+        NSURL *url=panel.URL;
+        if(!cleanup){[self startScanDirectory:url];return;}
+        NSNumber *isDirectory=nil;
+        if(![url getResourceValue:&isDirectory forKey:NSURLIsDirectoryKey error:NULL]||!isDirectory.boolValue){
+            [self startScanDirectory:nil indexedFile:nil manualItem:url];return;
+        }
+        NSAlert *a=[NSAlert new];a.messageText=SCBilingual(@"复核方式",@"Review scope");
+        a.informativeText=SCBilingual(@"整目录需要复核每个后代，含受保护或不可读取内容即阻止移动。扫描目录内容则可独立选择普通文件。",@"Whole-folder review checks every descendant and blocks moving when contents are protected or unreadable. Scanning contents allows independent selection of ordinary files.");
+        [a addButtonWithTitle:SCBilingual(@"取消",@"Cancel")];
+        [a addButtonWithTitle:SCBilingual(@"扫描单个文件",@"Scan individual files")];
+        [a addButtonWithTitle:SCBilingual(@"复核整目录",@"Review whole folder")];
+        [a beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse answer){
+            if(answer==NSAlertSecondButtonReturn)[self startScanDirectory:url];
+            if(answer==NSAlertThirdButtonReturn)[self startScanDirectory:nil indexedFile:nil manualItem:url];
+        }];
+    }];
 }
 - (void)startScan:(id)sender{(void)sender;[self startScanDirectory:nil];}
 - (void)startScanDirectory:(NSURL *)directory{[self startScanDirectory:directory indexedFile:nil];}
 - (void)startScanDirectory:(NSURL *)directory indexedFile:(NSDictionary *)snapshot{
+    [self startScanDirectory:directory indexedFile:snapshot manualItem:nil];
+}
+- (void)startScanDirectory:(NSURL *)directory indexedFile:(NSDictionary *)snapshot manualItem:(NSURL *)item{
     if(self.busy)return;
+    if([self.page isEqual:@"重复文件"]){
+        NSAlert *consent=[NSAlert new];
+        consent.messageText=SCBilingual(@"允许精确比对文件内容？",@"Allow exact file content comparison?");
+        consent.informativeText=SCBilingual(@"仅对符合资格的同大小候选读取字节，计算 SHA-256 并核对内容。不显示或上传原文，不移动文件。",@"Only eligible same-size candidates are read to calculate SHA-256 and compare bytes. File contents are not displayed or uploaded, and files are not moved.");
+        [consent addButtonWithTitle:SCText(@"取消")];
+        [consent addButtonWithTitle:SCBilingual(@"允许比对",@"Allow comparison")];
+        if([consent runModal]!=NSAlertSecondButtonReturn)return;
+    }
     if([self.page isEqual:@"概览"]){
         [self.sidebar selectRowIndexes:[NSIndexSet indexSetWithIndex:1] byExtendingSelection:NO];
         self.page=@"系统清理";[self loadPage];
@@ -607,7 +647,7 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
     self.token=[SCCancellationToken new];SCCancellationToken *token=self.token;
     self.taskID=NSUUID.UUID.UUIDString;NSString *taskID=self.taskID,*page=self.page;
     NSDictionary *rule=self.customRule;
-    self.scope=snapshot[@"path"]?:directory.path?:@"default";
+    self.scope=snapshot[@"path"]?:item.path?:directory.path?:@"default";
     self.heading.stringValue=rule?[NSString stringWithFormat:@"%@ · %@",SCText(page),rule[@"name"]]:SCText(page);
     NSUInteger large=self.largeMB,dup=self.dupMB;
     [self.spinner startAnimation:nil];[self filter:nil];[self updateControls];
@@ -634,6 +674,8 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
                         }
                     }
                     if(!result.count&&!token.cancelled)issue(SCBilingual(@"[不完整] 文件已变化或不在可复核范围，请重新索引或在 Finder 中查看。",@"[不完整] File changed or unavailable for review. Reindex or inspect in Finder."));
+                }else if(item){
+                    result=SCAnalyzeItem(item,token,p,issue);
                 }else if(rule){
                     NSArray *files=SCAnalyzeRule(directory,[rule[@"recursive"] boolValue],token,p,issue);
                     NSMutableArray *matched=[NSMutableArray array];
@@ -667,7 +709,7 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
                 self.rows=stale?@[]:finished;self.diagnostics=notes;self.issueCount=count;
                 self.summary.stringValue=[NSString stringWithFormat:SCBilingual(@"%@ · %lu 项 · 跳过/错误 %lu · %@",@"%@ · %lu items · %lu skipped/errors · %@"),
                    stale?SCBilingual(@"保护已变化，结果丢弃",@"Protections changed; results discarded"):(cancelled||token.isCancelled?SCBilingual(@"已取消（部分结果）",@"Cancelled (partial results)"):(incomplete?SCBilingual(@"不完整（部分结果）",@"Incomplete (partial results)"):(limited?SCBilingual(@"覆盖受限",@"Limited coverage"):(count?SCBilingual(@"完成（含跳过）",@"Complete (some skipped)"):SCBilingual(@"完成",@"Complete"))))),
-                   (unsigned long)self.rows.count,(unsigned long)count,snapshot?snapshot[@"path"]:directory?directory.path:SCBilingual(@"默认范围",@"Default scope")];
+                   (unsigned long)self.rows.count,(unsigned long)count,snapshot?snapshot[@"path"]:item?item.path:directory?directory.path:SCBilingual(@"默认范围",@"Default scope")];
                 [self filter:nil];
                 if([page isEqual:@"全盘索引"]&&!self.partial){self.indexReady=YES;[self changeIndexPage:nil];}
             });

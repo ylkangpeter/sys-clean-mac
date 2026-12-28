@@ -51,30 +51,49 @@ static NSArray *ProtectionOperation(NSArray *replacement, BOOL saving, NSDiction
 static NSString * const SCCombinedKey=@"SCPreferencesCombinedV1";
 static NSString * const SCRetentionKey=@"SCHistoryAutoRetentionV1";
 static NSArray<NSString *> *sessionPaths;
+// Both V1 rule formats have existed under the same legacy defaults key.
+// A shape discriminator preserves independent definitions without promoting
+// a broad legacy rule to the stricter custom-rule cleanup policy.
+static id PreferenceValue(id combined,id legacy,NSString *section){
+    if(combined&&![combined isKindOfClass:NSDictionary.class])return NSNull.null;
+    if([section isEqual:@"rules"]&&[legacy isKindOfClass:NSArray.class])legacy=nil;
+    if([section isEqual:@"legacyRules"]&&[legacy isKindOfClass:NSDictionary.class])legacy=nil;
+    return combined[section]?:legacy;
+}
+static NSMutableDictionary *MergedPreferenceValue(id combined,id legacy,NSString *section,id value){
+    if(combined&&![combined isKindOfClass:NSDictionary.class])return nil;
+    if(!value)return nil;
+    NSMutableDictionary *next=combined?[combined mutableCopy]:[NSMutableDictionary dictionary];
+    if([section isEqual:@"rules"]&&!next[@"legacyRules"]&&[legacy isKindOfClass:NSArray.class])next[@"legacyRules"]=legacy;
+    if([section isEqual:@"legacyRules"]&&!next[@"rules"]&&[legacy isKindOfClass:NSDictionary.class])next[@"rules"]=legacy;
+    next[section]=value;
+    return next;
+}
+#ifdef SC_STORAGE_TESTING
+id SCStorageTestPreferenceValue(id combined,id legacy,NSString *section){
+    return PreferenceValue(combined,legacy,section);
+}
+NSDictionary *SCStorageTestPreferenceMerge(id combined,id legacy,NSString *section,id value){
+    return MergedPreferenceValue(combined,legacy,section,value);
+}
+#endif
 id SCStoredPreferenceSection(NSString *section,NSString *legacyKey){
     NSUserDefaults *d=NSUserDefaults.standardUserDefaults;
     @synchronized(d){
-        id combined=[d objectForKey:SCCombinedKey];
-        if(!combined)return [d objectForKey:legacyKey];
-        if(![combined isKindOfClass:NSDictionary.class])return NSNull.null;
-        return combined[section]?:[d objectForKey:legacyKey];
+        return PreferenceValue([d objectForKey:SCCombinedKey],[d objectForKey:legacyKey],section);
     }
 }
 BOOL SCSetPreferenceSection(NSString *section,id value){
     if([section isEqual:@"protections"])return ProtectionOperation(value,YES,nil)!=nil;
     NSUserDefaults *d=NSUserDefaults.standardUserDefaults;
     @synchronized(d){
-        id combined=[d objectForKey:SCCombinedKey];
-        if(combined&&![combined isKindOfClass:NSDictionary.class])return NO;
-        NSMutableDictionary *next=combined?[combined mutableCopy]:[NSMutableDictionary dictionary];
-        next[section]=value;
+        NSMutableDictionary *next=MergedPreferenceValue([d objectForKey:SCCombinedKey],
+            [d objectForKey:@"SCCustomRulesV1"],section,value);
+        if(!next)return NO;
         [d setObject:[next copy] forKey:SCCombinedKey];
-        // The migrated section supersedes its legacy key. Remove that copy
-        // only once the combined store reports the complete new value.
-        BOOL ok=[[d objectForKey:SCCombinedKey] isEqual:next];
-        if(ok&&[section isEqual:@"protections"])[d removeObjectForKey:ProtectionKey];
-        if(ok&&[section isEqual:@"rules"])[d removeObjectForKey:@"SCCustomRulesV1"];
-        return ok;
+        // Keep original rule preferences as downgrade evidence. Current
+        // windows always read the explicitly named combined section first.
+        return [d synchronize]&&[[d objectForKey:SCCombinedKey] isEqual:next];
     }
 }
 BOOL SCSetPreferencesBackupSections(NSArray *protections,NSDictionary *ruleEnvelope){
@@ -234,10 +253,11 @@ static NSArray *ProtectionOperation(NSArray *replacement, BOOL saving, NSDiction
             if(combined && ![combined isKindOfClass:NSDictionary.class])ok=NO;
             else {
                 NSMutableDictionary *next=combined?[combined mutableCopy]:[NSMutableDictionary dictionary];
-                next[@"protections"]=replacement;if(rules)next[@"rules"]=rules;
+                next[@"protections"]=replacement;
+                if(rules)next=MergedPreferenceValue(next,[defaults objectForKey:@"SCCustomRulesV1"],@"rules",rules);
                 [defaults setObject:next forKey:SCCombinedKey];
                 ok=[defaults synchronize] && [[defaults objectForKey:SCCombinedKey] isEqual:next] && MarkerOK(f,fd);
-                if(ok){[defaults removeObjectForKey:ProtectionKey];if(rules)[defaults removeObjectForKey:@"SCCustomRulesV1"];}
+                if(ok)[defaults removeObjectForKey:ProtectionKey];
             }
         }
         current=replacement;
@@ -261,10 +281,17 @@ BOOL SCSetHistoryLimits(NSUInteger days, NSUInteger bytes){
 NSArray<NSDictionary *> *SCRedactedHistory(NSArray<NSDictionary *> *rows){
     if(![rows isKindOfClass:NSArray.class])return @[];
     NSMutableArray *out=[NSMutableArray array];
+    NSISO8601DateFormatter *formatter=[NSISO8601DateFormatter new];
     for(id row in rows){
         if(![row isKindOfClass:NSDictionary.class])continue;
         NSMutableDictionary *safe=[NSMutableDictionary dictionary];
         for(NSString *key in @[@"epoch",@"count",@"issues"]){id v=row[key];if([v isKindOfClass:NSNumber.class]&&isfinite([v doubleValue]))safe[key]=v;}
+        // Generate a timestamp from the numeric epoch instead of exporting
+        // any user-controlled text (legacy timestamps may contain paths).
+        double epoch=[safe[@"epoch"] doubleValue];
+        if(epoch>0&&epoch<4102444800.0){
+            safe[@"timestamp"]=[formatter stringFromDate:[NSDate dateWithTimeIntervalSince1970:epoch]];
+        }
         [out addObject:safe];
     }return out;
 }

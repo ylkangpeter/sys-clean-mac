@@ -36,8 +36,16 @@ NSArray *SCReadSnapshots(NSString *scope){
 static BOOL SCSaveSnapshot(NSString *scope,NSDictionary *snapshot){
     NSUserDefaults *defaults=NSUserDefaults.standardUserDefaults;
     id old=[defaults objectForKey:SCStoreKey];
-    NSMutableDictionary *all=[old isKindOfClass:NSDictionary.class]?[old mutableCopy]:[NSMutableDictionary dictionary];
-    NSMutableArray *list=[SCReadSnapshots(scope) mutableCopy];[list addObject:snapshot];
+    // Older path-only records lack stable volume/root identity. Preserve
+    // them independently; never overwrite damaged records or claim that
+    // they are comparable with the identity-bound snapshot store.
+    if(old&&![old isKindOfClass:NSDictionary.class])return NO;
+    if(old[scope]&&![old[scope] isKindOfClass:NSArray.class])return NO;
+    if(!scope.length||scope.length>4096||![snapshot[@"date"] isKindOfClass:NSDate.class]||
+       ![snapshot[@"rows"] isKindOfClass:NSArray.class]||[snapshot[@"rows"] count]>500000)return NO;
+    NSMutableDictionary *all=old?[old mutableCopy]:[NSMutableDictionary dictionary];
+    NSMutableArray *list=[SCReadSnapshots(scope) mutableCopy];
+    if(old[scope]&&list.count!=[old[scope] count])return NO;[list addObject:snapshot];
     // Bound history to keep preferences from growing without limit.
     while(list.count>30)[list removeObjectAtIndex:0];all[scope]=list;
     [defaults setObject:all forKey:SCStoreKey];return [defaults synchronize];
@@ -164,7 +172,7 @@ NSArray *SCSnapshotChanges(NSArray *history,NSInteger days){
         if(rows.count){self.current=@{@"date":NSDate.date,@"rows":SCCleanRows(rows),@"live":@YES};self.liveSnapshot=self.current;self.incomplete=!complete;}
         else self.current=self.history.lastObject;
         self.formatter=[NSDateFormatter new];self.formatter.dateStyle=NSDateFormatterMediumStyle;self.formatter.timeStyle=NSDateFormatterMediumStyle;
-        w.delegate=self;w.title=SCBilingual(@"空间快照",@"Space snapshots");w.minSize=NSMakeSize(890,500);[self build];[self refreshMenus];[self rebuild];
+        w.delegate=self;w.title=SCBilingual(@"旧格式空间快照（路径比较）",@"Legacy space snapshots (path comparison)");w.minSize=NSMakeSize(890,500);[self build];[self refreshMenus];[self rebuild];
     }return self;
 }
 - (NSTextField *)label:(NSRect)frame {NSTextField *v=[NSTextField labelWithString:@""];v.frame=frame;return v;}

@@ -173,8 +173,9 @@ static BOOL ArchivedLog(NSString *name) {
 
 static SCFileIdentity *CopyIdentity(SCFileIdentity *i, uid_t uid) {
     if (![i isMemberOfClass:SCFileIdentity.class] || !i.inode || !i.deviceID ||
-        i.ownerUID!=uid || i.linkCount!=1 || i.fileFlags!=0 ||
-        !S_ISREG(i.mode) || i.fileKind!=SCFileKindRegular) return nil;
+        i.ownerUID!=uid || !i.linkCount || i.fileFlags!=0 ||
+        !((S_ISREG(i.mode)&&i.fileKind==SCFileKindRegular&&i.linkCount==1)||
+          (S_ISDIR(i.mode)&&i.fileKind==SCFileKindDirectory))) return nil;
     return [[SCFileIdentity alloc] initWithDeviceID:i.deviceID inode:i.inode
         ownerUID:i.ownerUID mode:i.mode linkCount:i.linkCount logicalBytes:i.logicalBytes
         allocatedBytes:i.allocatedBytes modificationTime:i.modificationTime changeTime:i.changeTime
@@ -224,7 +225,7 @@ static NSDictionary *FreezeRow(id row, NSString *home, uid_t uid,
         *reason=SCBilingual(@"命中用户保护或其相交规则。",@"The item matches user protection or an intersecting rule."); return nil;
     }
     SCFileIdentity *i=CopyIdentity(row[@"identity"],uid);
-    if (!i || ![row[@"bytes"] isKindOfClass:NSNumber.class] ||
+    if (!i || i.fileKind!=SCFileKindRegular || ![row[@"bytes"] isKindOfClass:NSNumber.class] ||
         ![row[@"bytes"] isEqualToNumber:@(i.logicalBytes)]) return nil;
     NSDate *date=SCDateFromFileTimestamp(i.modificationTime);
     NSTimeInterval age=date?-date.timeIntervalSinceNow:-1;
@@ -250,6 +251,10 @@ static NSDictionary *FreezeCandidate(id row, NSString *home, uid_t uid,
     if (!frozen) return nil;
     SCFileIdentity *identity=CopyIdentity(frozen[@"identity"],uid);
     if (!identity) return nil;
+    if(identity.fileKind==SCFileKindDirectory&&
+       (synthetic||![frozen[@"directory"] isEqual:@YES]||![frozen[@"bytes"] isKindOfClass:NSNumber.class]||
+        ![frozen[@"descendantFiles"] isKindOfClass:NSNumber.class]||
+        ![frozen[@"descendantDirectories"] isKindOfClass:NSNumber.class]||row[@"duplicateGroup"]))return nil;
     id group=row[@"duplicateGroup"];
     if (group && !SafeText(group,256)) { *reason=SCBilingual(@"重复组标识无效。",@"Invalid duplicate group identifier."); return nil; }
     if (!synthetic) return frozen;
@@ -328,6 +333,16 @@ static NSDictionary *PreviewInternal(NSArray<NSDictionary *> *scanRows, NSSet<NS
                 [skipped addObject:Outcome(nil,itemID,@"duplicate",@"已跳过",
                     SCBilingual(@"多个选择指向同一路径或同一文件。",@"Multiple selections refer to the same path or file."),0)]; continue;
             }
+            BOOL overlap=NO;
+            for(NSDictionary *other in targets){
+                BOOL folder=i.fileKind==SCFileKindDirectory;
+                SCFileIdentity *otherIdentity=other[@"identity"];
+                overlap=(folder&&Prefix(frozen[@"path"],other[@"path"]))||
+                    (otherIdentity.fileKind==SCFileKindDirectory&&Prefix(other[@"path"],frozen[@"path"]));
+                if(overlap)break;
+            }
+            if(overlap){[skipped addObject:Outcome(frozen,itemID,@"overlappingFolder",@"已跳过",
+                SCBilingual(@"整目录和其后代不能在同一清理计划中重复选择。",@"A whole folder and its descendants cannot be selected in the same cleanup plan."),0)];continue;}
             [byPath addObject:pathKey]; [byIdentity addObject:inodeKey];
             if (partial) {
                 [skipped addObject:Outcome(nil,itemID,@"partial",@"已跳过",
@@ -338,7 +353,7 @@ static NSDictionary *PreviewInternal(NSArray<NSDictionary *> *scanRows, NSSet<NS
                     SCBilingual(@"路径、身份或保护规则不能再次确认。",@"The path, identity or protection rules could not be reverified."),0)]; continue;
             }
             if (token.cancelled || !SameGeneration(epoch)) {cancelled=YES;break;}
-            bytes=Add(bytes,i.logicalBytes);
+            bytes=Add(bytes,[frozen[@"bytes"] unsignedLongLongValue]);
             [targets addObject:frozen];
         }
         // An unselected, independently verified file must remain for every
@@ -357,6 +372,12 @@ static NSDictionary *PreviewInternal(NSArray<NSDictionary *> *scanRows, NSSet<NS
                 if (!candidate || !CopyRetainedIdentity(candidate[@"identity"],uid) ||
                     (synthetic&&!AbsolutePath(candidate[@"path"])) || [byIdentity containsObject:IdentityKey(candidate[@"identity"])] ||
                     [byPath containsObject:[candidate[@"path"] lowercaseString]]) continue;
+                BOOL withinSelectedFolder=NO;
+                for(NSDictionary *selectedTarget in targets){
+                    SCFileIdentity *selectedIdentity=selectedTarget[@"identity"];
+                    if(selectedIdentity.fileKind==SCFileKindDirectory&&Prefix(selectedTarget[@"path"],candidate[@"path"])){withinSelectedFolder=YES;break;}
+                }
+                if(withinSelectedFolder)continue;
                 BOOL verified=synthetic ? reviewer(candidate,safeProtections) : SCScanRowCanReveal(candidate,safeProtections);
                 if (verified) retained[group]=candidate;
             }
@@ -408,7 +429,7 @@ NSDictionary *SCTrashPreview(NSArray<NSDictionary *> *scanRows, NSSet<NSString *
 NSDictionary *SCTrashPreviewWithToken(NSArray<NSDictionary *> *scanRows, NSSet<NSString *> *selected,
     NSArray<NSString *> *protections, BOOL partial, SCCancellationToken *token) {
     return PreviewInternal(scanRows,selected,protections,partial,SCCurrentHome(),getuid(),
-        @[],^BOOL(NSDictionary *r,NSArray *p){return SCScanRowCanTrash(r,p);},NO,token);
+        @[],^BOOL(NSDictionary *r,NSArray *p){return SCScanRowCanTrashWithToken(r,p,token);},NO,token);
 }
 
 // A synthetic adapter exists solely in a test binary. There is deliberately
@@ -549,7 +570,7 @@ static NSArray<NSDictionary *> *PerformInternal(NSDictionary *plan, NSArray<NSSt
 NSArray<NSDictionary *> *SCTrashPerformPreview(NSDictionary *plan,NSArray<NSString *> *currentProtections,
     SCCancellationToken *token) {
     return PerformInternal(plan,currentProtections,token,SCCurrentHome(),getuid(),@[],
-        ^BOOL(NSDictionary *r,NSArray *p){return SCScanRowCanTrash(r,p);},NO,nil);
+        ^BOOL(NSDictionary *r,NSArray *p){return SCScanRowCanTrashWithToken(r,p,token);},NO,nil);
 }
 
 #ifdef SC_TRASH_TESTING

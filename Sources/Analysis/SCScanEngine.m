@@ -78,17 +78,27 @@ static BOOL Prefix(NSString *a, NSString *b) {
     for(NSUInteger i=0;i<ap.count;i++) if([ap[i] caseInsensitiveCompare:bp[i]]!=NSOrderedSame) return NO;
     return YES;
 }
+static NSString *ProtectionAlias(NSString *path) {
+    // Map both the observed and configured spellings, including firmlinks.
+    // Never confuse the empty suffix of the Data volume itself with no path.
+    if(Prefix(@"/System/Volumes/Data",path)){
+        path=[path substringFromIndex:[@"/System/Volumes/Data" length]];
+        if(!path.length)path=@"/";
+    }
+    if(Prefix(@"/tmp",path)||Prefix(@"/var",path)||Prefix(@"/etc",path))
+        path=[@"/private" stringByAppendingString:path];
+    return path;
+}
 BOOL SCPathIsProtected(NSString *path, NSArray<NSString *> *protections) {
+    if(![path isKindOfClass:NSString.class]||!path.isAbsolutePath)return YES;
+    NSString *normalized=ProtectionAlias(path);
     for(id p in protections){
         if(![p isKindOfClass:NSString.class]) return YES;
         if(SCExtraProtectionMatches(path,p))return YES;
         if([p hasPrefix:@"ext:"]&&[path.lowercaseString hasSuffix:[@"." stringByAppendingString:[[p substringFromIndex:4] lowercaseString]]])return YES;
         if(![p hasPrefix:@"/"])continue;
-        NSString *entry=p;
-        // The picker and Darwin may expose different names for the same mount.
-        if(Prefix(@"/System/Volumes/Data",entry))entry=[entry substringFromIndex:[@"/System/Volumes/Data" length]];
-        if(Prefix(@"/tmp",entry)||Prefix(@"/var",entry))entry=[@"/private" stringByAppendingString:entry];
-        if(!entry.length||Prefix(entry,path)||Prefix(path,entry))return YES;
+        NSString *entry=ProtectionAlias(p);
+        if(!entry.length||Prefix(entry,normalized)||Prefix(normalized,entry))return YES;
     }
     return NO;
 }
@@ -122,15 +132,19 @@ static BOOL SameFS(int a,int b) {
     return fstatfs(a,&s)==0 && Local(b,&s.f_fsid);
 }
 static SCFileTimestamp Stamp(struct timespec t) {return SCFileTimestampMake(t.tv_sec,(int32_t)t.tv_nsec);}
-static SCFileIdentity *Snapshot(struct stat s) {
-    if(!S_ISREG(s.st_mode)||s.st_nlink!=1||s.st_uid!=getuid()||s.st_size<0||
-        s.st_blocks<0||(uint64_t)s.st_blocks>UINT64_MAX/512||s.st_flags!=0) return nil;
+static SCFileIdentity *ObservedIdentity(struct stat s) {
+    if((!S_ISREG(s.st_mode)&&!S_ISDIR(s.st_mode))||!s.st_ino||!s.st_nlink||s.st_size<0||
+        s.st_blocks<0||(uint64_t)s.st_blocks>UINT64_MAX/512) return nil;
     return [[SCFileIdentity alloc] initWithDeviceID:(uint64_t)(uint32_t)s.st_dev inode:s.st_ino
         ownerUID:s.st_uid mode:s.st_mode linkCount:s.st_nlink logicalBytes:s.st_size
         allocatedBytes:@((uint64_t)s.st_blocks*512) modificationTime:Stamp(s.st_mtimespec)
         changeTime:Stamp(s.st_ctimespec) birthTime:Stamp(s.st_birthtimespec)
         hasBirthTime:(s.st_birthtimespec.tv_sec!=0||s.st_birthtimespec.tv_nsec!=0)
-        fileFlags:s.st_flags fileKind:SCFileKindRegular];
+        fileFlags:s.st_flags fileKind:S_ISDIR(s.st_mode)?SCFileKindDirectory:SCFileKindRegular];
+}
+static SCFileIdentity *Snapshot(struct stat s) {
+    if(!S_ISREG(s.st_mode)||s.st_nlink!=1||s.st_uid!=getuid()||s.st_flags!=0)return nil;
+    return ObservedIdentity(s);
 }
 static BOOL EqualSnapshot(struct stat s, SCFileIdentity *old) {
     SCFileIdentity *now=Snapshot(s); return now && [now matchesSnapshot:old];
@@ -140,23 +154,27 @@ static BOOL EqualSnapshot(struct stat s, SCFileIdentity *old) {
 @interface SCObservation : NSObject
 @property(nonatomic,weak) NSDictionary *issued;
 @property(nonatomic) struct stat original;
+@property(nonatomic,copy) NSDictionary *folderManifest;
 @end
 @implementation SCObservation
 @end
 
-static NSDictionary *IssueRow(NSMutableDictionary *fields,struct stat original) {
+static NSDictionary *IssueRowWithManifest(NSMutableDictionary *fields,struct stat original,NSDictionary *manifest) {
     SCObservation *observation=[SCObservation new];
-    observation.original=original;
+    observation.original=original;observation.folderManifest=manifest;
     fields[@"observation"]=observation;
     NSDictionary *row=[fields copy];
     observation.issued=row;
     return row;
 }
+static NSDictionary *IssueRow(NSMutableDictionary *fields,struct stat original) {
+    return IssueRowWithManifest(fields,original,nil);
+}
 static BOOL Issued(NSDictionary *row) {
     if(![row isKindOfClass:NSDictionary.class])return NO;
     SCObservation *observation=row[@"observation"];
     return [observation isMemberOfClass:SCObservation.class]&&observation.issued==row&&
-        EqualSnapshot(observation.original,row[@"identity"]);
+        [ObservedIdentity(observation.original) matchesSnapshot:row[@"identity"]];
 }
 
 static NSString *UserTemporaryDirectory(void) {
@@ -173,6 +191,14 @@ static NSString *UserTemporaryDirectory(void) {
             temp=[NSString stringWithUTF8String:canonical];
     });
     return temp;
+}
+static BOOL OrdinaryLocalMetadata(NSString *path){
+#ifdef SC_SCAN_TESTING
+    if(SCTestBase)return Prefix(SCTestBase,path);
+#endif
+    NSNumber *cloud=nil;
+    return [[NSURL fileURLWithPath:path] getResourceValue:&cloud forKey:NSURLIsUbiquitousItemKey error:NULL]&&
+        [cloud isKindOfClass:NSNumber.class]&&!cloud.boolValue;
 }
 static BOOL ValidComponent(NSString *name){
     return name.length&&![name isEqual:@"."]&&![name isEqual:@".."]&&![name containsString:@"/"]&&
@@ -272,7 +298,8 @@ static BOOL FileStable(OpenFile f,NSDictionary *row){
 static BOOL OpenObserved(NSDictionary *row,NSArray *protections,BOOL content,OpenFile *out){
     if(!Issued(row)||!ProtectionSnapshotMatches(protections))return NO;
     NSString *path=row[@"path"],*parent=path.stringByDeletingLastPathComponent;
-    if(![path.lastPathComponent isEqual:row[@"name"]]||!ValidComponent(path.lastPathComponent))return NO;
+    if(![path.lastPathComponent isEqual:row[@"name"]]||!ValidComponent(path.lastPathComponent)||
+       (content&&!OrdinaryLocalMetadata(path)))return NO;
     OpenFile f={OpenDirectory(parent),-1};
     struct stat st;const char *name=[row[@"name"] fileSystemRepresentation];
     if(f.dir>=0&&fstatat(f.dir,name,&st,AT_SYMLINK_NOFOLLOW)==0&&EqualSnapshot(st,row[@"identity"])){
@@ -282,9 +309,24 @@ static BOOL OpenObserved(NSDictionary *row,NSArray *protections,BOOL content,Ope
     ReleaseFile(f);return NO;
 }
 
+// Read-only visibility must not silently grant the stronger content/move
+// authority of OpenObserved. Verify a fresh descriptor and named identity.
 BOOL SCScanRowCanReveal(NSDictionary *row,NSArray<NSString *> *protections) {
-    OpenFile f;if(!OpenObserved(row,protections,NO,&f))return NO;
-    ReleaseFile(f);return YES;
+    if(!Issued(row)||!ProtectionSnapshotMatches(protections))return NO;
+    SCFileIdentity *identity=row[@"identity"];
+    if(identity.fileKind==SCFileKindRegular&&Snapshot(((SCObservation *)row[@"observation"]).original)){
+        OpenFile f;if(!OpenObserved(row,protections,NO,&f))return NO;
+        ReleaseFile(f);return YES;
+    }
+    NSString *path=row[@"path"],*parent=path.stringByDeletingLastPathComponent;
+    if(![path.lastPathComponent isEqual:row[@"name"]]||!ValidComponent(row[@"name"]))return NO;
+    int dir=OpenDirectory(parent);if(dir<0)return NO;
+    int flags=identity.fileKind==SCFileKindDirectory?dirFlags:O_EVTONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK;
+    int fd=openat(dir,[row[@"name"] fileSystemRepresentation],flags);
+    struct stat st;
+    BOOL ok=fd>=0&&fstat(fd,&st)==0&&[ObservedIdentity(st) matchesSnapshot:identity]&&
+        SameFS(dir,fd)&&DirectoryBound(dir,parent)&&Bound(dir,[row[@"name"] fileSystemRepresentation],fd);
+    if(fd>=0)close(fd);close(dir);return ok;
 }
 static BOOL LogArchive(NSString *name) {
     NSString *n=name.lowercaseString;
@@ -446,13 +488,23 @@ static BOOL ExpandedInactive(NSDictionary *rule,NSSet *running,NSSet *processes)
     return YES;
 }
 
+static BOOL FolderReviewCurrent(NSDictionary *row,NSArray *protections,BOOL (^cancelled)(void),OpenFile *held,NSString **reason);
+static BOOL FolderContentsMatchAfterMove(NSDictionary *row,int fd,NSString *path,NSArray *protections,BOOL (^cancelled)(void));
 NSDictionary *SCFreezeObservedRow(NSDictionary *row,NSArray *protections,NSString **reason){
     if(!Issued(row)||![row[@"preview"] isEqual:@YES]){
         *reason=SCBilingual(@"不是本次扫描可操作的原始文件记录。",@"This is not an actionable original file record from this scan.");return nil;
     }
     NSString *path=row[@"path"],*home=SCCurrentHome();
+    if([row[@"identity"] fileKind]==SCFileKindDirectory) {
+        SCObservation *observation=row[@"observation"];
+        if(!observation.folderManifest||!home||SystemProtected(path,home,UserTemporaryDirectory())||
+           SCOriginalIsProtected(path,protections)||!ProtectionSnapshotMatches(protections)){
+            *reason=SCBilingual(@"整目录的保护或原始清单无法核验。",@"The whole-folder protection or original manifest could not be verified.");return nil;
+        }
+        return row;
+    }
     if(!home||SystemProtected(path,home,UserTemporaryDirectory())||
-       SCPathIsProtected(path,protections)||ProtectedRule(@{@"id":row[@"rule"],@"bundle":row[@"bundle"]},protections)){
+       !OrdinaryLocalMetadata(path)||SCPathIsProtected(path,protections)||ProtectedRule(@{@"id":row[@"rule"],@"bundle":row[@"bundle"]},protections)){
         *reason=SCBilingual(@"系统或用户保护禁止清理。",@"System or user protection prevents cleanup.");return nil;
     }
     if(ProtectedRule(@{@"id":row[@"baseRule"]?:@"",@"bundle":row[@"baseBundle"]?:@""},protections)){*reason=SCBilingual(@"用户保护禁止清理。",@"User protection prevents cleanup.");return nil;}
@@ -465,12 +517,19 @@ NSDictionary *SCFreezeObservedRow(NSDictionary *row,NSArray *protections,NSStrin
     if(expanded&&![row[@"personal"] boolValue]&&!ExpandedInactive(expanded,ObservedRunningBundleIDs(),ExpandedProcessNames())){*reason=SCBilingual(@"关联进程正在运行或状态未知。",@"Associated process is running or its state is unknown.");return nil;}
     return row;
 }
-BOOL SCScanRowCanTrash(NSDictionary *row,NSArray *protections) {
+BOOL SCScanRowCanTrashWithToken(NSDictionary *row,NSArray *protections,SCCancellationToken *token) {
     NSString *reason=nil;
+    if(token.cancelled)return NO;
     if(!SCFreezeObservedRow(row,protections,&reason))return NO;
+    if([row[@"identity"] fileKind]==SCFileKindDirectory)
+        return FolderReviewCurrent(row,protections,^BOOL{return token.cancelled;},NULL,&reason);
     NSString *bundle=row[@"bundle"];
     if(bundle.length&&[ObservedRunningBundleIDs() containsObject:bundle.lowercaseString])return NO;
-    return SCScanRowCanReveal(row,protections);
+    OpenFile f;if(!OpenObserved(row,protections,YES,&f))return NO;
+    ReleaseFile(f);return YES;
+}
+BOOL SCScanRowCanTrash(NSDictionary *row,NSArray *protections) {
+    return SCScanRowCanTrashWithToken(row,protections,nil);
 }
 
 #if !defined(SC_SCAN_TESTING) && !defined(SC_TRASH_TESTING)
@@ -478,11 +537,13 @@ BOOL SCScanRowCanTrash(NSDictionary *row,NSArray *protections) {
 NSString *SCMoveReviewedFile(NSDictionary *row,NSArray *protections,NSString *batch,BOOL (^cancelled)(void),NSString **detail,BOOL *indexed) {
     *indexed=NO;
     NSString *path=row[@"path"];
-    NSURL *source=[NSURL fileURLWithPath:path isDirectory:NO], *destination=nil;
+    BOOL directory=[row[@"identity"] fileKind]==SCFileKindDirectory;
+    NSURL *source=[NSURL fileURLWithPath:path isDirectory:directory], *destination=nil;
     NSError *error=nil;
     OpenFile f;
-    if(!SCFreezeObservedRow(row,protections,detail)||!OpenObserved(row,protections,YES,&f)){
-        *detail=SCBilingual(@"关联应用正在运行、保护已变化或文件无法复核。",@"The associated app is running, protection has changed, or the file cannot be verified.");return @"stale";
+    if(!SCFreezeObservedRow(row,protections,detail)||
+       !(directory?FolderReviewCurrent(row,protections,cancelled,&f,detail):OpenObserved(row,protections,YES,&f))){
+        if(!*detail)*detail=SCBilingual(@"关联应用正在运行、保护已变化或文件无法复核。",@"The associated app is running, protection has changed, or the file cannot be verified.");return @"stale";
     }
     @try {
         if(flock(f.fd,LOCK_EX|LOCK_NB)!=0){
@@ -492,22 +553,30 @@ NSString *SCMoveReviewedFile(NSDictionary *row,NSArray *protections,NSString *ba
         if(bundle.length&&[ObservedRunningBundleIDs() containsObject:bundle.lowercaseString]){
             *detail=SCBilingual(@"关联应用正在运行。",@"The associated app is running.");return @"stale";
         }
-        if(!ProtectionSnapshotMatches(protections)||!FileStable(f,row)){
+        // The folder review above traversed every descendant using the held
+        // source descriptor. Revalidate its root binding after acquiring the
+        // advisory lock and immediately before the path-based system call.
+        struct stat currentRoot;
+        BOOL stable=directory?(DirectoryBound(f.dir,path.stringByDeletingLastPathComponent)&&
+            Bound(f.dir,path.lastPathComponent.fileSystemRepresentation,f.fd)&&SameFS(f.dir,f.fd)&&
+            fstat(f.fd,&currentRoot)==0&&[ObservedIdentity(currentRoot) matchesSnapshot:row[@"identity"]]):FileStable(f,row);
+        if(!ProtectionSnapshotMatches(protections)||!stable){
             *detail=SCBilingual(@"文件或保护已变化。",@"The file or protection has changed.");return @"stale";
         }
         if(cancelled()){*detail=SCBilingual(@"已取消。",@"Cancelled.");return @"cancelled";}
         // Check the full pathname once more after the slower preferences and
         // process checks. The OS does not provide an atomic compare-and-trash.
         struct stat named;
-        if(lstat(path.fileSystemRepresentation,&named)!=0||!EqualSnapshot(named,row[@"identity"])){
+        if(lstat(path.fileSystemRepresentation,&named)!=0||![ObservedIdentity(named) matchesSnapshot:row[@"identity"]]){
             *detail=SCBilingual(@"原路径已变化。",@"The original path has changed.");return @"stale";
         }
         BOOL moved=[NSFileManager.defaultManager trashItemAtURL:source resultingItemURL:&destination error:&error];
         struct stat old,current,post;
         BOOL gone=fstatat(f.dir,[row[@"name"] fileSystemRepresentation],&current,AT_SYMLINK_NOFOLLOW)<0&&errno==ENOENT;
         if(moved&&gone&&destination.isFileURL&&destination.path.length&&fstat(f.fd,&old)==0&&
-           lstat(destination.path.fileSystemRepresentation,&post)==0&&S_ISREG(post.st_mode)&&
-           old.st_dev==post.st_dev&&old.st_ino==post.st_ino&&post.st_uid==getuid()){
+           lstat(destination.path.fileSystemRepresentation,&post)==0&&(directory?S_ISDIR(post.st_mode):S_ISREG(post.st_mode))&&
+           old.st_dev==post.st_dev&&old.st_ino==post.st_ino&&post.st_uid==getuid()&&
+           (!directory||FolderContentsMatchAfterMove(row,f.fd,destination.path,protections,^BOOL{return NO;}))){
             *indexed=SCRecoveryRecord(source.path,destination.path,batch);
             if(!*indexed){
                 *detail=SCBilingual(@"文件已移入废纸篓，但未保存原位置，后续移动已停止。请在 Finder 中检查。",@"Moved to Trash, but the original location could not be saved. Further moves stopped. Check Finder.");
@@ -515,7 +584,7 @@ NSString *SCMoveReviewedFile(NSDictionary *row,NSArray *protections,NSString *ba
             }
             *detail=SCBilingual(@"可在 Finder 废纸篓中恢复。",@"You can restore it from the Trash in Finder.");return @"moved";
         }
-        if(!moved&&FileStable(f,row)){
+        if(!moved&&(directory?FolderReviewCurrent(row,protections,^BOOL{return NO;},NULL,detail):FileStable(f,row))){
             *detail=error.localizedDescription?:SCBilingual(@"系统拒绝移动，原文件仍在。",@"The system refused the move; the original file remains.");return @"failed";
         }
         *detail=SCBilingual(@"无法确认移动结果，已停止。请检查原位置和废纸篓。",@"The move result could not be confirmed. Check the original location and Trash.");return @"uncertain";
@@ -718,18 +787,227 @@ static BOOL ExpandedAliasesProtected(NSDictionary *classification,NSArray *prote
     if(!classification[@"expanded"])return NO;
     return ProtectedRule(@{@"id":classification[@"baseID"]?:@"",@"bundle":classification[@"baseBundle"]?:@""},protections);
 }
-BOOL SCOriginalIsProtected(NSString *path,NSArray *protections){
-    NSString *home=SCCurrentHome();if(!home||!path.isAbsolutePath||!protections)return YES;
-    SCFileScan *scan=[SCFileScan new];scan.home=home;
-    scan.cache=[home stringByAppendingPathComponent:@"Library/Caches"];
-    scan.logs=[home stringByAppendingPathComponent:@"Library/Logs"];
-    scan.temp=UserTemporaryDirectory();scan.developer=SCDeveloperRoots(home);
+static BOOL OriginalRuleProtected(SCFileScan *scan,NSString *path,NSArray *protections){
     NSDictionary *rule=Classification(scan,path);
     if(scan.developer[rule[@"category"]]){
         NSString *legacy=Prefix(scan.cache,path)?@"rule:cache":@"rule:personal";
         for(NSString *entry in protections)if([entry caseInsensitiveCompare:legacy]==NSOrderedSame)return YES;
     }
     return ProtectedRule(rule,protections)||ExpandedAliasesProtected(rule,protections)||SCPathIsProtected(path,protections);
+}
+static SCFileScan *FolderPolicy(NSArray *protections){
+    NSString *home=SCCurrentHome();if(!home)return nil;
+    SCFileScan *scan=[SCFileScan new];scan.home=home;
+    scan.cache=[home stringByAppendingPathComponent:@"Library/Caches"];
+    scan.logs=[home stringByAppendingPathComponent:@"Library/Logs"];
+    scan.temp=UserTemporaryDirectory();scan.developer=SCDeveloperRoots(home);scan.protections=protections;
+    return scan;
+}
+BOOL SCOriginalIsProtected(NSString *path,NSArray *protections){
+    SCFileScan *scan=FolderPolicy(protections);
+    if(!scan||!path.isAbsolutePath||!protections)return YES;
+    return OriginalRuleProtected(scan,path,protections);
+}
+
+// Whole-folder operations are an explicit manual workflow, never a default
+// cache recommendation. Exclude account roots, standard personal folders
+// themselves and OS mount namespaces; their ordinary subfolders may be reviewed.
+static BOOL OrdinaryFolderRoot(NSString *path,SCFileScan *scan) {
+    if(!path.isAbsolutePath||path.pathComponents.count<2||!DirectoryAllowed(path,scan.home,scan.temp))return NO;
+    for(NSString *root in @[@"/Users",@"/Users/Shared",@"/Volumes",@"/private/tmp",@"/Library/Caches",@"/Library/Logs",scan.home])
+        if([path caseInsensitiveCompare:root]==NSOrderedSame)return NO;
+    if(path.pathComponents.count==3&&Prefix(@"/Volumes",path))return NO;
+    for(NSString *name in @[@"Desktop",@"Documents",@"Downloads",@"Pictures",@"Movies",@"Music",@"Public",@"Library",@"Applications"])
+        if([path caseInsensitiveCompare:[scan.home stringByAppendingPathComponent:name]]==NSOrderedSame)return NO;
+    return YES;
+}
+static BOOL FolderPathAllowed(SCFileScan *scan,NSString *path,BOOL directory) {
+    if(!DirectoryAllowed(directory?path:path.stringByDeletingLastPathComponent,scan.home,scan.temp)||
+       SystemProtected(path,scan.home,scan.temp)||OriginalRuleProtected(scan,path,scan.protections))return NO;
+    NSDictionary *rule=Classification(scan,path);
+    NSString *bundle=rule[@"bundle"];
+    // Do not bypass existing application/process running checks by bundling
+    // otherwise protected contents under a parent folder.
+    if(bundle.length&&[scan.running containsObject:bundle.lowercaseString])return NO;
+    if(rule[@"expanded"]&&!ExpandedInactive(rule[@"expanded"],scan.running,scan.processes))return NO;
+    return YES;
+}
+@interface SCFolderManifest : NSObject
+@property(nonatomic,copy) NSString *source;
+@property(nonatomic,copy) NSString *actual;
+@property(nonatomic,strong) SCFileScan *policy;
+@property(nonatomic,strong) NSMutableDictionary<NSString *,NSArray *> *records;
+@property(nonatomic,copy) BOOL (^cancelled)(void);
+@property(nonatomic) dev_t device;
+@property(nonatomic) fsid_t fsid;
+@property(nonatomic) uint64_t bytes,allocated;
+@property(nonatomic) NSUInteger fileCount,folderCount;
+@property(nonatomic,copy) NSString *error;
+@end
+@implementation SCFolderManifest
+@end
+static const NSUInteger FolderMaxNodes=50000,FolderMaxDepth=128;
+static BOOL FolderFail(SCFolderManifest *m,NSString *relative,NSString *reason) {
+    if(!m.error)m.error=[NSString stringWithFormat:@"%@ — %@",relative.length?relative:m.source,reason];
+    return NO;
+}
+static NSString *FolderRelativePath(NSString *root,NSString *relative){
+    return relative.length?[root stringByAppendingPathComponent:relative]:root;
+}
+static BOOL FolderNode(SCFolderManifest *m,int fd,NSString *relative,NSUInteger depth) {
+    if(m.cancelled&&m.cancelled())return FolderFail(m,relative,SCBilingual(@"已取消。",@"Cancelled."));
+    if(depth>FolderMaxDepth||m.records.count>=FolderMaxNodes)
+        return FolderFail(m,relative,SCBilingual(@"清单超过安全上限（50,000 项或 128 层）。",@"Manifest exceeds the safe limit (50,000 entries or 128 levels)."));
+    struct stat st;fsid_t fsid=m.fsid;
+    if(fstat(fd,&st)!=0||st.st_dev!=m.device||!Local(fd,&fsid))
+        return FolderFail(m,relative,SCBilingual(@"无法核验本地同卷身份。",@"Could not verify local same-volume identity."));
+    BOOL directory=S_ISDIR(st.st_mode);
+    SCFileIdentity *identity=ObservedIdentity(st);
+    if(!identity||st.st_uid!=getuid()||st.st_flags||(!directory&&st.st_nlink!=1)||
+       (st.st_mode&0022))
+        return FolderFail(m,relative,SCBilingual(@"含非普通、非当前用户、硬链接、标记受限或可被其他用户写入的项目。",@"Contains a non-ordinary, non-owned, multiply linked, flagged or other-user-writable item."));
+    NSString *path=FolderRelativePath(m.source,relative);
+    if(!FolderPathAllowed(m.policy,path,directory))
+        return FolderFail(m,relative,SCBilingual(@"含受保护、风险用途或关联程序正在运行的项目。",@"Contains a protected, risky-purpose or associated running-app item."));
+    if(!OrdinaryLocalMetadata(FolderRelativePath(m.actual,relative)))
+        return FolderFail(m,relative,SCBilingual(@"云状态不能确认为本地普通项目。",@"Cloud state cannot be verified as an ordinary local item."));
+    if(m.records[relative])return FolderFail(m,relative,SCBilingual(@"清单名称冲突。",@"Manifest name collision."));
+    m.records[relative]=@[identity,@(st.st_gid)];
+    if(!directory){
+        if(UINT64_MAX-m.bytes<identity.logicalBytes||UINT64_MAX-m.allocated<identity.allocatedBytes.unsignedLongLongValue)
+            return FolderFail(m,relative,SCBilingual(@"大小超出统计上限。",@"Size exceeds the accounting limit."));
+        m.bytes+=identity.logicalBytes;m.allocated+=identity.allocatedBytes.unsignedLongLongValue;m.fileCount++;return YES;
+    }
+    if(relative.length)m.folderCount++;
+    // A fresh descriptor of "." is needed: dup(fd) shares the readdir offset
+    // with the held source descriptor and could hide descendants on recheck.
+    int enumeration=openat(fd,".",dirFlags);
+    if(enumeration<0)return FolderFail(m,relative,SCBilingual(@"目录不可读取。",@"Directory is unreadable."));
+    struct stat opened;
+    if(fstat(enumeration,&opened)!=0||![ObservedIdentity(opened) matchesSnapshot:identity]){
+        close(enumeration);return FolderFail(m,relative,SCBilingual(@"目录身份变化。",@"Directory identity changed."));
+    }
+    DIR *stream=fdopendir(enumeration);
+    if(!stream){close(enumeration);return FolderFail(m,relative,SCBilingual(@"目录不可枚举。",@"Directory cannot be enumerated."));}
+    BOOL ok=YES;
+    for(;;)@autoreleasepool{
+        if(m.cancelled&&m.cancelled()){ok=FolderFail(m,relative,SCBilingual(@"已取消。",@"Cancelled."));break;}
+        errno=0;struct dirent *entry=readdir(stream);
+        if(!entry){if(errno)ok=FolderFail(m,relative,SCBilingual(@"目录枚举失败。",@"Directory enumeration failed."));break;}
+        if(!strcmp(entry->d_name,".")||!strcmp(entry->d_name,".."))continue;
+        NSString *name=[[NSFileManager defaultManager] stringWithFileSystemRepresentation:entry->d_name length:strlen(entry->d_name)];
+        if(!ValidComponent(name)){ok=FolderFail(m,relative,SCBilingual(@"含无法安全显示的名称。",@"Contains a name that cannot be safely displayed."));break;}
+        NSString *child=relative.length?[relative stringByAppendingPathComponent:name]:name;
+        struct stat named,current;
+        if(fstatat(fd,entry->d_name,&named,AT_SYMLINK_NOFOLLOW)!=0||named.st_dev!=m.device||
+           (!S_ISREG(named.st_mode)&&!S_ISDIR(named.st_mode))){
+            ok=FolderFail(m,child,SCBilingual(@"含不可读取项目、链接、特殊文件或挂载点。",@"Contains an unreadable entry, link, special file or mount point."));break;
+        }
+        // Confirm the filesystem spelling before relying on a string path.
+        // Do not reconstruct names with a different Unicode byte sequence.
+        const char *encoded=name.fileSystemRepresentation;
+        if(!encoded||strcmp(encoded,entry->d_name)){
+            ok=FolderFail(m,child,SCBilingual(@"文件名无法无损复核。",@"File name cannot be verified losslessly."));break;
+        }
+        // Policy and cloud metadata checks happen before opening a regular
+        // child read-only, to avoid opening a protected or cloud-only object.
+        if(!FolderPathAllowed(m.policy,FolderRelativePath(m.source,child),S_ISDIR(named.st_mode))||
+           !OrdinaryLocalMetadata(FolderRelativePath(m.actual,child))||named.st_uid!=getuid()||
+           named.st_flags||(!S_ISDIR(named.st_mode)&&named.st_nlink!=1)){
+            ok=FolderFail(m,child,SCBilingual(@"含受保护、非本地、关联程序运行中或身份受限的内容。",@"Contains protected, non-local, associated running-app or identity-restricted content."));break;
+        }
+        int childFD=openat(fd,entry->d_name,S_ISDIR(named.st_mode)?dirFlags:O_RDONLY|O_NONBLOCK|O_NOFOLLOW|O_CLOEXEC);
+        SCFileIdentity *original=ObservedIdentity(named);
+        if(childFD<0||!original||!Bound(fd,entry->d_name,childFD)||fstat(childFD,&current)!=0||
+           current.st_gid!=named.st_gid||![ObservedIdentity(current) matchesSnapshot:original]){
+            if(childFD>=0)close(childFD);
+            ok=FolderFail(m,child,SCBilingual(@"项目不可读取或身份已变。",@"Entry is unreadable or its identity changed."));break;
+        }
+        ok=FolderNode(m,childFD,child,depth+1);
+        struct stat final;
+        if(ok&&(!Bound(fd,entry->d_name,childFD)||fstat(childFD,&final)!=0||final.st_gid!=named.st_gid||
+                ![ObservedIdentity(final) matchesSnapshot:original]))
+            ok=FolderFail(m,child,SCBilingual(@"子项目在复核中变化。",@"A descendant changed during review."));
+        close(childFD);if(!ok)break;
+    }
+    closedir(stream);
+    struct stat after;
+    if(ok&&(fstat(fd,&after)!=0||after.st_gid!=st.st_gid||![ObservedIdentity(after) matchesSnapshot:identity]))
+        ok=FolderFail(m,relative,SCBilingual(@"目录在复核中变化。",@"Directory changed during review."));
+    return ok;
+}
+static SCFolderManifest *ReadFolderManifest(int fd,NSString *source,NSString *actual,
+        NSArray *protections,BOOL (^cancelled)(void)) {
+    SCFolderManifest *m=[SCFolderManifest new];m.source=source;m.actual=actual;m.cancelled=cancelled;
+    m.policy=FolderPolicy(protections);m.records=[NSMutableDictionary dictionary];
+    struct stat st;struct statfs fs;
+    if(!m.policy||!ProtectionSnapshotMatches(protections)||!OrdinaryFolderRoot(source,m.policy)||
+       fstat(fd,&st)!=0||!S_ISDIR(st.st_mode)||fstatfs(fd,&fs)!=0||!(fs.f_flags&MNT_LOCAL)){
+        FolderFail(m,@"",SCBilingual(@"所选路径不是可复核的普通目录根。",@"The selected path is not a reviewable ordinary folder root."));return m;
+    }
+    m.device=st.st_dev;m.fsid=fs.f_fsid;
+    m.policy.running=ObservedRunningBundleIDs();m.policy.processes=ExpandedProcessNames();
+    if(!FolderNode(m,fd,@"",0)||!ProtectionSnapshotMatches(protections)){
+        if(!m.error)FolderFail(m,@"",SCBilingual(@"保护配置已变化。",@"Protection settings changed."));
+    }
+    return m;
+}
+static BOOL FolderManifestMatches(NSDictionary *expected,NSDictionary *actual,BOOL rootMoved) {
+    if(!expected||expected.count!=actual.count)return NO;
+    for(NSString *key in expected){
+        NSArray *a=expected[key],*b=actual[key];
+        if(!b||![a[1] isEqual:b[1]])return NO;
+        SCFileIdentity *left=a[0],*right=b[0];
+        // A same-volume system rename changes the root directory ctime.
+        // Descendants must still match the full reviewed metadata identities.
+        if(rootMoved&&!key.length){
+            if(![left isSameFileAsIdentity:right]||left.mode!=right.mode||
+               left.ownerUID!=right.ownerUID||left.fileFlags!=right.fileFlags||
+               left.linkCount!=right.linkCount||left.fileKind!=right.fileKind||
+               left.logicalBytes!=right.logicalBytes||
+               !SCFileTimestampEqual(left.modificationTime,right.modificationTime)||
+               left.hasBirthTime!=right.hasBirthTime||
+               (left.hasBirthTime&&!SCFileTimestampEqual(left.birthTime,right.birthTime)))return NO;
+        }else if(![left matchesSnapshot:right])return NO;
+    }
+    return YES;
+}
+static BOOL OpenFolderRoot(NSString *path,OpenFile *out,struct stat *st) {
+    NSString *parent=path.stringByDeletingLastPathComponent,*name=path.lastPathComponent;
+    if(!ValidComponent(name)||[path isEqual:parent])return NO;
+    OpenFile f={OpenDirectory(parent),-1};
+    if(f.dir>=0)f.fd=openat(f.dir,name.fileSystemRepresentation,dirFlags);
+    BOOL ok=f.fd>=0&&fstat(f.fd,st)==0&&S_ISDIR(st->st_mode)&&Bound(f.dir,name.fileSystemRepresentation,f.fd)&&
+        SameFS(f.dir,f.fd)&&DirectoryBound(f.dir,parent);
+    if(ok){*out=f;return YES;}ReleaseFile(f);return NO;
+}
+static BOOL FolderReviewCurrent(NSDictionary *row,NSArray *protections,BOOL (^cancelled)(void),OpenFile *held,NSString **reason) {
+    if(!Issued(row)||![row[@"preview"] boolValue]||!ProtectionSnapshotMatches(protections))return NO;
+    SCObservation *observation=row[@"observation"];
+    if(!observation.folderManifest)return NO;
+    NSString *path=row[@"path"];
+    OpenFile f;struct stat st;
+    if(!OpenFolderRoot(path,&f,&st)){
+        *reason=SCBilingual(@"目录身份不可确认、不可读取或跨卷。",@"Folder identity is unverified, unreadable or cross-volume.");return NO;
+    }
+    SCFolderManifest *m=ReadFolderManifest(f.fd,path,path,protections,cancelled);
+    struct stat final;
+    BOOL ok=!m.error&&FolderManifestMatches(observation.folderManifest,m.records,NO)&&
+        DirectoryBound(f.dir,path.stringByDeletingLastPathComponent)&&Bound(f.dir,path.lastPathComponent.fileSystemRepresentation,f.fd)&&
+        fstat(f.fd,&final)==0&&[ObservedIdentity(final) matchesSnapshot:row[@"identity"]]&&
+        !(cancelled&&cancelled());
+    if(ok&&held){*held=f;return YES;}
+    ReleaseFile(f);
+    if(!ok)*reason=m.error?:SCBilingual(@"目录或后代自扫描以来变化，请重新核对。",@"The folder or a descendant changed since scanning; review again.");
+    return ok;
+}
+static BOOL FolderContentsMatchAfterMove(NSDictionary *row,int fd,NSString *path,NSArray *protections,BOOL (^cancelled)(void)) {
+    SCObservation *observation=row[@"observation"];
+    SCFolderManifest *m=ReadFolderManifest(fd,row[@"path"],path,protections,cancelled);
+    struct stat held,named;
+    return !m.error&&FolderManifestMatches(observation.folderManifest,m.records,YES)&&
+        fstat(fd,&held)==0&&lstat(path.fileSystemRepresentation,&named)==0&&
+        held.st_dev==named.st_dev&&held.st_ino==named.st_ino&&S_ISDIR(named.st_mode)&&named.st_uid==getuid();
 }
 static void Note(SCFileScan *scan,NSString *path,NSString *reason){
     scan.issue([NSString stringWithFormat:@"%@：%@",path,reason]);
@@ -742,10 +1020,15 @@ static void Observe(SCFileScan *scan,NSString *path,struct stat st) {
     if(!identity){
         // Files without move authority still contribute visible metadata.
         NSString *reason=st.st_uid!=getuid()?SCBilingual(@"非当前用户所有",@"Not owned by the current user"):SCBilingual(@"多重硬链接或文件标记受限",@"Multiple hard links or restricted file flags");
-        if(st.st_size<0||st.st_blocks<0||st.st_nlink>1){Note(scan,path,reason);return;}
-        [scan.files addObject:@{@"name":path.lastPathComponent,@"path":path,@"category":@"普通文件",
-            @"status":@"仅查看",@"preview":@NO,@"detail":reason,@"personal":@(scan.manual),
-            @"bytes":@(st.st_size),@"allocated":@((uint64_t)st.st_blocks*512)}];
+        SCFileIdentity *readOnly=ObservedIdentity(st);
+        if(!readOnly||(st.st_nlink>1&&![scan.page isEqual:@"系统清理"])){Note(scan,path,reason);return;}
+        NSDictionary *classification=Classification(scan,path);
+        BOOL protected=OriginalRuleProtected(scan,path,scan.protections)||SystemProtected(path,scan.home,scan.temp);
+        NSMutableDictionary *row=[@{@"name":path.lastPathComponent,@"path":path,@"category":classification[@"category"],
+            @"status":protected?@"已保护":@"仅查看",@"preview":@NO,@"detail":reason,@"personal":@(scan.manual),
+            @"protected":@(protected),@"identity":readOnly,@"bytes":@(st.st_size),@"allocated":@(readOnly.allocatedBytes.unsignedLongLongValue)} mutableCopy];
+        NSDate *date=SCDateFromFileTimestamp(readOnly.modificationTime);if(date)row[@"modified"]=date;
+        [scan.files addObject:IssueRow(row,st)];
         return;
     }
     NSDictionary *rule=Classification(scan,path);
@@ -924,6 +1207,50 @@ NSArray<NSDictionary *> *SCAnalyzeFile(NSURL *file,SCCancellationToken *token,NS
         issue(SCBilingual(@"[不完整] 文件路径无效。",@"[不完整] Invalid file path."));return @[];
     }
     return AnalyzeRoots(file.URLByDeletingLastPathComponent,file.lastPathComponent,NO,@"系统清理",token,protections,1,1,issue);
+}
+NSArray<NSDictionary *> *SCAnalyzeItem(NSURL *item,SCCancellationToken *token,NSArray *protections,SCIssueSink issue){
+    NSString *path=item.path;
+    if(!item.isFileURL||!path.isAbsolutePath||![path isEqual:path.stringByStandardizingPath]||
+       !ValidComponent(path.lastPathComponent)||!ProtectionSnapshotMatches(protections)||!token||token.cancelled){
+        issue(SCBilingual(@"[不完整] 无效的项目或保护设置。",@"[不完整] Invalid item or protection settings."));return @[];
+    }
+    int parent=OpenDirectory(path.stringByDeletingLastPathComponent);struct stat named;
+    if(parent<0||fstatat(parent,path.lastPathComponent.fileSystemRepresentation,&named,AT_SYMLINK_NOFOLLOW)!=0){
+        if(parent>=0)close(parent);
+        issue(SCBilingual(@"[不完整] 无法查看指定项目。",@"[不完整] The selected item could not be inspected."));return @[];
+    }
+    close(parent);
+    if(S_ISREG(named.st_mode))return SCAnalyzeFile(item,token,protections,issue);
+    if(!S_ISDIR(named.st_mode)){
+        issue(SCBilingual(@"[不完整] 链接和特殊文件不支持清理。",@"[不完整] Links and special files are not supported for cleanup."));return @[];
+    }
+    SCFileIdentity *identity=ObservedIdentity(named);
+    if(!identity){issue(SCBilingual(@"[不完整] 目录身份无效。",@"[不完整] Invalid directory identity."));return @[];}
+    OpenFile f;struct stat root;
+    BOOL opened=OpenFolderRoot(path,&f,&root);
+    SCFolderManifest *m=opened?ReadFolderManifest(f.fd,path,path,protections,^BOOL{return token.cancelled;}):nil;
+    struct stat final;
+    BOOL eligible=opened&&m&&!m.error&&[ObservedIdentity(root) matchesSnapshot:identity]&&
+        DirectoryBound(f.dir,path.stringByDeletingLastPathComponent)&&Bound(f.dir,path.lastPathComponent.fileSystemRepresentation,f.fd)&&
+        fstat(f.fd,&final)==0&&[ObservedIdentity(final) matchesSnapshot:identity]&&
+        ProtectionSnapshotMatches(protections)&&!token.cancelled;
+    if(opened)ReleaseFile(f);
+    if(token.cancelled)return @[];
+    NSString *reason=eligible?[NSString stringWithFormat:SCBilingual(@"整目录：%lu 个后代文件、%lu 个子目录，逻辑大小 %@；高风险，移动会改变全部后代的原位置。",@"Whole folder: %lu descendant files, %lu descendant directories, %@ logical size; high risk, moving changes every descendant's original location."),
+        (unsigned long)m.fileCount,(unsigned long)m.folderCount,[NSByteCountFormatter stringFromByteCount:(int64_t)MIN(m.bytes,(uint64_t)INT64_MAX) countStyle:NSByteCountFormatterCountStyleFile]]:
+        (m.error?:SCBilingual(@"目录身份不可确认、不可读取或跨卷，不能整体移动。",@"Folder identity unverified, unreadable or cross-volume; cannot move the whole folder."));
+    if(!eligible)reason=[reason stringByAppendingString:SCBilingual(@" 可改为扫描目录中的单个文件。",@" Instead, scan the individual files in the folder.")];
+    NSMutableDictionary *fields=[@{@"id":NSUUID.UUID.UUIDString,@"name":path.lastPathComponent,@"path":path,
+        @"category":SCBilingual(@"整目录",@"Whole folder"),@"rule":@"personal",@"bundle":@"",@"personal":@YES,
+        @"protected":@(!eligible),@"preview":@(eligible),@"status":eligible?SCBilingual(@"手动选择",@"Manual selection"):SCBilingual(@"仅查看",@"View only"),
+        @"detail":reason,@"risk":SCBilingual(@"高",@"High"),@"identity":identity,@"directory":@YES,
+        @"compare":@NO} mutableCopy];
+    if(eligible){
+        fields[@"bytes"]=@(m.bytes);fields[@"allocated"]=@(m.allocated);
+        fields[@"descendantFiles"]=@(m.fileCount);fields[@"descendantDirectories"]=@(m.folderCount);
+    }else if(issue)issue(reason);
+    NSDate *date=SCDateFromFileTimestamp(identity.modificationTime);if(date)fields[@"modified"]=date;
+    return @[IssueRowWithManifest(fields,named,eligible?[m.records copy]:nil)];
 }
 NSArray<NSDictionary *> *SCAnalyzeRule(NSURL *directory,BOOL recursive,SCCancellationToken *token,
     NSArray *protections,SCIssueSink issue){

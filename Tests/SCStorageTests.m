@@ -12,10 +12,24 @@ extern NSData *SCStorageRecentHistoryAtForTest(int, off_t, NSUInteger, BOOL *, B
 extern NSData *SCStorageHistoryLineForTest(NSDictionary *,NSTimeInterval);
 extern BOOL SCStorageMatchesForTest(id,NSData *);
 extern NSData *SCStorageProtectionDigestForTest(NSArray *);
+extern id SCStorageTestPreferenceValue(id,id,NSString *);
+extern NSDictionary *SCStorageTestPreferenceMerge(id,id,NSString *,id);
 static void Require(BOOL value, NSString *message) {
     if(!value){NSLog(@"FAIL: %@",message);exit(1);}
 }
 static int LocalStorageTests(void) { @autoreleasepool {
+    NSArray *legacy=@[@{@"name":@"legacy-fixture"}];NSDictionary *strict=@{@"version":@1,@"rules":@[]};
+    Require([SCStorageTestPreferenceValue(nil,legacy,@"legacyRules") isEqual:legacy],@"old array read");
+    Require(SCStorageTestPreferenceValue(nil,legacy,@"rules")==nil,@"old array is not a strict rule envelope");
+    Require([SCStorageTestPreferenceValue(nil,strict,@"rules") isEqual:strict],@"strict old envelope read");
+    Require(SCStorageTestPreferenceValue(nil,strict,@"legacyRules")==nil,@"strict envelope is not a legacy array");
+    NSDictionary *up=SCStorageTestPreferenceMerge(@{@"protections":@[@"ext:pdf"]},legacy,@"rules",strict);
+    Require([up[@"protections"] isEqual:@[@"ext:pdf"]]&&[up[@"legacyRules"] isEqual:legacy]&&[up[@"rules"] isEqual:strict],@"preserve legacy and protections on migration");
+    NSDictionary *reverse=SCStorageTestPreferenceMerge(nil,strict,@"legacyRules",legacy);
+    Require([reverse[@"rules"] isEqual:strict]&&[reverse[@"legacyRules"] isEqual:legacy],@"preserve strict envelope while saving legacy rules");
+    Require(SCStorageTestPreferenceMerge(@[],legacy,@"rules",strict)==nil,@"invalid combined state is not overwritten");
+    NSArray *redactedRows=SCRedactedHistory(@[@{@"epoch":@1700000000,@"count":@3,@"timestamp":@"SECRET",@"page":@"SECRET",@"path":@"SECRET",@"detail":@"SECRET",@"result":@"SECRET"}]);
+    Require([redactedRows[0][@"count"] isEqual:@3]&&[redactedRows[0][@"timestamp"] hasSuffix:@"Z"]&&![[redactedRows description] containsString:@"SECRET"],@"redaction regenerates timestamp from numeric epoch only");
     Require(SCStorageProtectionDigestForTest(@[@"bundle:example.app"])!=nil,@"valid protection");
     Require(SCValidProtection(@"name:*.backup")&&!SCValidProtection(@"name:")&&!SCValidProtection(@"name:a/b"),@"filename protection");
     Require(SCValidProtection(@"volume:A27D58AB-5CA7-4B5B-8F1A-40065EAD5B3D")&&!SCValidProtection(@"volume:/Volumes/Offline"),@"volume protection");

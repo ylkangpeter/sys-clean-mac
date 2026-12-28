@@ -69,6 +69,7 @@ extra=(Sources/Analysis/{SCDeveloper,SCIndex,SCSpecial}.m Sources/Execution/{SCT
 run_test SCAutomationTests "$metadata" "$core" "$storage" "$engine" Tests/SCAutomationTests.m
 run_test SCAppleTests "$metadata" "$core" "$storage" "$engine" Tests/SCAppleTests.m
 run_test SCIndexTests "$metadata" "$core" "$storage" "$engine" Tests/SCIndexTests.m
+run_test SCDeveloperResourcesTests -DSC_DEVELOPER_RESOURCE_TESTING Sources/Analysis/SCDeveloperResources.m Tests/SCDeveloperResourcesTests.m
 run_test SCDeveloperTests "$metadata" "$core" "$storage" "$engine" Sources/Analysis/SCDeveloper.m Tests/SCDeveloperTests.m
 run_test SCTrashDeleteTests "$metadata" "$core" "$storage" "$engine" Tests/SCTrashDeleteTests.m
 run_test SCTrashManagerTests "$metadata" "$core" "$storage" "$engine" "${extra[@]}" Tests/SCTrashManagerTests.m

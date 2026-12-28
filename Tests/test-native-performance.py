@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import resource
+import signal
 import stat
 from pathlib import Path
 import subprocess
@@ -105,10 +106,32 @@ def main():
     # subprocesses (including sandbox wrapper/self-test), not a precise
     # measurement of Catalina or GUI memory, and not a hard 200 MiB claim.
     rss = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+    # Exercise the same native CLI entry against the same disposable fixture.
+    # Send SIGINT only to this new child, never a real app or system process.
+    # The full scan establishes that processing normally takes more than
+    # enough time to observe cooperative cancellation.
+    with subprocess.Popen(sandbox + [binary, "--scan", f"--target={root}", "--json"],
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as proc:
+        time.sleep(2)
+        require(proc.poll() is None, "Cancellation fixture finished before the signal")
+        cancellation_started = time.monotonic()
+        proc.send_signal(signal.SIGINT)
+        try:
+            out, err = proc.communicate(timeout=15)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.communicate()
+            raise AssertionError("CLI did not cooperate with cancellation in 15 seconds")
+        cancellation_seconds = time.monotonic() - cancellation_started
+        require(proc.returncode == 130, f"Cancellation returned {proc.returncode}: {err[:300]}")
+        cancelled = json.loads(out)
+        require(cancelled["readOnly"] and cancelled["cancelled"] and cancelled["partial"] and
+                cancelled["status"] == "cancelled", "Cancellation was advertised as a complete scan")
     print(json.dumps({"fixtureFiles": created, "fixtureDirectories": directories,
                       "fixtureCreationSeconds": round(create_seconds, 2),
                       "networkDeniedScanSeconds": round(elapsed, 2),
                       "childrenPeakRssBytes": rss,
+                      "cliCancellationLatencySeconds": round(cancellation_seconds, 3),
                       "metadataOnly": True, "contentReadBytes": 0}, sort_keys=True))
     print("Native network-denied 100,000-file metadata acceptance passed; fixture left for VM teardown.")
 

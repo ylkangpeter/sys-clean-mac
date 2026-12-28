@@ -57,6 +57,12 @@ jobs:
         env:
           SYSCLEAN_CI_NATIVE_TRASH: I_ACCEPT_DISPOSABLE_SYNTHETIC_TRASH
         run: bash Scripts/native-trash-acceptance.sh
+      - name: Run isolated cross-volume native transfer acceptance
+        if: matrix.os == 'macos-15-intel' && github.event_name != 'pull_request'
+        timeout-minutes: 3
+        env:
+          SYSCLEAN_CI_NATIVE_TRANSFER: I_ACCEPT_DISPOSABLE_SYNTHETIC_TRANSFER
+        run: bash Scripts/native-transfer-acceptance.sh
       - name: Verify application bundle
         run: |
           set -euo pipefail

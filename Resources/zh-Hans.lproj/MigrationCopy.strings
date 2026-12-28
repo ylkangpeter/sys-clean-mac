@@ -7,11 +7,11 @@
 "migration.copy.panel_confirm" = "复制符合条件的普通文件，来源：\n%@\n\n在以下目标内创建新的私有文件夹及事务凭据：\n%@\n\n读取源和目标文件字节用于 SHA-256 校验。不删除源文件、不覆盖、不修改配置或绕过权限。仅复制本人所有且有权复制的文件，不包含凭据、业务或受管理数据。";
 "migration.copy.panel_confirm_title" = "确认读取内容并创建副本";
 "migration.copy.panel_consent" = "我拥有且有权复制这些文件，并同意读取内容进行校验。";
-"migration.copy.panel_intro" = "来源：%@\n目标：%@\n新复制要求空目标；重新打开要求同一原始源目录及唯一已完成凭据。链接、ACL、资源叉或扩展属性、软件包、凭据路径或管理状态不明都会阻止操作。";
+"migration.copy.panel_intro" = "源目录：%@\n目标目录：%@\n新建复制要求空目标目录；重新核验要求相同原始目录及唯一完成记录。需要启用所有权的本地 APFS/HFS 卷。不支持、无法读取或已变化的 ACL/扩展属性、链接、程序包、凭据路径及未知管理状态均阻止操作。";
 "migration.copy.panel_isolate" = "隔离生成副本";
 "migration.copy.panel_isolate_confirm" = "仅将已认证且未变化的生成文件夹重命名为同一目标内新的恢复名称。不删除、不覆盖。若文件发生变化或出现新增文件，将停止操作。是否继续？";
 "migration.copy.panel_next" = "保留原件与旧配置。不完整副本需人工核对，并只能在另一个空目录重试。已完成副本可通过私有凭据及重新校验再次打开。本工具绝不删除原文件。";
-"migration.copy.panel_ready" = "尚未读取文件内容。请先关闭使用源目录的应用并单独备份。校验文件字节、普通权限和修改时间，原文件组必须一致；拒绝其他扩展元数据。范围上限为 10,000 项、32 层和 64 GiB。不能通过此工具保证文件不含业务秘密，请先自行确认。";
+"migration.copy.panel_ready" = "尚未读取文件内容。请先退出使用源目录的程序并做好独立备份。核验每个复制后代的文件内容、所有者/组、权限、ACL、修改与创建时间以及有界扩展属性（包括资源叉）。生成根目录有意保持私有，不采用原根目录权限及时间；源根存在 ACL 或扩展属性时停止。访问时间可能随读取变化，ctime 无法保留。最多 10,000 个对象、32 层、64 GiB。无法从内容证明没有业务机密，复制前请自行确认。";
 "migration.copy.panel_result" = "%@\n生成文件夹：%@\n已创建文件：%@ · SHA-256 已核验：%@ · 已写入：%@\n\n%@";
 "migration.copy.panel_running" = "正在预检路径、复制并重新读取生成文件内容。取消不会修改源目录，部分生成副本会保留。";
 "migration.copy.panel_start" = "复制并校验";
@@ -24,7 +24,7 @@
 "migration.copy.recovery_rejected" = "当前没有对该生成副本的已确认恢复授权。";
 "migration.copy.recovery_uncertain" = "已尝试重命名，但无法确认最终绑定关系。请人工核对两个名称。未执行删除。";
 "migration.copy.unsupported_source" = "预检拒绝不支持、无法访问、正在变化、疑似凭据名称、链接或带扩展元数据的对象，或已达到范围上限。没有复制文件，请使用官方手动流程。";
-"migration.copy.verified" = "复制的全部文件内容均通过 SHA-256 校验，源目录保留。这不代表应用一定正常、业务数据归属已核实，或不支持的元数据和配置已迁移。";
+"migration.copy.verified" = "已验证复制文件的 SHA-256 及支持的后代元数据，源目录保留。此结果不能证明应用行为、业务数据归属或配置迁移。";
 "migration.copy.receipt_failed" = "无法保存私有的待处理事务凭据，可能保留空的生成文件夹；尚未复制文件内容。";
 "migration.copy.verified_no_receipt" = "复制字节均已校验，但无法保存已完成的私有凭据。请保留原件；稍后不保证能够重新打开。";
 "migration.copy.resume" = "重新打开已核验副本";
@@ -38,3 +38,6 @@
 "migration.copy.receipt_unavailable" = "没有确认持久化完成凭据。保留原件，关闭后需人工核对。";
 "migration.copy.cache_command" = "可选配置：将下方准确命令粘贴到信任的终端，查询所选新缓存位置。";
 "migration.copy.cache_scope" = "环境变量只作用于该次命令，其他设置不变。可将查询替换为实际 npm 或 pip 调用以使用此缓存。SysClean 不执行命令。请确认应用行为并保留旧缓存；后续缓存写入可能使隔离恢复失效。";
+"migration.copy.filesystem_unsupported" = "目标不是启用所有权的可写本地 APFS/HFS 文件系统；无法验证 ACL、所有权、时间戳与扩展属性保留。未复制任何文件。";
+"migration.copy.metadata_verified" = "已核验后代所有者/组、权限、ACL、修改/创建时间及有界扩展属性。";
+"migration.copy.metadata_unverified" = "元数据核验未完成或不可用；不要将部分副本作为替代。";

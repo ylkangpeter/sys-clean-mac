@@ -167,7 +167,12 @@ static void Run(void){
     SCTestProtections=@[];
     CHECK(SystemProtected(@"/System/Library/test",SCTestHome,nil));
     CHECK(SCPathIsProtected(@"/private/tmp/archive",@[@"/tmp"]));
+    CHECK(SCPathIsProtected(@"/tmp/archive",@[@"/private/tmp"]));
+    CHECK(SCPathIsProtected(@"/var/folders/test/x",@[@"/private/var/folders/test"]));
+    CHECK(SCPathIsProtected(@"/private/etc/passwd",@[@"/etc"]));
     CHECK(SCPathIsProtected(@"/Users/test/Downloads/x",@[@"/System/Volumes/Data/Users/test/Downloads"]));
+    CHECK(SCPathIsProtected(@"/System/Volumes/Data/Users/test/Downloads/x",@[@"/Users/test/Downloads"]));
+    CHECK(SCPathIsProtected(@"/Users/test/Downloads/x",@[@"/System/Volumes/Data"]));
     CHECK(!SCPathIsProtected(@"/Users/test/Downloads/x",@[@"/Users/test/Downloads/y"]));
     CHECK(!DirectoryAllowed([SCTestHome stringByAppendingPathComponent:@"Documents/Unsafe.app"],SCTestHome,nil));
     CHECK(SCAnalyzeDirectory(folder,@"大文件",token,@[],1,1,issue).count==2);
@@ -175,6 +180,85 @@ static void Run(void){
     NEED(File(personal,"新文件.dmg",22,NO));
     manual=SCAnalyzeDirectory(folder,@"系统清理",token,@[],100,1,issue);
     CHECK(SCScanRowCanTrash(Find(manual,@"新文件.dmg"),@[]));
+    // Whole-directory review is explicit and fail-closed. These test
+    // observations never call the native Trash API or modify real data.
+    int review=Mk(personal,"WholeFolder");NEED(review>=0);
+    int sub=Mk(review,"Nested");NEED(sub>=0);
+    NEED(File(review,"plain.dat",1,NO)&&File(sub,"inner.zip",2,NO));
+    NSString *whole=[SCTestHome stringByAppendingPathComponent:@"Documents/WholeFolder"];
+    NSURL *wholeURL=[NSURL fileURLWithPath:whole isDirectory:YES];
+    NSArray *wholeRows=SCAnalyzeItem(wholeURL,token,@[],issue);
+    NSDictionary *wholeRow=wholeRows.firstObject;
+    NEED(wholeRows.count==1&&wholeRow[@"id"]);
+    CHECK([wholeRow[@"preview"] boolValue]);CHECK([wholeRow[@"directory"] boolValue]);
+    CHECK([wholeRow[@"descendantFiles"] unsignedIntegerValue]==2);
+    CHECK([wholeRow[@"descendantDirectories"] unsignedIntegerValue]==1);
+    CHECK([wholeRow[@"bytes"] unsignedLongLongValue]==2*1024*1024);
+    CHECK(SCScanRowCanReveal(wholeRow,@[]));
+    CHECK(SCScanRowCanTrash(wholeRow,@[]));
+    CHECK(SCScanRowCanTrash(wholeRow,@[])); // independent enumeration offset
+    CHECK(!SCScanRowCanTrash([wholeRow mutableCopy],@[]));
+    plan=SCTrashPreview(wholeRows,[NSSet setWithObject:wholeRow[@"id"]],@[],NO);
+    CHECK([plan[@"ready"] boolValue]);
+    CHECK([plan[@"bytes"] unsignedLongLongValue]==2*1024*1024);
+    NSArray *children=SCAnalyzeDirectory(wholeURL,@"系统清理",token,@[],100,1,issue);
+    NSDictionary *plain=Find(children,@"plain.dat");NEED(plain[@"id"]);
+    plan=SCTrashPreview([wholeRows arrayByAddingObjectsFromArray:children],
+        [NSSet setWithArray:@[wholeRow[@"id"],plain[@"id"]]],@[],NO);
+    CHECK(![plan[@"ready"] boolValue]);
+    SCTestProtections=@[@"ext:zip"];
+    CHECK(!SCScanRowCanTrash(wholeRow,SCTestProtections));
+    NSDictionary *blocked=SCAnalyzeItem(wholeURL,token,SCTestProtections,issue).firstObject;
+    CHECK(blocked&&![blocked[@"preview"] boolValue]&&[blocked[@"detail"] length]);
+    children=SCAnalyzeDirectory(wholeURL,@"系统清理",token,SCTestProtections,100,1,issue);
+    CHECK([Find(children,@"plain.dat")[@"preview"] boolValue]);
+    CHECK(![Find(children,@"inner.zip")[@"preview"] boolValue]);
+    SCTestProtections=@[[whole stringByAppendingPathComponent:@"Nested/inner.zip"]];
+    blocked=SCAnalyzeItem(wholeURL,token,SCTestProtections,issue).firstObject;
+    CHECK(blocked&&![blocked[@"preview"] boolValue]);
+    SCTestProtections=@[@"rule:personal"];
+    CHECK(![SCAnalyzeItem(wholeURL,token,SCTestProtections,issue).firstObject[@"preview"] boolValue]);
+    SCTestProtections=@[];
+    SCCancellationToken *stopped=[SCCancellationToken new];[stopped cancel];
+    CHECK(!SCScanRowCanTrashWithToken(wholeRow,@[],stopped));
+    CHECK(SCAnalyzeItem(wholeURL,stopped,@[],issue).count==0);
+    // A content modification without a pathname change must invalidate the
+    // full manifest. New/removed names and root replacement are rejected too.
+    int inside=openat(sub,"inner.zip",O_WRONLY|O_APPEND|O_NOFOLLOW|O_CLOEXEC);
+    NEED(inside>=0);CHECK(write(inside,"x",1)==1);close(inside);
+    CHECK(!SCScanRowCanTrash(wholeRow,@[]));
+    wholeRows=SCAnalyzeItem(wholeURL,token,@[],issue);wholeRow=wholeRows.firstObject;
+    NEED([wholeRow[@"preview"] boolValue]);
+    NEED(File(review,"new.txt",3,NO));
+    CHECK(!SCScanRowCanTrash(wholeRow,@[]));
+    NEED(symlinkat("plain.dat",review,"alias")==0);
+    blocked=SCAnalyzeItem(wholeURL,token,@[],issue).firstObject;
+    CHECK(blocked&&![blocked[@"preview"] boolValue]);
+    // Retain fixture symlink by a safe rename rather than deleting it.
+    NEED(renameat(review,"alias",personal,"fixture-symlink")==0);
+    NEED(linkat(review,"plain.dat",sub,"hardlink.dat",0)==0);
+    blocked=SCAnalyzeItem(wholeURL,token,@[],issue).firstObject;
+    CHECK(blocked&&![blocked[@"preview"] boolValue]);
+    NSDictionary *hard=SCAnalyzeFile([NSURL fileURLWithPath:[whole stringByAppendingPathComponent:@"plain.dat"]],token,@[],issue).firstObject;
+    CHECK(hard&&![hard[@"preview"] boolValue]&&SCScanRowCanReveal(hard,@[]));
+    // Separate folder for denied permissions and root replacement; all paths
+    // were created through the private fixture's already-open directory.
+    int unreadable=Mk(personal,"Unreadable");NEED(unreadable>=0&&File(unreadable,"hidden.bin",9,NO));
+    int hidden=openat(unreadable,"hidden.bin",O_RDONLY|O_NOFOLLOW|O_CLOEXEC);NEED(hidden>=0);
+    NEED(fchmod(hidden,0000)==0);
+    NSURL *unreadableURL=[NSURL fileURLWithPath:[SCTestHome stringByAppendingPathComponent:@"Documents/Unreadable"]];
+    blocked=SCAnalyzeItem(unreadableURL,token,@[],issue).firstObject;
+    CHECK(blocked&&![blocked[@"preview"] boolValue]);
+    CHECK(fchmod(hidden,0600)==0);close(hidden);
+    NSDictionary *beforeRename=SCAnalyzeItem(unreadableURL,token,@[],issue).firstObject;NEED([beforeRename[@"preview"] boolValue]);
+    NEED(renameat(personal,"Unreadable",personal,"RenamedFixture")==0);
+    NEED(Mk(personal,"Unreadable")>=0);
+    CHECK(!SCScanRowCanTrash(beforeRename,@[]));
+    // The volume-root check is exercised without requiring a real mount.
+    SCFolderManifest *wrongVolume=ReadFolderManifest(review,whole,whole,@[],^BOOL{return NO;});
+    wrongVolume.error=nil;wrongVolume.device=0;wrongVolume.records=[NSMutableDictionary dictionary];
+    CHECK(!FolderNode(wrongVolume,review,@"",0));
+    SCTrashInvalidatePreview();
     // Modify only the file created by this test, through its pinned private directory.
     int changed=openat(known,"sameB.bin",O_WRONLY|O_NOFOLLOW|O_CLOEXEC);
     NEED(changed>=0);struct stat st;NEED(fstat(changed,&st)==0&&EqualSnapshot(st,Find(rows,@"sameB.bin")[@"identity"]));

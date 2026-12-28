@@ -30,6 +30,10 @@
     [self.storageWindow showWindow:sender];
     [self.storageWindow.window makeKeyAndOrderFront:sender];
 }
+- (void)showSpaceAnalysis:(id)sender{
+    [self showStorage:sender];
+    if(![self.storageWindow openPageIdentifier:SCPageSpace])NSBeep();
+}
 - (void)clearIndex:(id)sender{[self.controller clearIndex:sender];}
 - (void)schedule:(id)sender{(void)sender;SCConfigureSchedule();}
 - (void)application:(NSApplication *)app openURLs:(NSArray<NSURL *> *)urls{

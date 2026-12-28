@@ -1,4 +1,5 @@
 #import "SCDeveloperInventory.h"
+#import "SCDeveloperResources.h"
 #import "SCMetadataAnalyzer.h"
 #import "SCLocalization.h"
 
@@ -35,6 +36,9 @@ NSArray<NSDictionary *> *SCDeveloperInventory(SCCancellationToken *token,SCIssue
         [rows addObject:[row copy]];
         if(observed&&partial&&issue)issue(SCIncompleteIssue([NSString stringWithFormat:SCL(@"developer.partial"),spec[0]]));
     }}
+#ifndef SC_METADATA_TESTING
+    if(!token.isCancelled)[rows addObjectsFromArray:SCDeveloperResourceInventory(home,token,issue)];
+#endif
     if(token.isCancelled&&issue)issue(SCIncompleteIssue(SCL(@"developer.cancelled")));
     return [rows copy];
 }

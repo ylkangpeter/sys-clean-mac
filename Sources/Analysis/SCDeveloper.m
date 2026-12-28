@@ -1,4 +1,5 @@
 #import "SCDeveloper.h"
+#import "SCDeveloperResources.h"
 #import "SCLanguage.h"
 #include <sys/stat.h>
 #include <sys/mount.h>
@@ -67,57 +68,12 @@ static void AddComponents(NSMutableArray *rows, NSString *path, NSString *catego
         NSDictionary *base=Inspect(child,child.lastPathComponent,token,issue);if(!base)continue;
         NSMutableDictionary *row=[base mutableCopy];row[@"category"]=category;
         if(bundle){row[@"managementBundle"]=bundle;row[@"actionLabel"]=SCBilingual(@"打开管理应用",@"Open management app");}
-        if([category isEqualToString:@"Simulator"]){
-            NSDictionary *plist=[NSDictionary dictionaryWithContentsOfURL:[child URLByAppendingPathComponent:@"device.plist"]];
-            if([plist[@"name"] isKindOfClass:NSString.class])row[@"name"]=plist[@"name"];
-            NSString *state=[plist[@"state"] description];
-            row[@"detail"]=[NSString stringWithFormat:@"%@ · %@",child.lastPathComponent,state ?: @""];
-        }
         [rows addObject:row];
     }
 }
 
-// Docker Engine's HTTP API is queried only over an existing local socket. No
-// CLI, daemon startup, mutation endpoint, or remote Docker host is used.
-static id DockerGet(NSString *socketPath, const char *endpoint){
-    struct stat st;if(stat(socketPath.fileSystemRepresentation,&st)!=0 || !S_ISSOCK(st.st_mode))return nil;
-    int fd=socket(AF_UNIX,SOCK_STREAM,0);if(fd<0)return nil;
-    int noSignal=1;setsockopt(fd,SOL_SOCKET,SO_NOSIGPIPE,&noSignal,sizeof(noSignal));
-    struct sockaddr_un addr={0};addr.sun_family=AF_UNIX;
-    const char *path=socketPath.fileSystemRepresentation;if(strlen(path)>=sizeof(addr.sun_path)){close(fd);return nil;}
-    strlcpy(addr.sun_path,path,sizeof(addr.sun_path));
-    int flags=fcntl(fd,F_GETFL,0);fcntl(fd,F_SETFL,flags|O_NONBLOCK);
-    int result=connect(fd,(struct sockaddr *)&addr,sizeof(addr));
-    if(result<0 && errno!=EINPROGRESS){close(fd);return nil;}
-    struct pollfd p={fd,POLLOUT,0};if(poll(&p,1,700)<=0){close(fd);return nil;}
-    int error=0;socklen_t len=sizeof(error);if(getsockopt(fd,SOL_SOCKET,SO_ERROR,&error,&len)!=0||error){close(fd);return nil;}
-    NSString *request=[NSString stringWithFormat:@"GET %s HTTP/1.0\r\nHost: localhost\r\nConnection: close\r\n\r\n",endpoint];
-    NSData *out=[request dataUsingEncoding:NSUTF8StringEncoding];if(send(fd,out.bytes,out.length,0)!=(ssize_t)out.length){close(fd);return nil;}
-    NSMutableData *data=[NSMutableData data];char buffer[8192];
-    while(data.length<4*1024*1024){p.events=POLLIN;if(poll(&p,1,700)<=0)break;ssize_t n=recv(fd,buffer,sizeof(buffer),0);if(n<=0)break;[data appendBytes:buffer length:(NSUInteger)n];}
-    close(fd);NSString *response=[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
-    NSRange separator=[response rangeOfString:@"\r\n\r\n"];
-    if(![response hasPrefix:@"HTTP/1.0 200 "] && ![response hasPrefix:@"HTTP/1.1 200 "])return nil;
-    if(separator.location==NSNotFound)return nil;
-    NSData *body=[[response substringFromIndex:NSMaxRange(separator)] dataUsingEncoding:NSUTF8StringEncoding];
-    return [NSJSONSerialization JSONObjectWithData:body options:0 error:NULL];
-}
-static void AddDocker(NSMutableArray *rows,SCCancellationToken *token){
-    NSString *user=[NSHomeDirectory() stringByAppendingPathComponent:@".docker/run/docker.sock"];
-    NSString *socketPath=access(user.fileSystemRepresentation,F_OK)==0?user:@"/var/run/docker.sock";
-    NSArray *specs=@[@[@"/containers/json?all=1",@"Containers"],@[@"/images/json",@"Images"],@[@"/volumes",@"Volumes"],@[@"/networks",@"Networks"]];
-    for(NSArray *spec in specs){if(token.isCancelled)return;id response=DockerGet(socketPath,[spec[0] UTF8String]);
-        NSArray *items=[response isKindOfClass:NSArray.class]?response:([response isKindOfClass:NSDictionary.class]?response[@"Volumes"]:nil);
-        if(![items isKindOfClass:NSArray.class])continue;
-        for(id item in items){if(![item isKindOfClass:NSDictionary.class])continue;
-            id name=item[@"Name"]?:item[@"Names"]?:item[@"RepoTags"]?:item[@"Id"];
-            if([name isKindOfClass:NSArray.class])name=[name firstObject];if(![name isKindOfClass:NSString.class])continue;
-            NSString *detail=[item[@"State"] isKindOfClass:NSString.class]?item[@"State"]:spec[1];
-            [rows addObject:@{@"name":name,@"category":[@"Docker " stringByAppendingString:spec[1]],@"status":SCBilingual(@"仅查看",@"View only"),@"detail":detail,@"bytes":@0,@"preview":@NO,@"managementBundle":@"com.docker.docker",@"actionLabel":SCBilingual(@"打开 Docker Desktop",@"Open Docker Desktop")}];
-        }
-    }
-}
 void SCDeveloperManage(NSWindow *parent,NSDictionary *row,void (^refresh)(void)){
+    if(SCDeveloperResourceManage(parent,row,refresh))return;
     NSString *bundle=[row[@"managementBundle"] isKindOfClass:NSString.class]?row[@"managementBundle"]:nil;
     // Only fixed application identifiers emitted by the inventory are accepted.
     NSSet *allowed=[NSSet setWithArray:@[@"com.apple.dt.Xcode",@"com.apple.iphonesimulator",@"com.docker.docker",@"com.parallels.desktop.console",@"com.vmware.fusion",@"com.utmapp.UTM",@"org.virtualbox.app.VirtualBox"]];
@@ -148,13 +104,7 @@ NSArray *SCDeveloperInspect(NSURL *directory,SCCancellationToken *token,NSArray 
     if(!directory && !token.isCancelled){
         NSString *home=NSHomeDirectory();
         NSArray *groups=@[
-            @[@"Library/Developer/CoreSimulator/Devices",@"Simulator",@"com.apple.iphonesimulator"],
-            @[@"Library/Developer/CoreSimulator/Profiles/Runtimes",@"Simulator runtime",@"com.apple.dt.Xcode"],
             @[@"Library/Developer/Xcode/Archives",@"Xcode archive",@"com.apple.dt.Xcode"],
-            @[@"Parallels",@"Parallels VM",@"com.parallels.desktop.console"],
-            @[@"Virtual Machines.localized",@"VMware VM",@"com.vmware.fusion"],
-            @[@"Library/Containers/com.utmapp.UTM/Data/Documents",@"UTM VM",@"com.utmapp.UTM"],
-            @[@"VirtualBox VMs",@"VirtualBox VM",@"org.virtualbox.app.VirtualBox"],
             @[@".android/avd",@"Android virtual device",@""],
             @[@".nvm/versions/node",@"Node version",@""],
             @[@".pyenv/versions",@"Python version",@""],
@@ -165,13 +115,7 @@ NSArray *SCDeveloperInspect(NSURL *directory,SCCancellationToken *token,NSArray 
             AddComponents(rows,[prefix stringByAppendingPathComponent:@"Cellar"],@"Homebrew formula",nil,token,issue);
             AddComponents(rows,[prefix stringByAppendingPathComponent:@"Caskroom"],@"Homebrew cask",nil,token,issue);
         }
-        NSString *vbox=[home stringByAppendingPathComponent:@"VirtualBox VMs"];
-        for(NSString *vm in [NSFileManager.defaultManager contentsOfDirectoryAtPath:vbox error:NULL]){
-            NSString *snapshots=[[vbox stringByAppendingPathComponent:vm] stringByAppendingPathComponent:@"Snapshots"];
-            AddComponents(rows,snapshots,@"VirtualBox snapshot",@"org.virtualbox.app.VirtualBox",token,issue);
-        }
-        AddComponents(rows,@"/Library/Developer/CoreSimulator/Profiles/Runtimes",@"Simulator runtime",@"com.apple.dt.Xcode",token,issue);
-        AddDocker(rows,token);
+        [rows addObjectsFromArray:SCDeveloperResourceInventory(home,token,issue)];
     }
     return rows;
 }

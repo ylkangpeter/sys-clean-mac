@@ -2,6 +2,7 @@
 #import "SCManagementInspector.h"
 #import "SCStorage.h"
 #import "SCLocalization.h"
+#import "SCTransferMetadata.h"
 #import <CommonCrypto/CommonDigest.h>
 #include <sys/stat.h>
 #include <sys/mount.h>
@@ -54,7 +55,16 @@ static BOOL MCName(NSString *n){return [n isKindOfClass:NSString.class]&&n.lengt
 static BOOL MCStable(NSArray<MCFrame *> *c){for(NSUInteger i=0;i<c.count;i++){MCFrame *f=c[i];struct stat a,b;if(fstat(f.fd,&a)!=0||!S_ISDIR(a.st_mode)||!MCObject(a,f.state)||!MCLocal(f.fd))return NO;int rc=i?fstatat(c[i-1].fd,f.name.fileSystemRepresentation,&b,AT_SYMLINK_NOFOLLOW):fstatat(AT_FDCWD,"/",&b,AT_SYMLINK_NOFOLLOW);if(rc||!MCObject(a,b))return NO;}return YES;}
 static NSArray<MCFrame *> *MCOpen(NSString *path){if(![path hasPrefix:@"/"]||path.length>4096||getuid()==0||getuid()!=geteuid())return nil;NSArray *p=[path componentsSeparatedByString:@"/"];if(p.count>130)return nil;int fd=open("/",MC_DIR);struct stat s;if(fd<0)return nil;if(fstat(fd,&s)||!MCLocal(fd)){close(fd);return nil;}NSMutableArray<MCFrame *> *c=[NSMutableArray arrayWithObject:[[MCFrame alloc]initWithFD:fd state:s name:@"/"]];for(NSUInteger i=1;i<p.count;i++){NSString *leaf=p[i];if(!leaf.length&&i+1==p.count)continue;if(!MCName(leaf)||!MCStable(c))return nil;struct stat a,b;int parent=c.lastObject.fd;const char *n=leaf.fileSystemRepresentation;if(!n||fstatat(parent,n,&a,AT_SYMLINK_NOFOLLOW)||!S_ISDIR(a.st_mode))return nil;fd=openat(parent,n,MC_DIR);if(fd<0)return nil;if(fstat(fd,&b)||!MCObject(a,b)||!MCLocal(fd)){close(fd);return nil;}[c addObject:[[MCFrame alloc]initWithFD:fd state:b name:leaf]];}return MCStable(c)?[c copy]:nil;}
 static BOOL MCContains(NSArray<MCFrame *> *c,struct stat target){for(MCFrame *f in c)if(MCObject(f.state,target))return YES;return NO;}
-static BOOL MCPlain(int fd,struct stat *out){struct stat s;if(fstat(fd,&s)||s.st_uid!=getuid()||s.st_flags||s.st_mode&07022||(!S_ISDIR(s.st_mode)&&(!S_ISREG(s.st_mode)||s.st_nlink!=1))||s.st_size<0||flistxattr(fd,NULL,0,0)!=0)return NO;errno=0;acl_t acl=acl_get_fd_np(fd,ACL_TYPE_EXTENDED);if(acl){acl_entry_t entry=NULL;errno=0;int r=acl_get_entry(acl,ACL_FIRST_ENTRY,&entry),e=errno;acl_free(acl);if(r==0||e!=EINVAL)return NO;}else if(errno!=ENOENT&&errno!=ENOATTR)return NO;if(out)*out=s;return YES;}
+static BOOL MCOrdinary(int fd,struct stat *out){
+    struct stat s;NSDictionary *attributes=SCTransferMetadata(fd,&s);
+    if(!attributes||s.st_mode&07022||s.st_size<0)return NO;
+    if(out)*out=s;return YES;
+}
+static BOOL MCPlain(int fd,struct stat *out){
+    struct stat s;if(!MCOrdinary(fd,&s)||flistxattr(fd,NULL,0,0)!=0)return NO;
+    NSData *acl=SCTransferACLDigest(fd);if(!acl||acl.length)return NO;
+    if(out)*out=s;return YES;
+}
 static BOOL MCOverlap(NSArray<MCFrame *> *a,NSArray<MCFrame *> *b){return MCContains(a,b.lastObject.state)||MCContains(b,a.lastObject.state);}
 static BOOL MCPrefix(NSString *base,NSString *path){if(!base.length||!path.length)return NO;NSString *a=base.lowercaseString,*b=path.lowercaseString;return [a isEqual:b]||[b hasPrefix:[a stringByAppendingString:@"/"]];}
 static BOOL MCCredentialName(NSString *name){NSString *n=name.lowercaseString;if([n hasPrefix:@"."]&&![n isEqual:@".ds_store"])return YES;NSArray *tokens=@[@"credential",@"password",@"secret",@"token",@"keychain",@"privatekey",@"id_rsa",@"id_ed25519",@"login data",@"cookies"];
@@ -72,11 +82,11 @@ static BOOL MCEmpty(int fd){NSMutableArray *names=[NSMutableArray array];return 
 static BOOL MCBinding(int parent,NSString *leaf,int fd,BOOL unchanged){struct stat n,a;return fstat(fd,&a)==0&&fstatat(parent,leaf.fileSystemRepresentation,&n,AT_SYMLINK_NOFOLLOW)==0&&(unchanged?MCState(a,n):MCObject(a,n));}
 static BOOL MCManifest(NSArray<MCFrame *> *root,NSArray<MCFrame *> *chain, NSString *relative, NSString *fullRoot,NSArray *protections, NSMutableDictionary *items,NSMutableArray *order,uint64_t *bytes,SCCancellationToken *token,BOOL source){
     if(token.isCancelled||chain.count-root.count>MC_MAX_DEPTH||!MCStable(root)||!MCStable(chain)||!MCSameFS(root.lastObject.fd,chain.lastObject.fd))return NO;
-    struct stat start;if(!MCPlain(chain.lastObject.fd,&start))return NO;NSMutableArray *names=[NSMutableArray array];if(!MCReadNames(chain.lastObject.fd,names,MC_MAX_ITEMS))return NO;
+    struct stat start;if(!MCOrdinary(chain.lastObject.fd,&start))return NO;NSMutableArray *names=[NSMutableArray array];if(!MCReadNames(chain.lastObject.fd,names,MC_MAX_ITEMS))return NO;
     [names sortUsingSelector:@selector(compare:)];
     for(NSString *name in names){if(token.isCancelled||items.count>=MC_MAX_ITEMS||(source&&MCCredentialName(name)))return NO;NSString *rel=relative.length?[relative stringByAppendingPathComponent:name]:name;NSString *path=[fullRoot stringByAppendingPathComponent:rel];if(path.length>4096||!MCPolicy(protections,path))return NO;
         int parent=chain.lastObject.fd;struct stat expected,opened;if(fstatat(parent,name.fileSystemRepresentation,&expected,AT_SYMLINK_NOFOLLOW)||(!S_ISREG(expected.st_mode)&&!S_ISDIR(expected.st_mode)))return NO;BOOL isDir=S_ISDIR(expected.st_mode);int fd=openat(parent,name.fileSystemRepresentation,isDir?MC_DIR:(O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK));if(fd<0)return NO;
-        BOOL ok=MCPlain(fd,&opened)&&MCState(expected,opened)&&MCSameFS(root.lastObject.fd,fd)&&MCBinding(parent,name,fd,YES)&&MCStable(chain);
+        BOOL ok=MCOrdinary(fd,&opened)&&MCState(expected,opened)&&MCSameFS(root.lastObject.fd,fd)&&MCBinding(parent,name,fd,YES)&&MCStable(chain);
         if(!ok){close(fd);return NO;}if(!isDir){if((uint64_t)opened.st_size>MC_MAX_BYTES-*bytes){close(fd);return NO;}*bytes+=(uint64_t)opened.st_size;}
         items[rel]=MCBox(opened);[order addObject:rel];
         if(isDir){MCFrame *next=[[MCFrame alloc]initWithFD:fd state:opened name:name];NSArray *deeper=[chain arrayByAddingObject:next];if(!MCManifest(root,deeper,rel,fullRoot,protections,items,order,bytes,token,source))return NO;}else close(fd);
@@ -167,7 +177,7 @@ static BOOL MCHashCopy(int src,int dst,struct stat expected,SCCancellationToken 
     memset(buf,0,128*1024);free(buf);return ok;
 }
 static BOOL MCOrdinaryMatches(struct stat target,struct stat src){return target.st_uid==src.st_uid&&target.st_gid==src.st_gid&&(target.st_mode&0777)==(src.st_mode&0777)&&target.st_mtimespec.tv_sec==src.st_mtimespec.tv_sec&&target.st_mtimespec.tv_nsec==src.st_mtimespec.tv_nsec;}
-static BOOL MCApplyOrdinaryMetadata(int fd,struct stat src){struct stat s;if(fstat(fd,&s)||s.st_gid!=src.st_gid)return NO;struct timespec times[2]={src.st_atimespec,src.st_mtimespec};return fchmod(fd,src.st_mode&0777)==0&&futimens(fd,times)==0;}
+
 static BOOL MCSourceParents(NSArray<MCFrame *> *chain,NSArray<MCFrame *> *root,NSString *relativeParent,NSDictionary *baseline){
     if(!MCContains(chain,root.lastObject.state)||!MCStable(root)||!MCStable(chain))return NO;
     if(!relativeParent.length||[relativeParent isEqual:@"."])return MCObject(chain.lastObject.state,root.lastObject.state);
@@ -187,6 +197,7 @@ static NSDictionary *MCExecute(NSURL *source,NSURL *destination,NSString *fixtur
     if(!fixture&&!SCManagementAllowsOrdinaryMigration(token))return MCResult(@"rejected",@"migration.copy.management_unknown",nil,0,0,0,nil);
     NSArray<MCFrame *> *a=MCOpen(src),*b=MCOpen(dst);struct stat sa,sb;
     if(!a||!b||MCOverlap(a,b)||!MCPlain(a.lastObject.fd,&sa)||!MCPlain(b.lastObject.fd,&sb)||!MCEmpty(b.lastObject.fd))return MCResult(@"rejected",@"migration.copy.range_rejected",nil,0,0,0,nil);
+    if(!SCTransferWritableFilesystem(b.lastObject.fd))return MCResult(@"rejected",@"migration.copy.filesystem_unsupported",nil,0,0,0,nil);
     NSMutableDictionary *baseline=[NSMutableDictionary dictionary];NSMutableArray *order=[NSMutableArray array];uint64_t total=0;
     if(!MCManifest(a,a,@"",src,protections,baseline,order,&total,token,YES))return MCResult(@"rejected",@"migration.copy.unsupported_source",nil,0,0,0,nil);
     struct stat sourceNow;struct statfs fs;if(fstat(a.lastObject.fd,&sourceNow)||!MCState(sa,sourceNow)||!MCStable(a)||!MCStable(b)||!MCEmpty(b.lastObject.fd)||fstatfs(b.lastObject.fd,&fs)||!fs.f_bsize||fs.f_bavail>UINT64_MAX/fs.f_bsize||total>fs.f_bavail*(uint64_t)fs.f_bsize||token.isCancelled)return MCResult(@"rejected",@"migration.copy.preflight_changed",nil,0,0,0,nil);
@@ -212,11 +223,11 @@ static NSDictionary *MCExecute(NSURL *source,NSURL *destination,NSString *fixtur
             if(fd<0){ok=NO;recorded=NO;break;}BOOL safe=MCPlain(fd,&made)&&MCBinding(dc.lastObject.fd,leaf,fd,YES)&&MCSameFS(out.lastObject.fd,fd)&&MCStable(dc);if(safe)created[rel]=MCBox(made);else recorded=NO;close(fd);if(!safe){ok=NO;break;}
         }else{
             int sf=openat(sc.lastObject.fd,leaf.fileSystemRepresentation,O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC);struct stat live;
-            if(sf<0){ok=NO;break;}BOOL safe=MCPlain(sf,&live)&&MCState(live,expected)&&MCSameFS(a.lastObject.fd,sf)&&MCBinding(sc.lastObject.fd,leaf,sf,YES)&&MCStable(sc)&&MCStable(dc);
+            if(sf<0){ok=NO;break;}BOOL safe=MCOrdinary(sf,&live)&&MCState(live,expected)&&MCSameFS(a.lastObject.fd,sf)&&MCBinding(sc.lastObject.fd,leaf,sf,YES)&&MCStable(sc)&&MCStable(dc);
             if(!safe){close(sf);ok=NO;break;}
             int df=openat(dc.lastObject.fd,leaf.fileSystemRepresentation,O_RDWR|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK,0600);if(df<0){close(sf);ok=NO;break;}
             copied++;struct stat made,after,sourceAfter;BOOL bound=MCPlain(df,&made)&&MCBinding(dc.lastObject.fd,leaf,df,YES)&&MCSameFS(out.lastObject.fd,df)&&MCStable(dc);
-            BOOL valid=bound&&MCHashCopy(sf,df,expected,token,&written)&&MCApplyOrdinaryMetadata(df,expected)&&fsync(df)==0&&fstat(sf,&sourceAfter)==0&&MCState(sourceAfter,expected)&&MCBinding(sc.lastObject.fd,leaf,sf,YES)&&MCStable(sc)&&MCStable(dc);
+            BOOL valid=bound&&MCHashCopy(sf,df,expected,token,&written)&&SCTransferApplyMetadata(sf,df,expected)&&fstat(sf,&sourceAfter)==0&&MCState(sourceAfter,expected)&&MCBinding(sc.lastObject.fd,leaf,sf,YES)&&MCStable(sc)&&MCStable(dc);
             BOOL known=fstat(df,&after)==0&&bound&&after.st_dev==made.st_dev&&after.st_ino==made.st_ino&&after.st_uid==made.st_uid&&MCBinding(dc.lastObject.fd,leaf,df,YES);
             close(df);close(sf);if(known)created[rel]=MCBox(after);else recorded=NO;
             if(!valid||!known||!MCOrdinaryMatches(after,expected)||after.st_size!=expected.st_size){ok=NO;break;}verified++;
@@ -225,7 +236,13 @@ static NSDictionary *MCExecute(NSURL *source,NSURL *destination,NSString *fixtur
     // Restore ordinary directory permissions/timestamps only after the entire
     // content copy; generated root remains private even if source root was not.
     if(ok)for(NSString *rel in [order reverseObjectEnumerator]){struct stat expected=MCUnbox(baseline[rel]);if(!S_ISDIR(expected.st_mode))continue;
-        NSArray<MCFrame *> *dc=MCOpen([output stringByAppendingPathComponent:rel]);struct stat after;if(!dc||!MCDestParents(dc,out,rel,created)||!MCApplyOrdinaryMetadata(dc.lastObject.fd,expected)||fsync(dc.lastObject.fd)||fstat(dc.lastObject.fd,&after)||!MCOrdinaryMatches(after,expected)){ok=NO;recorded=NO;break;}created[rel]=MCBox(after);
+        if(token.isCancelled){ok=NO;break;}
+        NSArray<MCFrame *> *sc=MCOpen([src stringByAppendingPathComponent:rel]),*dc=MCOpen([output stringByAppendingPathComponent:rel]);struct stat after;
+        if(!sc||!dc||!MCSourceParents(sc,a,rel,baseline)||!MCDestParents(dc,out,rel,created)||
+           !SCTransferApplyMetadata(sc.lastObject.fd,dc.lastObject.fd,expected)||
+           fstat(dc.lastObject.fd,&after)||!MCOrdinaryMatches(after,expected)){
+            ok=NO;recorded=NO;break;
+        }created[rel]=MCBox(after);
     }
     NSMutableDictionary *sourceAfter=[NSMutableDictionary dictionary],*destinationAfter=[NSMutableDictionary dictionary];NSMutableArray *ignore=[NSMutableArray array];uint64_t observedBytes=0,sourceBytes=0;
     // A complete result requires the source and every generated object to still
@@ -244,7 +261,7 @@ static NSDictionary *MCExecute(NSURL *source,NSURL *destination,NSString *fixtur
     }
     MCCopySession *session=nil;if(trusted){session=[MCCopySession new];session.destination=dst;session.generatedName=name;session.kind=kind;session.verified=ok;session.manifest=[containerAfter copy];session.destinationState=MCBox(sb);session.generatedState=MCBox(outerState);session.protections=[protections copy];session.synthetic=fixture!=nil;session.canIsolate=YES;}
     if(!ok&&issue)issue(SCIncompleteIssue(SCL(@"migration.copy.partial")));
-    NSMutableDictionary *result=[MCResult(ok?@"verified":@"partial",ok?(journal?@"migration.copy.verified":@"migration.copy.verified_no_receipt"):@"migration.copy.partial",generated,copied,verified,written,session) mutableCopy];result[@"journalSaved"]=@(journal);return [result copy];
+    NSMutableDictionary *result=[MCResult(ok?@"verified":@"partial",ok?(journal?@"migration.copy.verified":@"migration.copy.verified_no_receipt"):@"migration.copy.partial",generated,copied,verified,written,session) mutableCopy];result[@"journalSaved"]=@(journal);result[@"metadataVerified"]=@(ok);return [result copy];
 }
 NSDictionary *SCMigrationExecuteCopy(NSURL *source,NSURL *destination,BOOL consent,SCCancellationToken *token,SCIssueSink issue){return MCExecute(source,destination,nil,consent,token,issue,NSUIntegerMax);}
 // Reopen only after the caller explicitly selects the original source and
@@ -287,14 +304,19 @@ static NSDictionary *MCResume(NSURL *source,NSURL *destination,NSString *fixture
         NSValue *v=dataManifest[rel];if(!v){valid=NO;break;}
         struct stat x=MCUnbox(sourceManifest[rel]),y=MCUnbox(v);
         if((S_ISDIR(x.st_mode)!=S_ISDIR(y.st_mode))||!MCOrdinaryMatches(y,x)){valid=NO;break;}
-        if(S_ISDIR(x.st_mode))continue;
+        if(S_ISDIR(x.st_mode)){
+            NSArray<MCFrame *> *sd=MCOpen([src stringByAppendingPathComponent:rel]),*dd=MCOpen([dataPath stringByAppendingPathComponent:rel]);
+            if(!sd||!dd||!MCSourceParents(sd,a,rel,sourceManifest)||!MCSourceParents(dd,out,rel,dataManifest)||
+               !SCTransferMetadataEqual(sd.lastObject.fd,dd.lastObject.fd)){valid=NO;break;}
+            continue;
+        }
         NSString *parent=rel.stringByDeletingLastPathComponent,*leaf=rel.lastPathComponent;
         NSArray<MCFrame *> *sp=MCOpen([src stringByAppendingPathComponent:parent]),*dp=MCOpen([dataPath stringByAppendingPathComponent:parent]);
         if(!sp||!dp||!MCSourceParents(sp,a,parent,sourceManifest)||!MCSourceParents(dp,out,parent,dataManifest)){valid=NO;break;}
         struct stat sx,sy;
         if(fstatat(sp.lastObject.fd,leaf.fileSystemRepresentation,&sx,AT_SYMLINK_NOFOLLOW)||fstatat(dp.lastObject.fd,leaf.fileSystemRepresentation,&sy,AT_SYMLINK_NOFOLLOW)||!MCState(x,sx)||!MCState(y,sy)){valid=NO;break;}
         int sf=openat(sp.lastObject.fd,leaf.fileSystemRepresentation,O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK),df=openat(dp.lastObject.fd,leaf.fileSystemRepresentation,O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
-        valid=sf>=0&&df>=0&&MCPlain(sf,&sx)&&MCPlain(df,&sy)&&MCState(sx,x)&&MCState(sy,y)&&MCSameFS(a.lastObject.fd,sf)&&MCSameFS(out.lastObject.fd,df)&&MCBinding(sp.lastObject.fd,leaf,sf,YES)&&MCBinding(dp.lastObject.fd,leaf,df,YES)&&MCStable(sp)&&MCStable(dp)&&MCHashPair(sf,df,sx,sy,token)&&MCBinding(sp.lastObject.fd,leaf,sf,YES)&&MCBinding(dp.lastObject.fd,leaf,df,YES)&&MCStable(sp)&&MCStable(dp);
+        valid=sf>=0&&df>=0&&MCOrdinary(sf,&sx)&&MCOrdinary(df,&sy)&&MCState(sx,x)&&MCState(sy,y)&&MCSameFS(a.lastObject.fd,sf)&&MCSameFS(out.lastObject.fd,df)&&MCBinding(sp.lastObject.fd,leaf,sf,YES)&&MCBinding(dp.lastObject.fd,leaf,df,YES)&&MCStable(sp)&&MCStable(dp)&&MCHashPair(sf,df,sx,sy,token)&&SCTransferMetadataEqual(sf,df)&&MCBinding(sp.lastObject.fd,leaf,sf,YES)&&MCBinding(dp.lastObject.fd,leaf,df,YES)&&MCStable(sp)&&MCStable(dp);
         if(sf>=0)close(sf);if(df>=0)close(df);if(!valid)break;verified++;
     }}
     // Repeat complete metadata observations after reading all file bytes.
@@ -303,7 +325,7 @@ static NSDictionary *MCResume(NSURL *source,NSURL *destination,NSString *fixture
     [unused removeAllObjects];valid=valid&&MCManifest(outer,outer,@"",generated,p,freshB,unused,&freshBB,token,NO)&&MCEqualManifest(sourceManifest,freshA)&&MCEqualManifest(copyManifest,freshB)&&fstat(a.lastObject.fd,&lastA)==0&&MCState(sa,lastA)&&fstat(outer.lastObject.fd,&lastB)==0&&MCState(outerRoot,lastB)&&MCStable(b)&&MCStable(outer)&&MCBinding(b.lastObject.fd,name,outer.lastObject.fd,YES)&&!token.isCancelled&&(fixture||[p isEqualToArray:SCLoadProtections()]);
     if(!valid){if(issue)issue(SCIncompleteIssue(SCL(@"migration.copy.resume_changed")));return MCResult(@"rejected",@"migration.copy.resume_changed",generated,0,verified,0,nil);}
     MCCopySession *session=[MCCopySession new];session.destination=dst;session.generatedName=name;session.kind=kind;session.verified=YES;session.manifest=[copyManifest copy];session.destinationState=MCBox(sb);session.generatedState=MCBox(outerRoot);session.protections=[p copy];session.synthetic=fixture!=nil;session.canIsolate=YES;
-    NSMutableDictionary *r=[MCResult(@"verified",@"migration.copy.resumed",generated,verified,verified,dataBytes,session) mutableCopy];r[@"journalSaved"]=@YES;r[@"resumed"]=@YES;return [r copy];
+    NSMutableDictionary *r=[MCResult(@"verified",@"migration.copy.resumed",generated,verified,verified,dataBytes,session) mutableCopy];r[@"journalSaved"]=@YES;r[@"resumed"]=@YES;r[@"metadataVerified"]=@YES;return [r copy];
 }
 NSDictionary *SCMigrationResumeCopy(NSURL *source,NSURL *destination,BOOL consent,SCCancellationToken *token,SCIssueSink issue){
     return MCResume(source,destination,nil,consent,token,issue);

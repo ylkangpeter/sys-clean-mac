@@ -13,7 +13,7 @@ int main(void){@autoreleasepool{
     assert(!Manifest(root,@[]));
     [NSThread.currentThread.threadDictionary removeObjectForKey:@"SCMigrationCancel"];
     NSDictionary *before=Manifest(root,@[]);
-    assert(before.count==1);
+    assert(before.count==2);
     assert(!Manifest(root,@[@"ext:txt"]));
     assert([@"def" writeToFile:file atomically:NO encoding:NSUTF8StringEncoding error:NULL]);
     assert(![before isEqual:Manifest(root,@[])]);
@@ -25,6 +25,8 @@ int main(void){@autoreleasepool{
     assert([fm createDirectoryAtPath:src withIntermediateDirectories:NO attributes:@{NSFilePosixPermissions:@0700} error:NULL]);
     NSString *input=[src stringByAppendingPathComponent:@"sample.txt"];
     assert([@"original" writeToFile:input atomically:NO encoding:NSUTF8StringEncoding error:NULL]);
+    assert(setxattr(input.fileSystemRepresentation,"com.example.migration.test","sample-attribute",16,0,0)==0);
+    NSDictionary *originalManifest=Manifest(src,@[]);assert(originalManifest);
     NSString *uuid=NSUUID.UUID.UUIDString;
     NSString *dest=[root stringByAppendingPathComponent:[@"SysClean-" stringByAppendingString:uuid]];
     NSDictionary *job=@{@"uuid":uuid,@"destination":dest};
@@ -42,6 +44,9 @@ int main(void){@autoreleasepool{
     testPolicy=@[];
     Transfer(src,@"test",job,0,testPolicy);
     assert([testJob[@"active"] isEqual:@YES]&&MatchesLink(src,dest));
+    assert(ManifestEquivalent(originalManifest,Manifest(dest,@[])));
+    char attribute[32]={0};assert(getxattr([dest stringByAppendingPathComponent:@"sample.txt"].fileSystemRepresentation,"com.example.migration.test",attribute,sizeof attribute,0,0)==16);
+    assert(!memcmp(attribute,"sample-attribute",16));
     assert([@"edited" writeToFile:input atomically:NO encoding:NSUTF8StringEncoding error:NULL]);
     assert(MoveExclusive(src,[src stringByAppendingFormat:@".restore-%@.link",uuid]));
     Transfer(src,@"test",testJob,1,testPolicy);
@@ -56,6 +61,8 @@ int main(void){@autoreleasepool{
     assert([testJob[@"active"] isEqual:@YES]&&MatchesLink(single,fileDest));
     Transfer(single,@"file",testJob,1,testPolicy);
     assert(!testJob&&[[NSString stringWithContentsOfFile:single encoding:NSUTF8StringEncoding error:NULL] isEqual:@"file contents"]);
-    assert([fm removeItemAtPath:root error:NULL]);
+    // Isolated test-only root retained. No recursive cleanup after path checks:
+    // the process does not claim same-UID races cannot replace a named object.
+    fprintf(stderr,"Private synthetic migration fixture retained: %s\n",root.fileSystemRepresentation);
     puts("Migration checks passed");
 }return 0;}

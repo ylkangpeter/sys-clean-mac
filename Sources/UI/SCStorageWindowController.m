@@ -7,6 +7,7 @@
 #import "SCVolumeUsage.h"
 #import "SCVolumeSnapshots.h"
 #import "SCDeveloperInventory.h"
+#import "SCDeveloperResources.h"
 #import "SCMigrationPlan.h"
 #import "SCMigrationCopyPanel.h"
 #import "SCCustomRules.h"
@@ -485,6 +486,11 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
     if(![self.page isEqual:pages[index]]){self.page=pages[index];[self loadPage];}
     [self refreshNavigation];return YES;
 }
+- (BOOL)openPageIdentifier:(NSString *)identifier {
+    NSUInteger idx=[Pages() indexOfObject:identifier];
+    if(idx==NSNotFound||self.busy||self.window.attachedSheet)return NO;
+    return [self selectPageAtIndex:idx];
+}
 - (void)navigationClicked:(SCNavigationButton *)sender {
     if(sender.tag>=0)[self selectPageAtIndex:(NSUInteger)sender.tag];
 }
@@ -593,7 +599,8 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
     self.preferencesOperations.hidden=!settings;self.preferencesOperations.enabled=!self.busy;
     self.protectSelectedPath.hidden=!(broad||review||app||startup);
     self.protectSelectedPath.enabled=!self.busy&&selected&&[self.visible[self.table.selectedRow][@"path"] hasPrefix:@"/"];
-    self.scopeButton.hidden=!broad;self.volumeButton.hidden=!broad;self.accessButton.hidden=!broad;
+    self.scopeButton.hidden=!(broad||cleanup);self.volumeButton.hidden=!broad;self.accessButton.hidden=!broad;
+    self.scopeButton.title=cleanup?SCBilingual(@"选择文件或目录…",@"Choose File or Folder…"):SCL(@"ui.scope.choose");
     self.scopeButton.enabled=!self.busy;self.volumeButton.enabled=!self.busy;self.accessButton.enabled=!self.busy;
     self.verifyDuplicates.hidden=!dup;self.verifyDuplicates.enabled=!self.busy&&self.broadRoot!=nil;
     self.saveSnapshot.hidden=!space;self.compareSnapshot.hidden=!space;self.spaceTrend.hidden=!space;
@@ -608,7 +615,9 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
     self.migrationSourceButton.hidden=!migration;self.migrationDestinationButton.hidden=!migration;self.migrationGuideButton.hidden=!migration;
     self.migrationSourceButton.enabled=!self.busy;self.migrationDestinationButton.enabled=!self.busy;self.migrationGuideButton.enabled=!self.busy&&self.migrationGuide.count>0;
     self.migrationCopyButton.hidden=!migration;self.migrationCopyButton.enabled=!self.busy&&self.migrationSource!=nil&&self.migrationDestination!=nil;
-    self.osGuideButton.hidden=!(app||startup||system);self.osGuideButton.enabled=!self.busy;
+    BOOL resourceSelected=developer&&!self.developerCacheMode&&selected&&[self.visible[self.table.selectedRow][@"resourceKind"] length];
+    self.osGuideButton.hidden=!(app||startup||system||resourceSelected);self.osGuideButton.enabled=!self.busy;
+    self.osGuideButton.title=resourceSelected?(self.visible[self.table.selectedRow][@"actionLabel"]?:SCL(@"parity.manage_in_macos")):SCL(@"parity.manage_in_macos");
     self.extraDiagnosticsButton.hidden=!system;self.extraDiagnosticsButton.enabled=!self.busy;
     self.languagePopup.hidden=!settings;self.languageLabel.hidden=!settings;self.languagePopup.enabled=!self.busy;
     self.customAdd.hidden=!customList;self.customEdit.hidden=!customList;self.customRemove.hidden=!customList;
@@ -728,16 +737,31 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
 #endif
 }
 - (void)chooseScope:(id)sender {
-    (void)sender;if(self.busy||!BroadPage(self.page))return;
-    NSOpenPanel *panel=[NSOpenPanel openPanel];panel.canChooseDirectories=YES;panel.canChooseFiles=NO;
+    (void)sender;
+    BOOL cleanup=[self.page isEqual:SCPageCleanup];if(self.busy||(!BroadPage(self.page)&&!cleanup))return;
+    NSOpenPanel *panel=[NSOpenPanel openPanel];panel.canChooseDirectories=YES;panel.canChooseFiles=cleanup;
     panel.allowsMultipleSelection=NO;panel.canCreateDirectories=NO;panel.resolvesAliases=NO;
-    panel.showsHiddenFiles=YES;panel.title=SCL(@"ui.scope.select_title");
-    panel.prompt=SCL(@"ui.scope.select_prompt");panel.message=SCL(@"ui.scope.select_message");
+    panel.showsHiddenFiles=YES;panel.title=cleanup?SCBilingual(@"选择文件或目录",@"Choose File or Folder"):SCL(@"ui.scope.select_title");
+    panel.prompt=SCL(@"ui.scope.select_prompt");panel.message=cleanup?SCBilingual(@"选择本地普通文件或目录，不依赖缓存规则。",@"Choose an ordinary local file or folder, without a cache rule."):SCL(@"ui.scope.select_message");
     panel.directoryURL=self.broadRoot?:[NSURL fileURLWithPath:@"/" isDirectory:YES];
     [panel beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response){
         if(response!=NSModalResponseOK)return;
-        if(panel.URL.isFileURL&&panel.URL.path.length){self.broadRoot=[panel.URL copy];[self loadPage];}
-        else [self alert:SCL(@"ui.scope.invalid") info:SCL(@"ui.scope.invalid_message")];
+        NSURL *url=panel.URL;
+        if(!url.isFileURL||!url.path.length){[self alert:SCL(@"ui.scope.invalid") info:SCL(@"ui.scope.invalid_message")];return;}
+        if(!cleanup){self.broadRoot=[url copy];[self loadPage];return;}
+        NSNumber *isDirectory=nil;
+        if(![url getResourceValue:&isDirectory forKey:NSURLIsDirectoryKey error:NULL]||!isDirectory.boolValue){
+            [self startScanWithVerifiedDuplicates:NO manualItem:url wholeItem:YES];return;
+        }
+        NSAlert *a=[NSAlert new];a.messageText=SCBilingual(@"复核方式",@"Review scope");
+        a.informativeText=SCBilingual(@"整目录需要复核每个后代，含受保护或不可读取内容即阻止移动。扫描目录内容则可独立选择普通文件。",@"Whole-folder review checks every descendant and blocks moving when contents are protected or unreadable. Scanning contents allows independent selection of ordinary files.");
+        [a addButtonWithTitle:SCBilingual(@"取消",@"Cancel")];
+        [a addButtonWithTitle:SCBilingual(@"扫描单个文件",@"Scan individual files")];
+        [a addButtonWithTitle:SCBilingual(@"复核整目录",@"Review whole folder")];
+        [a beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse answer){
+            if(answer==NSAlertSecondButtonReturn)[self startScanWithVerifiedDuplicates:NO manualItem:url wholeItem:NO];
+            if(answer==NSAlertThirdButtonReturn)[self startScanWithVerifiedDuplicates:NO manualItem:url wholeItem:YES];
+        }];
     }];
 }
 - (void)chooseStartupVolume:(id)sender {
@@ -779,6 +803,10 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
     }];
 }
 - (void)startScanWithVerifiedDuplicates:(BOOL)verify {
+    [self startScanWithVerifiedDuplicates:verify manualItem:nil wholeItem:NO];
+}
+- (void)startScanWithVerifiedDuplicates:(BOOL)verify manualItem:(NSURL *)item wholeItem:(BOOL)wholeItem {
+    if(self.busy||(![self.page isEqual:SCPageCleanup]&&item))return;
     if([self.page isEqual:SCPageOverview]){[self loadPage];return;}
     NSString *page=self.page;BOOL broad=BroadPage(page);
     BOOL migration=[page isEqual:SCPageMigration],developer=[page isEqual:SCPageDeveloper],custom=[page isEqual:SCPageCustomRules]&&self.customResults;
@@ -827,7 +855,8 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
                     if([page isEqual:SCPageSystem]&&!token.isCancelled)
                         result=[[(result?:@[]) arrayByAddingObjectsFromArray:SCInspectManagement(token)] arrayByAddingObjectsFromArray:SCSystemStorageDiagnostics(token)];
                 }
-                else if([page isEqual:SCPageCleanup])result=SCAnalyze(page,token,p,large,dup,issue);
+                else if([page isEqual:SCPageCleanup])result=item?(wholeItem?SCAnalyzeItem(item,token,p,issue):
+                    SCAnalyzeDirectory(item,page,token,p,large,dup,issue)):SCAnalyze(page,token,p,large,dup,issue);
             }@catch(NSException *e){(void)e;issue(SCIncompleteIssue(SCL(@"ui.internal.task.exception.results.were.not.published")));result=@[];}
             if(!result)result=@[];
             BOOL cancelled=token.isCancelled||[metadata[@"cancelled"] boolValue]||[rulePlan[@"cancelled"] boolValue];
@@ -889,7 +918,7 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
         [[NSWorkspace sharedWorkspace] activateFileViewerSelectingURLs:@[[NSURL fileURLWithPath:path]]];return;
     }
     NSArray *p=SCLoadProtections();
-    if(!p||!path.length||SCPathIsProtected(path,p)||
+    if(!p||!path.length||
         !(SCScanRowCanReveal(r,p)||SCInspectionRowCanReveal(r,p))){
         [self alert:SCL(@"ui.could.not.reveal.safely") info:SCL(@"ui.the.path.may.have.changed.be.protected")];return;
     }
@@ -928,7 +957,10 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
     uint64_t allocated=0;NSMutableArray *lines=[NSMutableArray array];
     for(NSDictionary *r in valid){
         uint64_t m=[r[@"allocated"] unsignedLongLongValue];allocated=UINT64_MAX-allocated<m?UINT64_MAX:allocated+m;
-        if(lines.count<300)[lines addObject:r[@"path"]?:r[@"name"]?:@""];
+        if(lines.count<300){
+            NSString *path=r[@"path"]?:r[@"name"]?:@"";
+            [lines addObject:[r[@"directory"] boolValue]?[NSString stringWithFormat:@"%@\n%@",path,r[@"detail"]?:@""]:path];
+        }
     }
     for(NSDictionary *r in skipped)if(lines.count<300)[lines addObject:[NSString stringWithFormat:SCL(@"ui.skipped"),r[@"path"]?:r[@"name"]?:@"",r[@"detail"]?:SCL(@"ui.safety.check.failed")]];
     if(valid.count+skipped.count>300)[lines addObject:SCL(@"ui.showing.up.to.300.items.all.others")];
@@ -939,9 +971,9 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
         (unsigned long)valid.count,plan[@"selectedCount"]?:@0,SizeText(plan[@"bytes"]),SizeText(@(allocated)),plan[@"detail"]?:@""];
     NSTextView *t=[[NSTextView alloc]initWithFrame:NSMakeRect(0,0,600,180)];t.editable=NO;t.string=[lines componentsJoinedByString:@"\n"];
     NSScrollView *s=Scroll(t,YES);s.frame=NSMakeRect(0,0,600,180);a.accessoryView=s;
-    if(canMove)[a addButtonWithTitle:SCL(@"parity.move_button")];[a addButtonWithTitle:SCL(@"ui.close")];
+    [a addButtonWithTitle:SCL(@"ui.close")];if(canMove)[a addButtonWithTitle:SCL(@"parity.move_button")];
     [a beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response){
-        if(canMove&&response==NSAlertFirstButtonReturn)[self confirmPlan:plan];else SCTrashInvalidatePreview();
+        if(canMove&&response==NSAlertSecondButtonReturn)[self confirmPlan:plan];else SCTrashInvalidatePreview();
     }];
 }
 - (void)confirmPlan:(NSDictionary *)plan {
@@ -1122,6 +1154,7 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
     (void)sender;if(self.busy)return;
     if(self.table.selectedRow>=0&&self.table.selectedRow<(NSInteger)self.visible.count){
         NSDictionary *selected=self.visible[self.table.selectedRow];NSString *page=[self.page copy];
+        if([page isEqual:SCPageDeveloper]&&SCDeveloperResourceManage(self.window,selected,^{if(!self.busy&&[self.page isEqual:page])[self startScanWithVerifiedDuplicates:NO];}))return;
         if(SCShowUserAppAction(self.window,selected,page,^BOOL{
             NSInteger i=self.table.selectedRow;return !self.busy&&[self.page isEqual:page]&&i>=0&&i<(NSInteger)self.visible.count&&self.visible[i]==selected;
         },^{if(!self.busy&&[self.page isEqual:page])[self loadPage];}))return;

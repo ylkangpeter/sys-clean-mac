@@ -45,6 +45,7 @@
 - (void)setBusyState:(BOOL)value {self.busy=value;self.closeButton.enabled=!value;self.cancel.enabled=value;self.consent.enabled=!value&&!self.result;self.start.enabled=!value&&!self.result&&self.consent.state==NSControlStateValueOn;self.resume.enabled=self.start.enabled;self.isolate.enabled=!value&&[self.result[@"recoveryAvailable"] boolValue];if(value)[self.spinner startAnimation:nil];else[self.spinner stopAnimation:nil];}
 - (void)displayResult:(NSDictionary *)r {
     NSString *next=SCL(@"migration.copy.panel_next");
+    if(r[@"metadataVerified"])next=[next stringByAppendingFormat:@"\n\n%@",SCL([r[@"metadataVerified"] boolValue]?@"migration.copy.metadata_verified":@"migration.copy.metadata_unverified")];
     if([r[@"status"] isEqual:@"verified"]){
         next=[next stringByAppendingFormat:@"\n\n%@",SCL([r[@"journalSaved"] boolValue]?@"migration.copy.receipt_ready":@"migration.copy.receipt_unavailable")];
         NSString *command=SCMigrationCacheCommand(r);

@@ -3,6 +3,8 @@
 #import "SCScanEngine.h"
 #import "SCStorage.h"
 #import "SCLanguage.h"
+#import "SCTransferMetadata.h"
+#import "SCManagementInspector.h"
 #import <CommonCrypto/CommonDigest.h>
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -11,21 +13,22 @@
 #include <unistd.h>
 #include <errno.h>
 
-static BOOL LocalFolder(NSString *path){
-    if(!path.isAbsolutePath||![path isEqual:[NSString pathWithComponents:path.pathComponents]])return NO;
+static int OpenLocalFolder(NSString *path){
+    if(!path.isAbsolutePath||![path isEqual:[NSString pathWithComponents:path.pathComponents]])return -1;
     int fd=open("/",O_DIRECTORY|O_RDONLY|O_CLOEXEC);
     for(NSString *part in path.pathComponents){
         if([part isEqual:@"/"])continue;
-        if([part isEqual:@"."]||[part isEqual:@".."]||fd<0){if(fd>=0)close(fd);return NO;}
+        if([part isEqual:@"."]||[part isEqual:@".."]||fd<0){if(fd>=0)close(fd);return -1;}
         int next=openat(fd,part.fileSystemRepresentation,O_DIRECTORY|O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
         close(fd);fd=next;
     }
     struct stat st;struct statfs fs;
     BOOL ok=fd>=0&&fstat(fd,&st)==0&&st.st_uid==getuid()&&!(st.st_mode&0022)&&
         fstatfs(fd,&fs)==0&&(fs.f_flags&MNT_LOCAL)&&!(fs.f_flags&MNT_RDONLY);
-    if(fd>=0)close(fd);
-    return ok;
+    if(!ok&&fd>=0){close(fd);fd=-1;}
+    return ok?fd:-1;
 }
+static BOOL LocalFolder(NSString *path){int fd=OpenLocalFolder(path);if(fd<0)return NO;close(fd);return YES;}
 static BOOL Cancelled(void){
     SCCancellationToken *token=NSThread.currentThread.threadDictionary[@"SCMigrationCancel"];
     return token.cancelled;
@@ -62,44 +65,44 @@ static BOOL CustomSourceAllowed(NSString *path,NSArray *policy){
     }
     return YES;
 }
-static NSData *HashFile(NSString *path,struct stat before){
-    if(before.st_nlink!=1||!S_ISREG(before.st_mode))return nil;
-    int fd=open(path.fileSystemRepresentation,O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC);
-    if(fd<0)return nil;
-    struct stat after;
-    CC_SHA256_CTX ctx; CC_SHA256_Init(&ctx);
-    unsigned char buffer[65536],digest[CC_SHA256_DIGEST_LENGTH];
-    off_t total=0;ssize_t n;
-    do{
-        if(Cancelled()){close(fd);return nil;}
-        n=read(fd,buffer,sizeof buffer);
-        if(n<0&&errno==EINTR)continue;
-        if(n<=0)break;
-        total+=n;CC_SHA256_Update(&ctx,buffer,(CC_LONG)n);
-    }while(total<=before.st_size);
-    BOOL ok=n==0&&total==before.st_size&&fstat(fd,&after)==0&&after.st_dev==before.st_dev&&after.st_ino==before.st_ino&&
-        after.st_ctimespec.tv_sec==before.st_ctimespec.tv_sec&&after.st_ctimespec.tv_nsec==before.st_ctimespec.tv_nsec;
-    close(fd);
+static NSDictionary *ManifestNode(NSString *path,struct stat expected){
+    int flags=O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC|(S_ISDIR(expected.st_mode)?O_DIRECTORY:0);
+    int parent=OpenLocalFolder(path.stringByDeletingLastPathComponent);
+    if(parent<0)return nil;
+    int fd=openat(parent,path.lastPathComponent.fileSystemRepresentation,flags);
+    if(fd<0){close(parent);return nil;}
+    struct stat live,after;
+    NSDictionary *attributes=SCTransferMetadata(fd,&live);
+    BOOL ok=attributes&&SCTransferStableStat(expected,live);
+    NSData *hash=nil;
+    if(ok&&S_ISREG(live.st_mode)){
+        if(live.st_size<0||(uint64_t)live.st_size>(UINT64_C(64)<<30))ok=NO;
+        CC_SHA256_CTX ctx;CC_SHA256_Init(&ctx);
+        unsigned char buffer[65536],digest[CC_SHA256_DIGEST_LENGTH];off_t total=0;
+        while(ok){if(Cancelled()){ok=NO;break;}ssize_t n=read(fd,buffer,sizeof buffer);if(n<0&&errno==EINTR)continue;if(n<0){ok=NO;break;}if(!n)break;total+=n;if(total>live.st_size){ok=NO;break;}CC_SHA256_Update(&ctx,buffer,(CC_LONG)n);}
+        ok=ok&&total==live.st_size;CC_SHA256_Final(digest,&ctx);hash=[NSData dataWithBytes:digest length:sizeof digest];
+        memset(buffer,0,sizeof buffer);
+    }
+    ok=ok&&fstat(fd,&after)==0&&SCTransferStableStat(expected,after)&&fstatat(parent,path.lastPathComponent.fileSystemRepresentation,&after,AT_SYMLINK_NOFOLLOW)==0&&SCTransferStableStat(expected,after);close(fd);close(parent);
     if(!ok)return nil;
-    CC_SHA256_Final(digest,&ctx);
-    return [NSData dataWithBytes:digest length:sizeof digest];
+    return @{@"attributes":attributes,@"type":S_ISDIR(live.st_mode)?@"directory":@"file",
+        @"size":@(S_ISDIR(live.st_mode)?0:live.st_size),@"hash":hash?:[NSData data],
+        @"identity":@[@(live.st_dev),@(live.st_ino),@(live.st_ctimespec.tv_sec),@(live.st_ctimespec.tv_nsec)]};
 }
-// A manifest covers empty directories as well as every regular file. No
-// partial manifests, links, bundles, owned-by-others files or mount crossings.
+// Manifest includes root and empty directories, and never intentionally
+// follows links. It is a comparison observation, not deletion authority.
 static NSDictionary *Manifest(NSString *root,NSArray *policy){
     if(Cancelled()||SCPathIsProtected(root,policy))return nil;
     struct stat base;if(lstat(root.fileSystemRepresentation,&base)!=0||base.st_uid!=getuid()||base.st_flags)return nil;
-    if(S_ISREG(base.st_mode)){
-        NSData *hash=HashFile(root,base);
-        return hash?@{@"":hash}:nil;
-    }
+    NSDictionary *rootEntry=ManifestNode(root,base);if(!rootEntry)return nil;
+    if(S_ISREG(base.st_mode))return @{@"":rootEntry};
     if(!LocalFolder(root)||[NSWorkspace.sharedWorkspace isFilePackageAtPath:root])return nil;
     __block BOOL failed=NO;
     NSDirectoryEnumerator *enumerator=[NSFileManager.defaultManager enumeratorAtURL:[NSURL fileURLWithPath:root isDirectory:YES]
         includingPropertiesForKeys:nil options:0 errorHandler:^BOOL(NSURL *url,NSError *error){(void)url;(void)error;failed=YES;return NO;}];
     if(!enumerator)return nil;
-    NSMutableDictionary *entries=[NSMutableDictionary dictionary];
-    NSString *prefix=[root stringByAppendingString:@"/"];
+    NSMutableDictionary *entries=[NSMutableDictionary dictionaryWithObject:rootEntry forKey:@""];
+    NSString *prefix=[root stringByAppendingString:@"/"];uint64_t bytes=0;
     for(NSURL *file in enumerator)@autoreleasepool{
         NSString *path=file.path;
         if(Cancelled()||![path hasPrefix:prefix]||SCPathIsProtected(path,policy)||entries.count>=100000)return nil;
@@ -108,15 +111,23 @@ static NSDictionary *Manifest(NSString *root,NSArray *policy){
         struct stat st;
         if(lstat(path.fileSystemRepresentation,&st)!=0||st.st_uid!=getuid()||st.st_dev!=base.st_dev||st.st_flags||
            entries[relative]||(S_ISDIR(st.st_mode)&&[NSWorkspace.sharedWorkspace isFilePackageAtPath:path]))return nil;
-        if(S_ISDIR(st.st_mode))entries[relative]=@"dir";
-        else{
-            NSData *hash=HashFile(path,st);if(!hash)return nil;
-            entries[relative]=hash;
-        }
+        if(S_ISREG(st.st_mode)){if(st.st_size<0||(uint64_t)st.st_size>(UINT64_C(64)<<30)-bytes)return nil;bytes+=(uint64_t)st.st_size;}
+        NSDictionary *entry=ManifestNode(path,st);if(!entry)return nil;entries[relative]=entry;
     }
     struct stat end;
-    if(failed||lstat(root.fileSystemRepresentation,&end)!=0||end.st_ino!=base.st_ino||end.st_dev!=base.st_dev)return nil;
+    if(failed||lstat(root.fileSystemRepresentation,&end)!=0||!SCTransferStableStat(base,end))return nil;
     return [entries copy];
+}
+static BOOL ManifestEquivalent(NSDictionary *a,NSDictionary *b){
+    if(!a||!b||a.count!=b.count)return NO;
+    for(NSString *key in a){
+        NSDictionary *x=a[key],*y=b[key];if(!y)return NO;
+        for(NSString *part in @[@"attributes",@"type",@"size",@"hash"])if(![x[part] isEqual:y[part]])return NO;
+    }return YES;
+}
+static BOOL ManifestRootSameObject(NSDictionary *a,NSDictionary *b){
+    NSArray *x=a[@""][@"identity"],*y=b[@""][@"identity"];
+    return x.count==4&&y.count==4&&[x[0] isEqual:y[0]]&&[x[1] isEqual:y[1]];
 }
 static BOOL MoveExclusive(NSString *from,NSString *to){
     return renamex_np(from.fileSystemRepresentation,to.fileSystemRepresentation,RENAME_EXCL)==0;
@@ -138,6 +149,24 @@ static BOOL SaveJob(NSString *key,NSDictionary *job){
     return [d synchronize]&&(job?[[d dictionaryForKey:key] isEqual:job]:![d objectForKey:key]);
 }
 #endif
+static BOOL CopyVerified(NSString *from,NSString *to,NSDictionary *manifest,NSArray *policy,BOOL custom){
+    int source=OpenLocalFolder(from.stringByDeletingLastPathComponent),target=OpenLocalFolder(to.stringByDeletingLastPathComponent);
+    if(source<0||target<0){if(source>=0)close(source);if(target>=0)close(target);return NO;}
+    struct stat base,dst,conflict;struct statfs fs;uint64_t total=0;
+    for(NSDictionary *entry in manifest.allValues){uint64_t size=[entry[@"size"] unsignedLongLongValue];if(size>(UINT64_C(64)<<30)-total){total=UINT64_MAX;break;}total+=size;}
+    BOOL ok=SCTransferWritableFilesystem(target)&&fstat(target,&dst)==0&&fstatfs(target,&fs)==0&&fs.f_bsize&&
+        fs.f_bavail<=UINT64_MAX/fs.f_bsize&&total<=fs.f_bavail*(uint64_t)fs.f_bsize&&
+        fstatat(source,from.lastPathComponent.fileSystemRepresentation,&base,AT_SYMLINK_NOFOLLOW)==0&&
+        fstatat(target,to.lastPathComponent.fileSystemRepresentation,&conflict,AT_SYMLINK_NOFOLLOW)!=0&&errno==ENOENT;
+    SCTransferBudget budget={0};
+    if(ok)ok=SCTransferCopyAt(source,from.lastPathComponent.fileSystemRepresentation,target,to.lastPathComponent.fileSystemRepresentation,
+        base,base.st_dev,dst.st_dev,0,&budget,^BOOL{return Cancelled();},@"",^BOOL(NSString *rel){
+        NSString *s=rel.length?[from stringByAppendingPathComponent:rel]:from,*d=rel.length?[to stringByAppendingPathComponent:rel]:to;
+        return manifest[rel]&&!SCPathIsProtected(s,policy)&& !SCPathIsProtected(d,policy)&&
+            (!custom||CustomSourceAllowed(s,policy))&&[SCLoadProtections() isEqual:policy];
+    });
+    close(target);close(source);return ok&&budget.items==manifest.count;
+}
 static BOOL Unoccupied(NSString *path){
     struct stat st;return lstat(path.fileSystemRepresentation,&st)<0&&errno==ENOENT;
 }
@@ -149,8 +178,11 @@ static NSString *Transfer(NSString *source,NSString *key,NSDictionary *job,NSInt
        SCPathIsProtected(source,policy)||SCPathIsProtected(dest,policy)||![SCLoadProtections() isEqual:policy])
         return SCBilingual(@"路径、身份或保护设置无法确认。",@"Path, identity or protection check failed.");
     NSString *backup=[source stringByAppendingFormat:@".SysClean-%@",uuid];
-    NSString *failure=SCBilingual(@"未完成。请检查访问权限、磁盘空间、受保护文件、链接或正在变化的文件。已有副本保留在原位。",@"Could not finish. Check permissions, disk space, protections, links and changing files. Existing copies were preserved.");
+    NSString *failure=SCBilingual(@"未完成。请检查访问权限、磁盘空间、目标文件系统、受保护文件、链接或正在变化的文件。文件内容及扩展属性必须验证一致。已有副本保留在原位。",@"Could not finish. Check permissions, disk space, destination filesystem, protections, links and changing files. Content and extended metadata must match. Existing copies were preserved.");
+#ifndef SC_TRASH_TESTING
+    if(!SCManagementAllowsOrdinaryMigration(NSThread.currentThread.threadDictionary[@"SCMigrationCancel"]?:[SCCancellationToken new]))return SCBilingual(@"无法确认设备不是组织管理状态。未移动任何文件。",@"Unmanaged device status could not be confirmed. Nothing was moved.");
     NSFileManager *fm=NSFileManager.defaultManager;
+#endif
     NSString *rule=[source hasSuffix:@"/.npm/_cacache"]?@"rule:dev.npm":
         [source hasSuffix:@"/Library/Caches/pip"]?@"rule:dev.pip":nil;
     NSString *legacy=[rule isEqual:@"rule:dev.pip"]?@"rule:cache":@"rule:personal";
@@ -159,6 +191,11 @@ static NSString *Transfer(NSString *source,NSString *key,NSDictionary *job,NSInt
     for(NSString *root in @[source,backup]){
         if([dest.lowercaseString hasPrefix:[root.lowercaseString stringByAppendingString:@"/"]]||
            [root.lowercaseString hasPrefix:[dest.lowercaseString stringByAppendingString:@"/"]])return failure;
+    }
+    if(action==0||action==1){
+        NSString *toParent=action==0?dest.stringByDeletingLastPathComponent:source.stringByDeletingLastPathComponent;
+        int fd=OpenLocalFolder(toParent);BOOL supported=fd>=0&&SCTransferWritableFilesystem(fd);if(fd>=0)close(fd);
+        if(!supported)return SCBilingual(@"目标文件系统无法验证完整的权限、ACL、时间戳和扩展属性；未开始复制。",@"The destination filesystem cannot verify full permissions, ACLs, timestamps and extended attributes; no copy was started.");
     }
     if(action==0){
         if(Cancelled()||!UnsynchronisedPath(source)||!UnsynchronisedPath(dest.stringByDeletingLastPathComponent)||
@@ -169,10 +206,11 @@ static NSString *Transfer(NSString *source,NSString *key,NSDictionary *job,NSInt
         NSDictionary *before=Manifest(source,policy);
         [NSThread.currentThread.threadDictionary removeObjectForKey:@"SCMigrationCustom"];
         if(!before||!SaveJob(key,job))return failure;
-        if(![fm copyItemAtPath:source toPath:dest error:NULL]||![before isEqual:Manifest(dest,policy)]||
+        if(!CopyVerified(source,dest,before,policy,[key hasPrefix:@"SCMigration.Custom."])||!ManifestEquivalent(before,Manifest(dest,policy))||
            ![before isEqual:Manifest(source,policy)]||![SCLoadProtections() isEqual:policy]||
            Cancelled()||!MoveExclusive(source,backup))return failure;
-        if(![before isEqual:Manifest(backup,policy)]||symlink(dest.fileSystemRepresentation,source.fileSystemRepresentation)!=0){
+        NSDictionary *backupManifest=Manifest(backup,policy);
+        if(!ManifestEquivalent(before,backupManifest)||!ManifestRootSameObject(before,backupManifest)||symlink(dest.fileSystemRepresentation,source.fileSystemRepresentation)!=0){
             MoveExclusive(backup,source);return failure;
         }
         NSMutableDictionary *active=[job mutableCopy];active[@"active"]=@YES;
@@ -188,10 +226,8 @@ static NSString *Transfer(NSString *source,NSString *key,NSDictionary *job,NSInt
                 if(!MoveExclusive(oldLink,source))return failure;
             }else{
                 NSDictionary *current=Manifest(source,policy);
-                if(!current||![current isEqual:Manifest(dest,policy)]||!MatchesLink(oldLink,dest)||
-                   unlink(oldLink.fileSystemRepresentation)!=0)return failure;
-                SaveJob(key,nil);
-                return SCBilingual(@"恢复已完成，保留目标副本。",@"Restore complete. Destination retained.");
+                if(!current||!ManifestEquivalent(current,Manifest(dest,policy))||!MatchesLink(oldLink,dest)||!SaveJob(key,nil))return failure;
+                return SCBilingual(@"恢复已完成，保留目标副本及旧链接供人工复核。",@"Restore complete. Destination and old link retained for manual review.");
             }
         }
         // Recover a crash between the two exclusive namespace changes.
@@ -205,7 +241,7 @@ static NSString *Transfer(NSString *source,NSString *key,NSDictionary *job,NSInt
         if(!MatchesLink(source,dest)){
             if(Manifest(source,policy)&&[job[@"active"] isEqual:@YES]){
                 NSDictionary *restored=Manifest(source,policy);
-                if(!restored||![restored isEqual:Manifest(dest,policy)]||!SaveJob(key,nil))return failure;
+                if(!restored||!ManifestEquivalent(restored,Manifest(dest,policy))||!SaveJob(key,nil))return failure;
                 return SCBilingual(@"已确认恢复完成。",@"Restore verified.");
             }
             if(Manifest(source,policy)&&Unoccupied(backup)){
@@ -216,13 +252,12 @@ static NSString *Transfer(NSString *source,NSString *key,NSDictionary *job,NSInt
         NSDictionary *now=Manifest(dest,policy);if(!now)return failure;
         NSString *staging=[source stringByAppendingFormat:@".restore-%@",NSUUID.UUID.UUIDString];
         if(SCPathIsProtected(oldLink,policy)||SCPathIsProtected(staging,policy))return failure;
-        if(![fm copyItemAtPath:dest toPath:staging error:NULL]||![now isEqual:Manifest(staging,policy)]||
+        if(!CopyVerified(dest,staging,now,policy,NO)||!ManifestEquivalent(now,Manifest(staging,policy))||
            ![now isEqual:Manifest(dest,policy)]||![SCLoadProtections() isEqual:policy]||
            !MatchesLink(source,dest)||Cancelled()||!MoveExclusive(source,oldLink))return failure;
         if(!MatchesLink(oldLink,dest)||!MoveExclusive(staging,source)){MoveExclusive(oldLink,source);return failure;}
-        if(!MatchesLink(oldLink,dest)||unlink(oldLink.fileSystemRepresentation)!=0)return failure;
-        SaveJob(key,nil);
-        return SCBilingual(@"已按目标当前内容恢复原路径。目标和已有备份均保留。",@"Original path restored with current data. Destination and any backup were retained.");
+        if(!MatchesLink(oldLink,dest)||!SaveJob(key,nil))return failure;
+        return SCBilingual(@"已按目标当前内容恢复原路径。目标、已有备份及旧链接均保留。",@"Original path restored with current data. Destination, any backup and old link were retained.");
     }
 #ifndef SC_TRASH_TESTING
     if(action==2&&MatchesLink(source,dest)){
@@ -230,16 +265,27 @@ static NSString *Transfer(NSString *source,NSString *key,NSDictionary *job,NSInt
         if(lstat(backup.fileSystemRepresentation,&before)!=0||!(S_ISDIR(before.st_mode)||S_ISREG(before.st_mode)))return failure;
         NSURL *trashed=nil;
         NSDictionary *original=Manifest(backup,policy);
-        if(!original||![original isEqual:Manifest(dest,policy)]||![SCLoadProtections() isEqual:policy]||
+        if(!original||!ManifestEquivalent(original,Manifest(dest,policy))||![SCLoadProtections() isEqual:policy]||
            !MatchesLink(source,dest)||lstat(backup.fileSystemRepresentation,&after)!=0||
            before.st_dev!=after.st_dev||before.st_ino!=after.st_ino)return failure;
         if(Cancelled())return failure;
+        SCTrashJournalTransaction *tx=SCTrashJournalBegin(uuid,backup,NULL);if(!tx)return failure;
+        if(Cancelled()||![SCLoadProtections() isEqual:policy]||!MatchesLink(source,dest)||
+           ![original isEqual:Manifest(backup,policy)]||!ManifestEquivalent(original,Manifest(dest,policy))){
+            SCTrashJournalFinish(tx,@"failed",0,NULL);return failure;
+        }
         if(![fm trashItemAtURL:[NSURL fileURLWithPath:backup] resultingItemURL:&trashed error:NULL]||
            !Unoccupied(backup)||!trashed.isFileURL||lstat(trashed.path.fileSystemRepresentation,&after)!=0||
-           before.st_dev!=after.st_dev||before.st_ino!=after.st_ino)
+           before.st_dev!=after.st_dev||before.st_ino!=after.st_ino){
+            SCTrashJournalFinish(tx,@"uncertain",0,NULL);
             return SCBilingual(@"无法确认备份移动结果，请核对原路径与废纸篓。",@"Backup move unverified. Check the original path and Trash.");
-        if(!SCRecoveryRecord(backup,trashed.path,NSUUID.UUID.UUIDString))
+        }
+        if(!SCRecoveryRecord(backup,trashed.path,uuid)){
+            SCTrashJournalFinish(tx,@"uncertain",0,NULL);
             return SCBilingual(@"备份已移入废纸篓，但未能保存原位置。请在 Finder 中检查。",@"Backup moved to Trash, but its original location was not saved. Check Finder.");
+        }
+        uint64_t bytes=0;for(NSDictionary *node in original.allValues)bytes+=[node[@"size"] unsignedLongLongValue];
+        if(!SCTrashJournalFinish(tx,@"moved",bytes,NULL))return SCBilingual(@"备份已移入废纸篓；最终日志未确认。请核对恢复记录。",@"Backup moved to Trash; final journal unconfirmed. Review recovery records.");
         return SCBilingual(@"已将核对一致的备份移入废纸篓。",@"Verified backup moved to Trash.");
     }
 #endif
@@ -258,7 +304,7 @@ void SCShowMigration(NSWindow *parent,void (^refresh)(void)){
     if(!home||!policy){Message(SCBilingual(@"无法核验保护设置。",@"Cannot verify protection settings."));return;}
     NSAlert *pick=[NSAlert new];
     pick.messageText=SCBilingual(@"迁移目录或恢复原位置",@"Move a directory or restore it");
-    pick.informativeText=SCBilingual(@"关闭正在使用目录的应用。迁移将复制并逐文件核对内容，再用符号链接指向目标。目标磁盘必须保持连接。",@"Close apps using this folder. Migration verifies a copy of each file and redirects the original path with a symbolic link. Keep the destination disk connected.");
+    pick.informativeText=SCBilingual(@"关闭正在使用目录的应用。迁移将复制并逐文件核对内容、权限、ACL、修改与创建时间及扩展属性，再用符号链接指向目标。目标必须为启用所有权的 APFS/HFS 本地卷并保持连接。访问时间可能随读取变化。",@"Close apps using this folder. Migration verifies file content, permissions, ACL, modification and creation times, and extended attributes before redirecting the original path with a symbolic link. Destination must be a local APFS/HFS volume with ownership enabled. Keep it connected; access times can change on reads.");
     NSPopUpButton *popup=[[NSPopUpButton alloc]initWithFrame:NSMakeRect(0,0,370,28) pullsDown:NO];
     NSArray *folders=@[@"Downloads",@".npm/_cacache",@"Library/Caches/pip"];
     [popup addItemsWithTitles:folders];
