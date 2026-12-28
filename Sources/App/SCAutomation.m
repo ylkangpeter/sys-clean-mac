@@ -13,6 +13,18 @@
 #include <unistd.h>
 
 static NSString *const Label=@"org.sysclean.mac.quickscan";
+// NSString's stringByStandardizingPath can resolve symlinks/strip /private
+// from an existing path on Darwin. Do not use that presentation normalization
+// as a literal spelling check. Check each component instead; existing parent
+// directories are independently bound by POSIX realpath below.
+static BOOL ScheduleLiteralPath(NSString *path){
+    if(![path isKindOfClass:NSString.class]||![path hasPrefix:@"/"]||path.length<2||path.length>PATH_MAX||
+       [path rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location!=NSNotFound)return NO;
+    NSArray *parts=[[path substringFromIndex:1] componentsSeparatedByString:@"/"];
+    for(NSString *part in parts)
+        if(!part.length||[part isEqual:@"."]||[part isEqual:@".."]||[part lengthOfBytesUsingEncoding:NSUTF8StringEncoding]>NAME_MAX)return NO;
+    return YES;
+}
 NSString *SCShortcutPage(NSURL *url){
     if(![url isKindOfClass:NSURL.class]||![url.scheme isEqual:@"sysclean"]||![url.host isEqual:@"scan"]||url.user||url.password||url.query||url.fragment||url.port)return nil;
     // Reject percent-encoded, ambiguous or normalized spellings so a future
@@ -21,8 +33,7 @@ NSString *SCShortcutPage(NSURL *url){
     return @{@"/quick":@"系统清理",@"/space":@"空间分析",@"/developer":@"开发环境",@"/full":@"全盘索引"}[url.path];
 }
 static NSDictionary *Job(NSString *binary,NSInteger hour,NSInteger minute){
-    if(![binary isKindOfClass:NSString.class]||!binary.isAbsolutePath||![binary isEqual:binary.stringByStandardizingPath]||
-       [binary rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location!=NSNotFound||
+    if(!ScheduleLiteralPath(binary)||
        ![binary hasSuffix:@".app/Contents/MacOS/SysCleanMac"]||hour<0||hour>23||minute<0||minute>59)return nil;
     return @{@"Label":Label,@"ProgramArguments":@[binary,@"--scheduled-quick-scan"],
         @"StartCalendarInterval":@{@"Hour":@(hour),@"Minute":@(minute)},@"ProcessType":@"Background"};
@@ -70,7 +81,7 @@ static NSDictionary *ReadSchedule(NSString *path,BOOL *absent){
     SCTestScheduleReadFailure="path";
 #endif
     if(absent)*absent=NO;
-    if(!path.isAbsolutePath||![path isEqual:path.stringByStandardizingPath])return nil;
+    if(!ScheduleLiteralPath(path))return nil;
     NSString *parent=path.stringByDeletingLastPathComponent;
     if(!ScheduleCanonicalDirectory(parent,YES))return nil;
     int dir=open(parent.fileSystemRepresentation,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
@@ -119,7 +130,7 @@ finish:
 // as well as the synthetic fixture. Never chmod or overwrite preexisting
 // paths; a failed partial file remains for user inspection.
 static BOOL WriteScheduleFile(NSString *path,NSDictionary *job){
-    if(!OwnedJob(job))return NO;
+    if(!ScheduleLiteralPath(path)||!OwnedJob(job))return NO;
     NSData *data=[NSPropertyListSerialization dataWithPropertyList:job format:NSPropertyListXMLFormat_v1_0 options:0 error:NULL];
     if(!data.length||data.length>65536)return NO;
     NSString *parent=path.stringByDeletingLastPathComponent;

@@ -10,6 +10,10 @@ int main(void){@autoreleasepool{
     assert(OwnedJob(job));
     assert(!Job(@"/bin/sh",10,0));
     assert(!Job(@"/Applications/../Applications/SysCleanMac.app/Contents/MacOS/SysCleanMac",10,0));
+    assert(!ScheduleLiteralPath(@"/private//tmp/job.plist"));
+    assert(!ScheduleLiteralPath(@"/private/tmp/./job.plist"));
+    assert(!ScheduleLiteralPath(@"/private/tmp/../job.plist"));
+    assert(!ScheduleLiteralPath(@"/private/tmp/job.plist/"));
     assert(!OwnedJob((id)@[]));assert(!ScheduleAllowsScan(nil,binary));
     assert(ScheduleAllowsScan(job,binary));
     assert(!ScheduleAllowsScan(job,@"/Other/SysCleanMac.app/Contents/MacOS/SysCleanMac"));
@@ -32,6 +36,7 @@ int main(void){@autoreleasepool{
     BOOL absent=NO;
     assert(!ReadSchedule(path,&absent)&&absent);
     assert(WriteScheduleFile(path,job));
+    assert(ScheduleLiteralPath(path)); // existing /private path remains literal
     assert(!WriteScheduleFile(path,job)); // no overwrite
     struct stat created;assert(lstat(path.fileSystemRepresentation,&created)==0&&!(created.st_mode&0077));
     NSDictionary *observed=ReadSchedule(path,&absent);

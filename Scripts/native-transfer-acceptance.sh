@@ -8,9 +8,14 @@ cd "$(dirname "$0")/.."
 root="$(mktemp -d "${TMPDIR:-/private/tmp}/sysclean-transfer.XXXXXXXX")"
 root="$(cd "$root" && pwd -P)"
 chmod 700 "$root"
-mkdir -m 700 "$root/source" "$root/volume"
+mkdir -m 700 "$root/source" "$root/volume" "$root/seed"
+mkdir -m 700 "$root/seed/target"
 image="$root/transfer.dmg"
-hdiutil create -size 96m -fs APFS -volname SysCleanSyntheticTransfer -format UDRW "$image"
+# Seed an ordinary user-owned private target instead of assuming that the
+# topmost newly formatted APFS directory is writable with ownership enabled.
+# With an explicit source folder -format UDRW is valid (unlike a blank image).
+# The seed tree contains only the newly generated empty target directory.
+hdiutil create -size 128m -fs APFS -volname SysCleanSyntheticTransfer -srcfolder "$root/seed" -format UDRW "$image"
 hdiutil attach -plist -owners on -nobrowse -noautoopen -mountpoint "$root/volume" "$image" > "$root/attach.plist"
 device="$(python3 - "$root/attach.plist" "$root/volume" <<'PY'
 import plistlib, sys
@@ -30,7 +35,15 @@ detach(){
   fi
 }
 trap detach EXIT
-mkdir -m 700 "$root/volume/target"
+# Verify this is the exact mounted synthetic image, not the underlying
+# mountpoint or an unrelated volume. No real disks are used.
+diskutil info -plist "$root/volume" | python3 -c 'import plistlib,sys; d=plistlib.load(sys.stdin.buffer); assert d.get("DeviceNode")==sys.argv[1] and d.get("MountPoint")==sys.argv[2] and d.get("VolumeName")=="SysCleanSyntheticTransfer"' "$device" "$root/volume"
+[[ "$(stat -f '%d' "$root/source")" != "$(stat -f '%d' "$root/volume")" ]]
+# A copied seed must actually retain ownership and private mode. Never
+# change mount ownership policy or elevate privileges to make it pass.
+[[ -d "$root/volume/target" && ! -L "$root/volume/target" ]]
+[[ "$(stat -f '%u' "$root/volume/target")" == "$(id -u)" && "$(stat -f '%Lp' "$root/volume/target")" == 700 ]]
+[[ "$(stat -f '%d' "$root/volume/target")" == "$(stat -f '%d' "$root/volume")" ]]
 arch="$(uname -m)"
 min=10.15
 [[ "$arch" == arm64 ]] && min=11.0

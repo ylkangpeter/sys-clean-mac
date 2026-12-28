@@ -1216,8 +1216,15 @@ NSArray<NSDictionary *> *SCAnalyzeFile(NSURL *file,SCCancellationToken *token,NS
 }
 NSArray<NSDictionary *> *SCAnalyzeItem(NSURL *item,SCCancellationToken *token,NSArray *protections,SCIssueSink issue){
     NSString *path=item.path;
-    if(!item.isFileURL||!path.isAbsolutePath||![path isEqual:path.stringByStandardizingPath]||
-       !ValidComponent(path.lastPathComponent)||!ProtectionSnapshotMatches(protections)||!token||token.cancelled){
+    // NSString standardizingPath can change the spelling of /private/tmp
+    // or /var on Darwin. Use exact lexical components here; the later
+    // descriptor traversal rejects links and verifies the current binding.
+    NSArray *components=path.pathComponents;
+    BOOL lexical=path.isAbsolutePath&&[path isEqual:[NSString pathWithComponents:components]];
+    for(NSString *part in components)
+        if(![part isEqual:@"/"]&&!ValidComponent(part)){lexical=NO;break;}
+    if(!item.isFileURL||!lexical||!ValidComponent(path.lastPathComponent)||
+       !ProtectionSnapshotMatches(protections)||!token||token.cancelled){
         issue(SCBilingual(@"[不完整] 无效的项目或保护设置。",@"[不完整] Invalid item or protection settings."));return @[];
     }
     int parent=OpenDirectory(path.stringByDeletingLastPathComponent);struct stat named;

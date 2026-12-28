@@ -85,23 +85,41 @@ static int Run(void){
     sub=BoundDirectory(folder,"sub",&subIdentity);
     if(sub<0||subIdentity.st_uid!=getuid()||(subIdentity.st_mode&0777)!=0700||
        !NewFile(folder,"one.synthetic","one",&one)||!NewFile(sub,"two.synthetic","two-two",&two))goto done;
-    step="verify production policy and observation";
+    step="verify bundled production defaults domain";
+    if(![NSBundle.mainBundle.bundleIdentifier isEqual:@"org.sysclean.mac"]||
+       ![NSBundle.mainBundle.executableURL.lastPathComponent isEqual:@"SysCleanMac"])goto done;
+    step="verify current ordinary account";
     home=SCCurrentHome();if(!home)goto done;
+    step="verify unique destination absence";
     destination=[[home stringByAppendingPathComponent:@".Trash"] stringByAppendingPathComponent:name];
     // No pre-existing entry permitted at the proposed unique name.
-    if(lstat(destination.fileSystemRepresentation,&now)==0||errno!=ENOENT)goto done;
+    if(lstat(destination.fileSystemRepresentation,&now)==0||errno!=ENOENT){
+        fprintf(stderr,"Could not verify absent synthetic destination (errno=%d).\n",errno);goto done;
+    }
+    step="load current production protection state";
     policy=SCLoadProtections();if(!policy)goto done;
+    step="observe exact synthetic folder";
     rows=SCAnalyzeItem([NSURL fileURLWithPath:path isDirectory:YES],token,policy,^(NSString *issue){
         fprintf(stderr,"Synthetic folder observation issue: %s\n",issue.UTF8String);
     });
     row=rows.firstObject;
     if(rows.count!=1||![row[@"preview"] isEqual:@YES]||![row[@"directory"] isEqual:@YES]||
        ![row[@"descendantFiles"] isEqual:@2]||![row[@"descendantDirectories"] isEqual:@1]||
-       ![row[@"bytes"] isEqual:@10]||![row[@"path"] isEqual:path])goto done;
+       ![row[@"bytes"] isEqual:@10]||![row[@"path"] isEqual:path]){
+        fprintf(stderr,"Folder observation mismatch: rows=%lu preview=%d directory=%d files=%lu dirs=%lu bytes=%llu pathMatches=%d\n",
+            (unsigned long)rows.count,[row[@"preview"] boolValue],[row[@"directory"] boolValue],
+            (unsigned long)[row[@"descendantFiles"] unsignedIntegerValue],(unsigned long)[row[@"descendantDirectories"] unsignedIntegerValue],
+            [row[@"bytes"] unsignedLongLongValue],[row[@"path"] isEqual:path]);goto done;
+    }
     step="verify exact one-item production plan";
     plan=SCTrashPreviewWithToken(rows,[NSSet setWithObject:row[@"id"]],policy,NO,token);
     if(![plan[@"ready"] isEqual:@YES]||![plan[@"canExecute"] isEqual:@YES]||
-       [plan[@"targets"] count]!=1||[plan[@"targets"] firstObject]!=row||![plan[@"bytes"] isEqual:@10])goto done;
+       [plan[@"targets"] count]!=1||[plan[@"targets"] firstObject]!=row||![plan[@"bytes"] isEqual:@10]){
+        fprintf(stderr,"Plan mismatch: ready=%d execute=%d targets=%lu skipped=%lu bytes=%llu; %s\n",
+            [plan[@"ready"] boolValue],[plan[@"canExecute"] boolValue],(unsigned long)[plan[@"targets"] count],
+            (unsigned long)[plan[@"skipped"] count],[plan[@"bytes"] unsignedLongLongValue],
+            [[plan[@"skipped"] firstObject][@"detail"] UTF8String]?:"no skip reason");goto done;
+    }
     if(fstatat(base,name.fileSystemRepresentation,&now,AT_SYMLINK_NOFOLLOW)!=0||!SameNode(now,folderIdentity))goto done;
     step="production move with journal";
     results=SCTrashPerformPreview(plan,policy,token);
