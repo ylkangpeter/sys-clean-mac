@@ -426,6 +426,18 @@ static BOOL SaveJob(NSString *key,NSDictionary *job){
     return [d synchronize]&&(job?[[d dictionaryForKey:key] isEqual:job]:![d objectForKey:key]);
 }
 #endif
+// Call only after the potentially long destination hash pass. Check the named
+// roots again after acquiring the policy lock, immediately before Trash.
+static __attribute__((unused)) BOOL BackupReadyForTrash(NSString *source,NSString *dest,NSString *backup,
+                                                       NSDictionary *original,NSArray *policy,
+                                                       struct stat backupBefore,struct stat destBefore){
+    if(Cancelled()||!ManifestMetadataMatches(original,ManifestMetadataOnly(backup,policy),NO))return NO;
+    if(![SCLoadProtections() isEqual:policy]||Cancelled()||!MatchesLink(source,dest))return NO;
+    struct stat current;
+    return lstat(dest.fileSystemRepresentation,&current)==0&&SCTransferStableStat(destBefore,current)&&
+        lstat(backup.fileSystemRepresentation,&current)==0&&SCTransferStableStat(backupBefore,current)&&
+        !Cancelled();
+}
 static BOOL CopyVerified(NSString *from,NSString *to,NSDictionary *manifest,NSArray *policy,BOOL custom){
     int source=OpenLocalFolder(from.stringByDeletingLastPathComponent),target=OpenLocalFolder(to.stringByDeletingLastPathComponent);
     if(source<0||target<0){if(source>=0)close(source);if(target>=0)close(target);return NO;}
@@ -583,13 +595,12 @@ static NSString *TransferWithOptions(NSString *source,NSString *key,NSDictionary
            before.st_dev!=after.st_dev||before.st_ino!=after.st_ino)return failure;
         if(Cancelled())return failure;
         SCTrashJournalTransaction *tx=SCTrashJournalBegin(uuid,backup,NULL);if(!tx)return failure;
-        NSDictionary *freshBackupMeta=ManifestMetadataOnly(backup,policy);
-        NSDictionary *freshDest=freshBackupMeta?Manifest(dest,policy):nil;
-        NSUInteger reAdded=0,reMissing=0,reModified=0;
-        SCMigrationBackupDiff reDiff=CompareBackupToDestination(original,freshDest,&reAdded,&reMissing,&reModified);
+        struct stat destBefore;
+        BOOL haveDest=lstat(dest.fileSystemRepresentation,&destBefore)==0;
+        NSDictionary *freshDest=haveDest?Manifest(dest,policy):nil;
+        SCMigrationBackupDiff reDiff=CompareBackupToDestination(original,freshDest,NULL,NULL,NULL);
         BOOL diffAllowed=(reDiff==SCMigrationBackupExactMatch)||(allowAdditions&&hasBaseline&&reDiff==SCMigrationBackupDestAdditionsOnly);
-        if(Cancelled()||![SCLoadProtections() isEqual:policy]||!MatchesLink(source,dest)||
-           !ManifestMetadataMatches(original,freshBackupMeta,NO)||!diffAllowed){
+        if(!haveDest||!diffAllowed||!BackupReadyForTrash(source,dest,backup,original,policy,before,destBefore)){
             SCTrashJournalFinish(tx,@"failed",0,NULL);return failure;
         }
         if(![fm trashItemAtURL:[NSURL fileURLWithPath:backup] resultingItemURL:&trashed error:NULL]||
@@ -703,9 +714,13 @@ void SCShowMigration(NSWindow *parent,void (^refresh)(void)){
         NSString *result=TransferWithOptions(source,key,job,action,policy,NO,&diff,&addedCount);
         [NSThread.currentThread.threadDictionary removeObjectForKey:@"SCMigrationCancel"];
         if(token.cancelled)result=[result stringByAppendingString:SCBilingual(@"\n已请求取消；请查看迁移记录并保留现有副本。",@"\nCancellation requested; review the migration record and retain existing copies.")];
+        BOOL needsConfirmation=action==2&&diff==SCMigrationBackupDestAdditionsOnly&&JobHasRecordedBaseline(job);
+        if(!needsConfirmation||token.cancelled){
+            SCAppendHistory(@{@"page":@"空间迁移",@"path":source,@"timestamp":NSDate.date.description,@"result":result},NULL);
+        }
         dispatch_async(dispatch_get_main_queue(),^{
             (void)cancelTarget;[parent endSheet:wait.window];
-            if(action==2&&!token.cancelled&&diff==SCMigrationBackupDestAdditionsOnly&&JobHasRecordedBaseline(job)){
+            if(needsConfirmation&&!token.cancelled){
                 NSAlert *secondConfirm=[NSAlert new];
                 secondConfirm.messageText=SCBilingual(@"目标目录包含新增项目，是否仍回收原备份？",@"Destination contains new items. Still move original backup to Trash?");
                 secondConfirm.informativeText=[NSString stringWithFormat:SCBilingual(@"原备份中的全部文件在目标目录中均已核对一致且未修改。目标目录新增了 %lu 项；若继续，仅将原备份移入废纸篓，目标中的新增项目会保留。",@"All original files from the backup are verified identical and unmodified in the destination. The destination has %lu new items; if you continue, only the original backup will be moved to Trash while destination additions remain."),(unsigned long)addedCount];
@@ -735,7 +750,6 @@ void SCShowMigration(NSWindow *parent,void (^refresh)(void)){
                 }});
                 return;
             }
-            SCAppendHistory(@{@"page":@"空间迁移",@"path":source,@"timestamp":NSDate.date.description,@"result":result},NULL);
             if(refresh)refresh();Message(result);
         });
     }});

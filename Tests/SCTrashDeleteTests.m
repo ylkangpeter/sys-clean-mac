@@ -25,8 +25,8 @@ int main(void){@autoreleasepool{
     NSMutableDictionary *map=[NSMutableDictionary dictionary];
     for(NSDictionary *item in items)map[item[@"path"]]=item;
     assert(!chmod(folder.fileSystemRepresentation,0777));
-    assert(RemoveOne(items.firstObject,map,FixtureRoot)==SCDeleteNotAttempted);
-    assert(RemoveOne(items.lastObject,map,FixtureRoot)==SCDeleteNotAttempted);
+    assert(RemoveOne(items.firstObject,map,FixtureRoot,token)==SCDeleteNotAttempted);
+    assert(RemoveOne(items.lastObject,map,FixtureRoot,token)==SCDeleteNotAttempted);
     assert([fm fileExistsAtPath:file]);
     assert(!chmod(folder.fileSystemRepresentation,0700));
     NSString *other=[folder stringByAppendingPathComponent:@"new"];
@@ -42,11 +42,15 @@ int main(void){@autoreleasepool{
     assert(obs);
     assert([fm moveItemAtPath:fresh toPath:[fresh stringByAppendingString:@".old"] error:NULL]);
     assert([fm createFileAtPath:fresh contents:nil attributes:nil]);
-    assert(RemoveOne(obs,@{},FixtureRoot)==SCDeleteNotAttempted);
+    SCCancellationToken *liveToken=[SCCancellationToken new];
+    assert(RemoveOne(obs,@{},FixtureRoot,liveToken)==SCDeleteNotAttempted);
     NSArray *newManifest=ManifestForRow(Row(fresh),@[],[SCCancellationToken new]);assert(newManifest.count==1);
     // Real deletion limited to this one exclusively generated test file; the
     // same inode-bound manifest engine is used by production.
-    assert(RemoveOne(newManifest.firstObject,@{},FixtureRoot)==SCDeleteRemoved);
+    // A valid entry must survive cancellation even after the caller validated it.
+    assert(RemoveOne(newManifest.firstObject,@{},FixtureRoot,token)==SCDeleteNotAttempted);
+    assert([fm fileExistsAtPath:fresh]);
+    assert(RemoveOne(newManifest.firstObject,@{},FixtureRoot,liveToken)==SCDeleteRemoved);
     assert([fm fileExistsAtPath:other]);
     // Four scopes use frozen rows; same device does not imply same Trash root.
     NSDictionary *a=@{@"path":@"/fixture/trash-a/a",@"trashRoot":@"/fixture/trash-a",@"volumeKey":@"mount-a",@"volume":@1};
@@ -74,7 +78,6 @@ int main(void){@autoreleasepool{
     assert(SCTrashInteractiveWithToken(@[Row(other)],@[],YES,token)==130);
     NSString *cancelTarget=[FixtureRoot stringByAppendingPathComponent:@"cancel-keep.txt"];
     assert([fm createFileAtPath:cancelTarget contents:[@"keep" dataUsingEncoding:NSUTF8StringEncoding] attributes:nil]);
-    SCCancellationToken *liveToken=[SCCancellationToken new];
     NSDictionary *cancelRow=Row(cancelTarget);
     NSArray *cancelItems=ManifestForRow(cancelRow,@[],liveToken);
     assert(cancelItems.count==1);

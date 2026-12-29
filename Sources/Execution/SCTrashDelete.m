@@ -158,7 +158,7 @@ static NSArray *Plans(NSArray *rows,NSArray *policy,SCCancellationToken *token){
     return [out copy];
 }
 typedef NS_ENUM(NSUInteger,SCDeleteResult){SCDeleteNotAttempted,SCDeleteRemoved,SCDeleteUncertain,SCDeleteFailed};
-static SCDeleteResult RemoveOne(NSDictionary *entry,NSDictionary *byPath,NSString *root){
+static SCDeleteResult RemoveOne(NSDictionary *entry,NSDictionary *byPath,NSString *root,SCCancellationToken *token){
     NSString *path=entry[@"path"],*parent=path.stringByDeletingLastPathComponent;
     if(!ExactAbsoluteTrashPath(path)||![path hasPrefix:[root stringByAppendingString:@"/"]])return SCDeleteNotAttempted;
     int fd=OpenFolder(root);if(fd<0)return SCDeleteNotAttempted;
@@ -178,7 +178,7 @@ static SCDeleteResult RemoveOne(NSDictionary *entry,NSDictionary *byPath,NSStrin
     ok=ok&&!fstatat(fd,leaf,&st,AT_SYMLINK_NOFOLLOW)&&Identity(entry,st,!dir)&&st.st_uid==getuid()&&!st.st_flags&&
         (dir?(S_ISDIR(st.st_mode)&&!(st.st_mode&0022)):(S_ISREG(st.st_mode)&&st.st_nlink==1));
     SCDeleteResult result=SCDeleteNotAttempted;
-    if(ok){
+    if(ok&&token&&!token.cancelled){
         BOOL removed=unlinkat(fd,leaf,dir?AT_REMOVEDIR:0)==0;
         struct stat observed;int check=fstatat(fd,leaf,&observed,AT_SYMLINK_NOFOLLOW);
         if(removed)result=check<0&&errno==ENOENT?SCDeleteRemoved:SCDeleteUncertain;
@@ -207,8 +207,11 @@ static NSString *Execute(NSArray *plans,NSArray *policy,NSArray *times,SCCancell
                 ok=!token.cancelled&&[policy isEqual:SCLoadProtections()]&&[items isEqual:ManifestForRow(row,policy,token)];
                 uint64_t groupBytes=0;NSUInteger count=0;SCDeleteResult last=SCDeleteNotAttempted;
                 for(NSDictionary *item in items)@autoreleasepool{
-                    if(!ok||token.cancelled||![policy isEqual:SCLoadProtections()]){ok=NO;break;}
-                    last=RemoveOne(item,map,[row[@"path"] stringByDeletingLastPathComponent]);
+                    if(!ok||token.cancelled){ok=NO;break;}
+                    // Loading policy can block on another process's lock.
+                    NSArray *current=SCLoadProtections();
+                    if(token.cancelled||![policy isEqual:current]){ok=NO;break;}
+                    last=RemoveOne(item,map,[row[@"path"] stringByDeletingLastPathComponent],token);
                     if(last!=SCDeleteRemoved){ok=NO;break;}
                     uint64_t v=[item[@"bytes"] unsignedLongLongValue];groupBytes=UINT64_MAX-groupBytes<v?UINT64_MAX:groupBytes+v;count++;
                 }

@@ -145,6 +145,28 @@ int main(void){@autoreleasepool{
     assert([testJob[@"active"] isEqual:@YES]&&MatchesLink(single,fileDest));
     Transfer(single,@"file",testJob,1,testPolicy);
     assert(!testJob&&[[NSString stringWithContentsOfFile:single encoding:NSUTF8StringEncoding error:NULL] isEqual:@"file contents"]);
+    // Exercise the final Trash guard without calling the system Trash API.
+    // Editing a child in place does not require replacing the backup root.
+    NSString *saved=[root stringByAppendingPathComponent:@"guard-backup"];
+    NSString *target=[root stringByAppendingPathComponent:@"guard-target"];
+    NSString *redirect=[root stringByAppendingPathComponent:@"guard-link"];
+    NSString *child=[saved stringByAppendingPathComponent:@"file.txt"];
+    assert([fm createDirectoryAtPath:saved withIntermediateDirectories:NO attributes:nil error:NULL]);
+    assert([@"original" writeToFile:child atomically:NO encoding:NSUTF8StringEncoding error:NULL]);
+    assert([fm copyItemAtPath:saved toPath:target error:NULL]);
+    assert(symlink(target.fileSystemRepresentation,redirect.fileSystemRepresentation)==0);
+    NSDictionary *snapshot=Manifest(saved,@[]);
+    struct stat savedRoot,targetRoot;
+    assert(snapshot&&lstat(saved.fileSystemRepresentation,&savedRoot)==0);
+    assert(lstat(target.fileSystemRepresentation,&targetRoot)==0);
+    assert(BackupReadyForTrash(redirect,target,saved,snapshot,@[],savedRoot,targetRoot));
+    assert(!BackupReadyForTrash(redirect,target,saved,snapshot,@[],savedRoot,savedRoot));
+    assert(!BackupReadyForTrash(redirect,target,saved,snapshot,@[],targetRoot,targetRoot));
+    testPolicy=@[@"ext:txt"];
+    assert(!BackupReadyForTrash(redirect,target,saved,snapshot,@[],savedRoot,targetRoot));
+    testPolicy=@[];
+    assert([@"changed" writeToFile:child atomically:NO encoding:NSUTF8StringEncoding error:NULL]);
+    assert(!BackupReadyForTrash(redirect,target,saved,snapshot,@[],savedRoot,targetRoot));
     // Isolated test-only root retained. No recursive cleanup after path checks:
     // the process does not claim same-UID races cannot replace a named object.
     fprintf(stderr,"Private synthetic migration fixture retained: %s\n",root.fileSystemRepresentation);
