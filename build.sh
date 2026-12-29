@@ -6,6 +6,7 @@ if [[ "$(uname -s)" != Darwin ]]; then
   exit 1
 fi
 app=build/SysCleanMac.app
+rm -rf "$app" build/SysCleanMac-x86_64 build/SysCleanMac-arm64
 mkdir -p "$app/Contents/MacOS"
 cp Resources/Info.plist "$app/Contents/Info.plist"
 for language in en zh-Hans; do

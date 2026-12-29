@@ -30,6 +30,11 @@ FOUNDATION_EXPORT BOOL SCOriginalIsProtected(NSString *path, NSArray<NSString *>
 FOUNDATION_EXPORT NSArray<NSDictionary *> *SCReviewedRules(void);
 FOUNDATION_EXPORT BOOL SCPathIsProtected(NSString *path, NSArray<NSString *> *protections);
 FOUNDATION_EXPORT BOOL SCScanRowCanReveal(NSDictionary *row, NSArray<NSString *> *protections);
+// Descriptor-bound, size-bounded read-only content access for verified regular
+// scan observations (e.g. thumbnail hashing). Never authorizes mutation.
+FOUNDATION_EXPORT NSData * _Nullable SCScanRowReadBoundedData(NSDictionary *row,
+    NSArray<NSString *> *protections, NSUInteger maxBytes,
+    SCCancellationToken * _Nullable token);
 FOUNDATION_EXPORT NSString *_Nullable SCCurrentHome(void);
 FOUNDATION_EXPORT BOOL SCScanRowCanTrash(NSDictionary *row,NSArray *protections);
 FOUNDATION_EXPORT BOOL SCScanRowCanTrashWithToken(NSDictionary *row,NSArray *protections,SCCancellationToken *_Nullable token);

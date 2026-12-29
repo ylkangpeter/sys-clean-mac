@@ -2,9 +2,6 @@
 #import "SCLanguage.h"
 #import <ImageIO/ImageIO.h>
 #import <CoreGraphics/CoreGraphics.h>
-#include <fcntl.h>
-#include <unistd.h>
-#include <sys/stat.h>
 
 NSArray *SCSpecialPages(void){
     return @[@"下载管理",@"安装包",@"历史文件",@"相似照片",@"浏览器缓存",@"系统数据",@"隐藏文件",@"更新残留",@"崩溃报告"];
@@ -36,20 +33,11 @@ static BOOL Matches(NSString *page,NSDictionary *r){
     }
     return YES;
 }
-// Compare local thumbnails. Similarity is a review hint, never deletion authority.
-static NSNumber *Signature(NSDictionary *r,NSArray *policy){
-    if(![r[@"compare"] boolValue]||!SCScanRowCanReveal(r,policy))return nil;
-    NSURL *url=[NSURL fileURLWithPath:r[@"path"]];
-    NSNumber *cloud=nil;
-    if(![url getResourceValue:&cloud forKey:NSURLIsUbiquitousItemKey error:NULL]||cloud.boolValue)return nil;
-    int fd=open(url.fileSystemRepresentation,O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC);
-    if(fd<0)return nil;
-    struct stat st;
-    if(fstat(fd,&st)||!S_ISREG(st.st_mode)||st.st_size<=0||st.st_size>64*1024*1024||
-       !SCScanRowCanReveal(r,policy)){close(fd);return nil;}
-    NSFileHandle *handle=[[NSFileHandle alloc]initWithFileDescriptor:fd closeOnDealloc:YES];
-    NSData *data=[handle readDataOfLength:(NSUInteger)st.st_size];
-    if(data.length!=(NSUInteger)st.st_size||!SCScanRowCanReveal(r,policy))return nil;
+// Compare local thumbnails via the scanner's descriptor-bound reader.
+// Similarity is a review hint, never deletion authority.
+static NSNumber *Signature(NSDictionary *r,NSArray *policy,SCCancellationToken *token){
+    NSData *data=SCScanRowReadBoundedData(r,policy,64*1024*1024,token);
+    if(!data.length)return nil;
     CGImageSourceRef src=CGImageSourceCreateWithData((__bridge CFDataRef)data,NULL);if(!src)return nil;
     NSDictionary *options=@{(__bridge NSString *)kCGImageSourceCreateThumbnailFromImageAlways:@YES,
         (__bridge NSString *)kCGImageSourceThumbnailMaxPixelSize:@64,(__bridge NSString *)kCGImageSourceCreateThumbnailWithTransform:@YES};
@@ -67,7 +55,7 @@ static NSArray *Similar(NSArray *rows,SCCancellationToken *token,NSArray *policy
     NSUInteger skipped=0;
     for(NSDictionary *r in rows)@autoreleasepool{
         if(token.cancelled)return @[];
-        NSNumber *key=Signature(r,policy);if(!key){skipped++;continue;}
+        NSNumber *key=Signature(r,policy,token);if(!key){skipped++;continue;}
         uint64_t hash=key.unsignedLongLongValue;NSMutableArray *group=nil;
         for(int i=0;i<8&&!group;i++){
             NSNumber *band=@((i<<8)|((hash>>(i*8))&255));

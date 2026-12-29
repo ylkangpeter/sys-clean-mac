@@ -66,14 +66,11 @@ int main(int argc,const char *argv[]){
             NSArray *all=NSProcessInfo.processInfo.arguments;
             NSArray *args=[all subarrayWithRange:NSMakeRange(1,all.count-1)];
             NSString *command=args.firstObject;
-            if([command isEqual:@"--help"]&&args.count==1){
-                SCCommand(args);
-                return SCCommandLineRun(argc,argv);
-            }
+            if([command isEqual:@"--help"]&&args.count==1)return SCCommand(args);
             if(![command hasPrefix:@"-"])return SCCommand(args);
             if([command isEqual:@"--scan"]||[command isEqual:@"--clean"]){
                 // A remote read-only request must never fall through to a mutating parser.
-                for(NSString *arg in args)if([arg hasPrefix:@"--target"]||[arg hasPrefix:@"--category="]||
+                for(NSString *arg in args)if([arg hasPrefix:@"--target"]||[arg isEqual:@"--category"]||[arg hasPrefix:@"--category="]||
                     [arg hasPrefix:@"--min-mib"]||[arg isEqual:@"--fixed-scope"]||[arg isEqual:@"--verify-content"])
                     return SCCommandLineRun(argc,argv);
                 if(args.count>1&&(![args[1] hasPrefix:@"-"]||[args containsObject:@"--directory"]||

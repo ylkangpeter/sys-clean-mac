@@ -8,6 +8,7 @@
 #import "SCManagementInspector.h"
 #import "SCDeveloperInventory.h"
 #import "SCStorage.h"
+#import "SCLanguage.h"
 #import "SCLocalization.h"
 #include <errno.h>
 #include <fcntl.h>
@@ -157,7 +158,14 @@ static NSArray<NSString *> *CLIUsage(void){
         @"--apps [--filter=TEXT] [--json]",
         @"--startup [--json]",
         @"--security-audit [--json]",
-        @"--self-test [--json]"
+        @"--self-test [--json]",
+        @"snapshot create|list|compare [--directory /path] [--days N] [--json]",
+        @"scan|clean --rule NAME [--dry-run] [--json]",
+        @"scan [--quick|--full|--category NAME] [--directory /path] [--json]",
+        @"trash list [--batch UUID] [--json] | trash preview | trash empty | trash delete --file /absolute/path",
+        @"--scan <cleanup|space|large|duplicates|dev|apps|startup|system> [--directory /path] [--json]",
+        @"--scan --directory /absolute/path [--json]",
+        @"--clean <cleanup|large|duplicates|dev> --file /absolute/path [--file ...] [--directory /path] [--yes | --dry-run] [--json]"
     ];
 }
 static NSDictionary *CLIProjectRow(NSDictionary *row){
@@ -461,8 +469,8 @@ int SCCommandLineRun(int argc,const char *argv[]){
     if(!opt)return CLIWrite(CLIError(nil,@"invalid_arguments",error?:SCL(@"cli.invalid_args"),CLIExitArguments),compact,CLIExitArguments);
     NSString *command=opt[@"command"],*category=opt[@"category"];
     if([command isEqual:@"help"]){
-        NSDictionary *result=@{@"usage":CLIUsage(),@"notes":@[SCL(@"cli.help_scope"),SCL(@"cli.help_read_only"),SCL(@"cli.help_privacy"),SCL(@"cli.help_partial"),SCL(@"cli.help_snapshot"),SCL(@"cli.help_verify")],
-            @"exitCodes":@{@"0":@"complete",@"1":@"partial_or_operation_failed",@"2":@"invalid_arguments",@"130":@"cancelled"}};
+        NSDictionary *result=@{@"usage":CLIUsage(),@"notes":@[SCL(@"cli.help_scope"),SCL(@"cli.help_read_only"),SCL(@"cli.help_privacy"),SCL(@"cli.help_partial"),SCL(@"cli.help_snapshot"),SCL(@"cli.help_verify"),SCBilingual(@"交互式清理与废纸篓命令：scan/clean/trash 及带必选位置分类（或 --directory/--rule）的 --scan/--clean 由本地 CLI 执行；不带位置分类的 --scan --json 会进入只读解析器（需 --target 或 --fixed-scope），新脚本建议使用 scan [--quick|--full|--category NAME] [--json]；清理默认仅预览，须显式指定 --yes 才会移入废纸篓。",@"Interactive cleanup and Trash commands: scan/clean/trash and --scan/--clean with a required positional category (or --directory/--rule) run via the local CLI; bare --scan --json (without a positional category) routes to the read-only parser (requires --target or --fixed-scope), and new scripts should use scan [--quick|--full|--category NAME] [--json]; cleaning previews by default and moves to Trash only with --yes.")],
+            @"exitCodes":@{@"0":@"complete",@"1":@"partial_or_operation_failed_readonly_or_config_output_error_interactive",@"2":@"invalid_arguments_or_non_interactive_rejected",@"3":@"incomplete_limited_or_blocked_interactive_only",@"130":@"cancelled"}};
         return CLIWrite(CLIEnvelope(command,result,NO,NO,0,@[]),compact,CLIExitSuccess);
     }
     if([command isEqual:@"self-test"]){

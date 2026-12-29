@@ -2,6 +2,7 @@
 #import "SCMetadataAnalyzer.h"
 #import "SCManagementInspector.h"
 #import "SCStorage.h"
+#import "SCLanguage.h"
 #import "SCLocalization.h"
 #include <errno.h>
 #include <dirent.h>
@@ -303,6 +304,12 @@ static BOOL WaitIO(int fd,short events,NSTimeInterval deadline,SCCancellationTok
         if(rc<0&&errno!=EINTR)return NO;
     }return NO;
 }
+static NSTimeInterval DockerRequestTimeout(NSString *method,NSString *endpoint){
+    if([method isEqual:@"DELETE"])return 15.0;
+    if([method isEqual:@"GET"]&&([endpoint isEqual:@"/system/df"]||
+        [endpoint hasPrefix:@"/containers/json"]||[endpoint hasPrefix:@"/images/json"]))return 20.0;
+    return 5.0;
+}
 // HTTP/1.0 and bounded Content-Length or connection close (reject chunked
 // and unknown encodings rather than interpreting truncated results).
 static NSDictionary *HTTP(NSString *path,D expected,NSString *method,NSString *endpoint,SCCancellationToken *token){
@@ -312,7 +319,7 @@ static NSDictionary *HTTP(NSString *path,D expected,NSString *method,NSString *e
     if(fcntl(fd,F_SETFL,O_NONBLOCK)!=0){close(fd);return nil;}
     struct sockaddr_un addr={0};addr.sun_family=AF_UNIX;const char *raw=path.fileSystemRepresentation;
     if(strlen(raw)>=sizeof addr.sun_path){close(fd);return nil;}strlcpy(addr.sun_path,raw,sizeof addr.sun_path);
-    NSTimeInterval deadline=NSProcessInfo.processInfo.systemUptime+5.0;
+    NSTimeInterval deadline=NSProcessInfo.processInfo.systemUptime+DockerRequestTimeout(method,endpoint);
     int rc=connect(fd,(struct sockaddr *)&addr,sizeof addr);
     if(rc!=0&&errno!=EINPROGRESS&&errno!=EAGAIN){close(fd);return nil;}
     if(!WaitIO(fd,POLLOUT,deadline,token)){close(fd);return nil;}
@@ -503,7 +510,11 @@ static BOOL ProtectedDocker(NSArray *p,NSString *home){
 }
 static NSString *RemoveDocker(D row,SCCancellationToken *token){
     NSString *home=SCCurrentHome();NSArray *policy=SCLoadProtections();
-    if(!home||ProtectedDocker(policy,home)||!SCManagementAllowsOrdinaryMigration(token))return SCL(@"devresource.policy_blocked");
+    if(!home||!policy)return SCL(@"devresource.policy_blocked");
+    if(policy.count>0)return SCBilingual(
+        @"已启用用户保护规则，直接删除 Docker 资源已被禁用；请在 Docker Desktop 中管理资源。",
+        @"Active user protection rules disable direct Docker resource removal. Manage these resources in Docker Desktop.");
+    if(ProtectedDocker(policy,home)||!SCManagementAllowsOrdinaryMigration(token))return SCL(@"devresource.policy_blocked");
     struct stat st;NSString *path=SocketPath(home,&st);D identity=path?SocketIdentity(st):nil;NSString *endpoint=DeleteEndpoint(row);
     if(!path||!endpoint||![identity isEqual:row[@"dockerSocketIdentity"]])return SCL(@"devresource.changed");
     D snapshot=DockerData(path,identity,token);D fresh=nil;
@@ -572,4 +583,6 @@ NSDictionary *SCTestDockerResolveSocket(NSString *home,NSString *physical,NSStri
     struct stat observed;NSString *path=ResolveDockerSocket(home,physical,alias,requested,&observed);
     return path?@{@"path":path,@"identity":SocketIdentity(observed)}:nil;
 }
+NSTimeInterval SCTestDockerRequestTimeout(NSString *method,NSString *endpoint);
+NSTimeInterval SCTestDockerRequestTimeout(NSString *method,NSString *endpoint){return DockerRequestTimeout(method,endpoint);}
 #endif

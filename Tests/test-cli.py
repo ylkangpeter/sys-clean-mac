@@ -39,6 +39,11 @@ def main():
         return payload
 
     require(run("--help", code=0)["command"] == "help", "help")
+    bare_help = subprocess.run([binary, "--help"], capture_output=True, text=True, timeout=10)
+    require(bare_help.returncode == 0, f"bare --help exit code: {bare_help.returncode}")
+    require("--dry-run" in bare_help.stdout, f"bare --help missing --dry-run: {bare_help.stdout!r}")
+    require("trash" in bare_help.stdout, f"bare --help missing trash: {bare_help.stdout!r}")
+    require("schemaVersion" not in bare_help.stdout, f"bare --help mixed JSON envelope: {bare_help.stdout!r}")
     require(run("--self-test", code=0)["result"]["passed"], "self-test")
     # Destructive trash commands must reject pipes before inventory/confirmation.
     # No terminal, no confirmation and no actual cleanup; synthetic path only.

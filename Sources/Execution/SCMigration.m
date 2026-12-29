@@ -65,18 +65,20 @@ static BOOL CustomSourceAllowed(NSString *path,NSArray *policy){
     }
     return YES;
 }
-static NSDictionary *ManifestDescriptor(int fd,struct stat expected){
+static NSDictionary *ManifestDescriptor(int fd,struct stat expected,BOOL hashContent){
     struct stat live,after;
     NSDictionary *attributes=SCTransferMetadata(fd,&live);
     BOOL ok=attributes&&SCTransferStableStat(expected,live);
     NSData *hash=nil;
     if(ok&&S_ISREG(live.st_mode)){
         if(live.st_size<0||(uint64_t)live.st_size>(UINT64_C(64)<<30))ok=NO;
-        CC_SHA256_CTX ctx;CC_SHA256_Init(&ctx);
-        unsigned char buffer[65536],digest[CC_SHA256_DIGEST_LENGTH];off_t total=0;
-        while(ok){if(Cancelled()){ok=NO;break;}ssize_t n=pread(fd,buffer,sizeof buffer,total);if(n<0&&errno==EINTR)continue;if(n<0){ok=NO;break;}if(!n)break;total+=n;if(total>live.st_size){ok=NO;break;}CC_SHA256_Update(&ctx,buffer,(CC_LONG)n);}
-        ok=ok&&total==live.st_size;CC_SHA256_Final(digest,&ctx);hash=[NSData dataWithBytes:digest length:sizeof digest];
-        memset(buffer,0,sizeof buffer);
+        if(ok&&hashContent){
+            CC_SHA256_CTX ctx;CC_SHA256_Init(&ctx);
+            unsigned char buffer[65536],digest[CC_SHA256_DIGEST_LENGTH];off_t total=0;
+            while(ok){if(Cancelled()){ok=NO;break;}ssize_t n=pread(fd,buffer,sizeof buffer,total);if(n<0&&errno==EINTR)continue;if(n<0){ok=NO;break;}if(!n)break;total+=n;if(total>live.st_size){ok=NO;break;}CC_SHA256_Update(&ctx,buffer,(CC_LONG)n);}
+            ok=ok&&total==live.st_size;CC_SHA256_Final(digest,&ctx);hash=[NSData dataWithBytes:digest length:sizeof digest];
+            memset(buffer,0,sizeof buffer);
+        }
     }
     ok=ok&&fstat(fd,&after)==0&&SCTransferStableStat(expected,after);
     if(!ok)return nil;
@@ -87,10 +89,10 @@ static NSDictionary *ManifestDescriptor(int fd,struct stat expected){
 // Descriptor enumeration avoids Foundation URL aliases (e.g. /var versus
 // /private/var). Every opened child is checked against the parent name, and
 // each directory's observed identity and timestamps are rechecked on return.
-static BOOL ManifestTree(int parent,const char *leaf,struct stat expected,dev_t device,
-                         NSString *root,NSString *relative,NSArray *policy,
-                         NSMutableDictionary *entries,uint64_t *bytes,NSUInteger depth){
-    if(Cancelled()||!SCTransferValidLeaf(leaf)||expected.st_dev!=device||depth>128||entries.count>=100000||entries[relative])return NO;
+static BOOL ManifestTreeWithContent(int parent,const char *leaf,struct stat expected,dev_t device,
+                                    NSString *root,NSString *relative,NSArray *policy,
+                                    NSMutableDictionary *entries,uint64_t *bytes,NSUInteger depth,NSUInteger maxDepth,BOOL hashContent){
+    if(Cancelled()||!SCTransferValidLeaf(leaf)||expected.st_dev!=device||depth>maxDepth||entries.count>=100000||entries[relative])return NO;
     NSString *path=relative.length?[root stringByAppendingPathComponent:relative]:root;
     if(SCPathIsProtected(path,policy)||
        ([NSThread.currentThread.threadDictionary[@"SCMigrationCustom"] boolValue]&&!CustomSourceAllowed(path,policy)))return NO;
@@ -100,25 +102,37 @@ static BOOL ManifestTree(int parent,const char *leaf,struct stat expected,dev_t 
     if(!directory){if(expected.st_size<0||(uint64_t)expected.st_size>(UINT64_C(64)<<30)-*bytes)return NO;*bytes+=(uint64_t)expected.st_size;}
     int flags=O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC;
     int fd=openat(parent,leaf,flags|(directory?O_DIRECTORY:0));if(fd<0)return NO;
-    NSDictionary *entry=ManifestDescriptor(fd,expected);struct stat actual,now;
+    NSDictionary *entry=ManifestDescriptor(fd,expected,hashContent);struct stat actual,now;
     BOOL ok=entry&&fstat(fd,&actual)==0&&SCTransferStableStat(expected,actual)&&
         fstatat(parent,leaf,&now,AT_SYMLINK_NOFOLLOW)==0&&SCTransferStableStat(expected,now);
     if(ok)entries[relative]=entry;
     if(ok&&directory){
-        // Do not share directory offsets between successive scans.
+        // Do not share directory offsets between successive scans, and close
+        // the stream before recursing to keep FD usage to 1 per level.
         int fresh=openat(fd,".",flags|O_DIRECTORY);DIR *stream=NULL;
         if(fresh>=0&&fstat(fresh,&now)==0&&SCTransferStableStat(actual,now))stream=fdopendir(fresh);
         if(!stream){if(fresh>=0)close(fresh);ok=NO;}
+        NSMutableArray<NSString *> *childNames=stream?[NSMutableArray array]:nil;
         while(stream&&ok){
             if(Cancelled()){ok=NO;break;}
             errno=0;struct dirent *child=readdir(stream);if(!child){if(errno)ok=NO;break;}
             if(!strcmp(child->d_name,".")||!strcmp(child->d_name,".."))continue;
             NSString *name=[[NSString alloc]initWithBytes:child->d_name length:child->d_namlen encoding:NSUTF8StringEncoding];
-            struct stat st;if(!name||fstatat(fd,child->d_name,&st,AT_SYMLINK_NOFOLLOW)){ok=NO;break;}
-            NSString *rel=relative.length?[relative stringByAppendingPathComponent:name]:name;
-            if(!ManifestTree(fd,child->d_name,st,device,root,rel,policy,entries,bytes,depth+1)){ok=NO;break;}
+            if(!name||!name.length||!name.fileSystemRepresentation||strcmp(name.fileSystemRepresentation,child->d_name)!=0){ok=NO;break;}
+            if(childNames.count>=100000||entries.count>100000-childNames.count){ok=NO;break;}
+            [childNames addObject:name];
         }
         if(stream&&closedir(stream))ok=NO;
+        if(ok){
+            for(NSString *name in childNames){
+                if(Cancelled()){ok=NO;break;}
+                const char *cname=name.fileSystemRepresentation;
+                struct stat st;
+                if(!cname||fstatat(fd,cname,&st,AT_SYMLINK_NOFOLLOW)){ok=NO;break;}
+                NSString *rel=relative.length?[relative stringByAppendingPathComponent:name]:name;
+                if(!ManifestTreeWithContent(fd,cname,st,device,root,rel,policy,entries,bytes,depth+1,maxDepth,hashContent)){ok=NO;break;}
+            }
+        }
     }
     ok=ok&&fstat(fd,&now)==0&&SCTransferStableStat(expected,now)&&
         fstatat(parent,leaf,&now,AT_SYMLINK_NOFOLLOW)==0&&SCTransferStableStat(expected,now);
@@ -126,14 +140,21 @@ static BOOL ManifestTree(int parent,const char *leaf,struct stat expected,dev_t 
 }
 // Manifest covers root, empty directories, ordinary bytes and bounded
 // metadata. It remains an observation, not an atomic deletion authorization.
-static NSDictionary *Manifest(NSString *root,NSArray *policy){
+static NSDictionary *ManifestWithOptions(NSString *root,NSArray *policy,BOOL hashContent){
     if(Cancelled()||SCPathIsProtected(root,policy))return nil;
     int parent=OpenLocalFolder(root.stringByDeletingLastPathComponent);if(parent<0)return nil;
     const char *name=root.lastPathComponent.fileSystemRepresentation;
     struct stat expected,base;NSMutableDictionary *entries=[NSMutableDictionary dictionary];uint64_t bytes=0;
+    NSUInteger maxDepth=SCTransferDepthLimit(1,128);
     BOOL ok=fstat(parent,&base)==0&&fstatat(parent,name,&expected,AT_SYMLINK_NOFOLLOW)==0&&
-        expected.st_dev==base.st_dev&&ManifestTree(parent,name,expected,base.st_dev,root,@"",policy,entries,&bytes,0);
+        expected.st_dev==base.st_dev&&ManifestTreeWithContent(parent,name,expected,base.st_dev,root,@"",policy,entries,&bytes,0,maxDepth,hashContent);
     close(parent);return ok?[entries copy]:nil;
+}
+static NSDictionary *Manifest(NSString *root,NSArray *policy){
+    return ManifestWithOptions(root,policy,YES);
+}
+static NSDictionary *ManifestMetadataOnly(NSString *root,NSArray *policy){
+    return ManifestWithOptions(root,policy,NO);
 }
 static BOOL ManifestEquivalent(NSDictionary *a,NSDictionary *b){
     if(!a||!b||a.count!=b.count)return NO;
@@ -142,9 +163,248 @@ static BOOL ManifestEquivalent(NSDictionary *a,NSDictionary *b){
         for(NSString *part in @[@"attributes",@"type",@"size",@"hash"])if(![x[part] isEqual:y[part]])return NO;
     }return YES;
 }
+static BOOL ManifestMetadataMatches(NSDictionary *expected,NSDictionary *actual,BOOL rootMoved){
+    if(!expected||!actual||expected.count!=actual.count)return NO;
+    for(NSString *key in expected){
+        NSDictionary *x=expected[key],*y=actual[key];if(!y)return NO;
+        if(![x[@"attributes"] isEqual:y[@"attributes"]]||
+           ![x[@"type"] isEqual:y[@"type"]]||
+           ![x[@"size"] isEqual:y[@"size"]])return NO;
+        NSArray *xi=x[@"identity"],*yi=y[@"identity"];
+        if(xi.count!=4||yi.count!=4)return NO;
+        if(rootMoved&&key.length==0){
+            if(![xi[0] isEqual:yi[0]]||![xi[1] isEqual:yi[1]])return NO;
+        }else if(![xi isEqual:yi])return NO;
+    }return YES;
+}
 static BOOL ManifestRootSameObject(NSDictionary *a,NSDictionary *b){
     NSArray *x=a[@""][@"identity"],*y=b[@""][@"identity"];
     return x.count==4&&y.count==4&&[x[0] isEqual:y[0]]&&[x[1] isEqual:y[1]];
+}
+typedef NS_ENUM(NSInteger, SCMigrationBackupDiff) {
+    SCMigrationBackupInvalid = 0,
+    SCMigrationBackupExactMatch = 1,
+    SCMigrationBackupDestAdditionsOnly = 2,
+    SCMigrationBackupModified = 3,
+    SCMigrationBackupMissingInDest = 4,
+    SCMigrationBackupChanged = 5,
+};
+static BOOL IsNonBooleanNumber(id value){
+    return [value isKindOfClass:NSNumber.class]&&
+        CFGetTypeID((__bridge CFTypeRef)value)!=CFBooleanGetTypeID();
+}
+static BOOL IsExactUnsignedInt64Number(id value,uint64_t *out){
+    if(!IsNonBooleanNumber(value))return NO;
+    const char *type=[(NSNumber *)value objCType];
+    if(!type||!*type)return NO;
+    switch(type[0]){
+        case 'c': case 's': case 'i': case 'l': case 'q': {
+            long long v=[(NSNumber *)value longLongValue];
+            if(v<0)return NO;
+            if(out)*out=(uint64_t)v;
+            return YES;
+        }
+        case 'C': case 'S': case 'I': case 'L': case 'Q': {
+            if(out)*out=[(NSNumber *)value unsignedLongLongValue];
+            return YES;
+        }
+        default:
+            return NO;
+    }
+}
+static BOOL IsLowercaseHex64(id value){
+    if(![value isKindOfClass:NSString.class])return NO;
+    NSString *s=(NSString *)value;
+    if(s.length!=CC_SHA256_DIGEST_LENGTH*2)return NO;
+    for(NSUInteger i=0;i<s.length;i++){
+        unichar c=[s characterAtIndex:i];
+        if(!((c>='0'&&c<='9')||(c>='a'&&c<='f')))return NO;
+    }
+    return YES;
+}
+static void HashUpdateU64BE(CC_SHA256_CTX *ctx,uint64_t value){
+    unsigned char buf[8];
+    for(int i=7;i>=0;i--){
+        buf[i]=(unsigned char)(value&0xFFu);
+        value>>=8;
+    }
+    CC_SHA256_Update(ctx,buf,8);
+}
+static void HashUpdateBytes(CC_SHA256_CTX *ctx,const void *bytes,size_t len){
+    HashUpdateU64BE(ctx,(uint64_t)len);
+    const unsigned char *p=(const unsigned char *)bytes;
+    size_t rem=len;
+    while(rem>0){
+        size_t chunk=rem>(size_t)UINT32_MAX?(size_t)UINT32_MAX:rem;
+        CC_SHA256_Update(ctx,p,(CC_LONG)chunk);
+        p+=chunk;rem-=chunk;
+    }
+}
+static BOOL HashUpdateUTF8String(CC_SHA256_CTX *ctx,id value){
+    if(![value isKindOfClass:NSString.class])return NO;
+    NSData *data=[(NSString *)value dataUsingEncoding:NSUTF8StringEncoding];
+    if(!data)return NO;
+    HashUpdateBytes(ctx,data.bytes,data.length);
+    return YES;
+}
+static BOOL HashUpdateData(CC_SHA256_CTX *ctx,id value){
+    if(![value isKindOfClass:NSData.class])return NO;
+    NSData *data=(NSData *)value;
+    HashUpdateBytes(ctx,data.bytes,data.length);
+    return YES;
+}
+static BOOL HashUpdateSigned64(CC_SHA256_CTX *ctx,id value){
+    if(!IsNonBooleanNumber(value)||CFNumberIsFloatType((__bridge CFNumberRef)value))return NO;
+    int64_t v=[(NSNumber *)value longLongValue];
+    HashUpdateU64BE(ctx,(uint64_t)v);
+    return YES;
+}
+static BOOL HashUpdateUnsigned64(CC_SHA256_CTX *ctx,id value,uint64_t *out){
+    uint64_t v=0;
+    if(!IsExactUnsignedInt64Number(value,&v))return NO;
+    HashUpdateU64BE(ctx,v);
+    if(out)*out=v;
+    return YES;
+}
+static NSString *CanonicalManifestDigest(NSDictionary *manifest,NSUInteger *outItemCount,uint64_t *outLogicalBytes){
+    if(outItemCount)*outItemCount=0;
+    if(outLogicalBytes)*outLogicalBytes=0;
+    if(![manifest isKindOfClass:NSDictionary.class]||!manifest.count)return nil;
+    NSArray *rawKeys=manifest.allKeys;
+    for(id k in rawKeys)if(![k isKindOfClass:NSString.class])return nil;
+    NSArray<NSString *> *keys=[rawKeys sortedArrayUsingComparator:^NSComparisonResult(NSString *a,NSString *b){
+        return [a compare:b options:NSLiteralSearch];
+    }];
+    CC_SHA256_CTX ctx;
+    CC_SHA256_Init(&ctx);
+    static const unsigned char header[]="SCMigrationManifestV1";
+    CC_SHA256_Update(&ctx,header,(CC_LONG)sizeof(header));
+    HashUpdateU64BE(&ctx,(uint64_t)keys.count);
+    uint64_t logicalBytes=0;
+    for(NSString *rel in keys){
+        NSDictionary *entry=manifest[rel];
+        if(![entry isKindOfClass:NSDictionary.class])return nil;
+        NSString *type=entry[@"type"];
+        if(![type isKindOfClass:NSString.class]||(![type isEqual:@"file"]&&![type isEqual:@"directory"]))return nil;
+        NSDictionary *attrs=entry[@"attributes"];
+        if(![attrs isKindOfClass:NSDictionary.class])return nil;
+        NSDictionary *xattrs=attrs[@"xattrs"];
+        if(![xattrs isKindOfClass:NSDictionary.class])return nil;
+        uint64_t size=0;
+        if(!HashUpdateUTF8String(&ctx,rel))return nil;
+        if(!HashUpdateUTF8String(&ctx,type))return nil;
+        if(!HashUpdateUnsigned64(&ctx,entry[@"size"],&size))return nil;
+        if([type isEqual:@"file"]){
+            if(UINT64_MAX-logicalBytes<size)return nil;
+            logicalBytes+=size;
+        }else if(size!=0)return nil;
+        if(!HashUpdateData(&ctx,entry[@"hash"]))return nil;
+        if(!HashUpdateUnsigned64(&ctx,attrs[@"uid"],NULL))return nil;
+        if(!HashUpdateUnsigned64(&ctx,attrs[@"gid"],NULL))return nil;
+        if(!HashUpdateUnsigned64(&ctx,attrs[@"mode"],NULL))return nil;
+        if(!HashUpdateSigned64(&ctx,attrs[@"modifiedSec"]))return nil;
+        if(!HashUpdateSigned64(&ctx,attrs[@"modifiedNS"]))return nil;
+        if(!HashUpdateSigned64(&ctx,attrs[@"createdSec"]))return nil;
+        if(!HashUpdateSigned64(&ctx,attrs[@"createdNS"]))return nil;
+        if(!HashUpdateData(&ctx,attrs[@"acl"]))return nil;
+        NSArray *rawXKeys=xattrs.allKeys;
+        for(id xk in rawXKeys)if(![xk isKindOfClass:NSString.class])return nil;
+        NSArray<NSString *> *xkeys=[rawXKeys sortedArrayUsingComparator:^NSComparisonResult(NSString *a,NSString *b){
+            return [a compare:b options:NSLiteralSearch];
+        }];
+        HashUpdateU64BE(&ctx,(uint64_t)xkeys.count);
+        for(NSString *xk in xkeys){
+            if(!HashUpdateUTF8String(&ctx,xk))return nil;
+            if(!HashUpdateData(&ctx,xattrs[xk]))return nil;
+        }
+    }
+    unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256_Final(digest,&ctx);
+    NSMutableString *hex=[NSMutableString stringWithCapacity:CC_SHA256_DIGEST_LENGTH*2];
+    for(size_t i=0;i<CC_SHA256_DIGEST_LENGTH;i++)[hex appendFormat:@"%02x",digest[i]];
+    if(outItemCount)*outItemCount=keys.count;
+    if(outLogicalBytes)*outLogicalBytes=logicalBytes;
+    return [hex copy];
+}
+static BOOL JobHasRecordedBaseline(NSDictionary *job){
+    if(![job isKindOfClass:NSDictionary.class])return NO;
+    for(NSString *k in @[@"manifestVersion",@"backupManifestDigest",@"backupRootIdentity",@"backupItemCount",@"backupLogicalBytes"]){
+        if(job[k]!=nil)return YES;
+    }
+    return NO;
+}
+static __attribute__((unused)) BOOL BackupMatchesRecordedBaseline(NSDictionary *job,NSDictionary *backupManifest,BOOL *outHasBaseline){
+    if(outHasBaseline)*outHasBaseline=NO;
+    if(![job isKindOfClass:NSDictionary.class]||![backupManifest isKindOfClass:NSDictionary.class])return NO;
+    if(!JobHasRecordedBaseline(job)){
+        if(outHasBaseline)*outHasBaseline=NO;
+        return YES;
+    }
+    if(outHasBaseline)*outHasBaseline=YES;
+    uint64_t version=0;
+    if(!IsExactUnsignedInt64Number(job[@"manifestVersion"],&version)||version!=1)return NO;
+    NSString *recordedDigest=job[@"backupManifestDigest"];
+    if(!IsLowercaseHex64(recordedDigest))return NO;
+    NSArray *recordedRoot=job[@"backupRootIdentity"];
+    if(![recordedRoot isKindOfClass:NSArray.class]||recordedRoot.count!=4)return NO;
+    for(id item in recordedRoot)if(!IsNonBooleanNumber(item)||CFNumberIsFloatType((__bridge CFNumberRef)item))return NO;
+    NSDictionary *rootEntry=backupManifest[@""];
+    NSArray *currentRoot=[rootEntry isKindOfClass:NSDictionary.class]?rootEntry[@"identity"]:nil;
+    if(![currentRoot isKindOfClass:NSArray.class]||currentRoot.count!=4)return NO;
+    for(id item in currentRoot)if(!IsNonBooleanNumber(item)||CFNumberIsFloatType((__bridge CFNumberRef)item))return NO;
+    if(![recordedRoot[0] isEqual:currentRoot[0]]||![recordedRoot[1] isEqual:currentRoot[1]])return NO;
+    uint64_t recordedCount=0,recordedBytes=0;
+    if(!IsExactUnsignedInt64Number(job[@"backupItemCount"],&recordedCount)||
+       !IsExactUnsignedInt64Number(job[@"backupLogicalBytes"],&recordedBytes))return NO;
+    NSUInteger curCount=0;uint64_t curBytes=0;
+    NSString *curDigest=CanonicalManifestDigest(backupManifest,&curCount,&curBytes);
+    if(!curDigest)return NO;
+    return [recordedDigest isEqualToString:curDigest]&&
+        recordedCount==(uint64_t)curCount&&
+        recordedBytes==curBytes;
+}
+static BOOL DirectoryMetadataCoreEqual(NSDictionary *a,NSDictionary *b){
+    if(![a isKindOfClass:NSDictionary.class]||![b isKindOfClass:NSDictionary.class])return NO;
+    for(NSString *k in @[@"uid",@"gid",@"mode",@"acl",@"xattrs"]){
+        if(!a[k]||!b[k]||![a[k] isEqual:b[k]])return NO;
+    }
+    return YES;
+}
+static __attribute__((unused)) SCMigrationBackupDiff CompareBackupToDestination(NSDictionary *backup,NSDictionary *dest,
+    NSUInteger *addedCount,NSUInteger *missingCount,NSUInteger *modifiedCount){
+    if(addedCount)*addedCount=0;
+    if(missingCount)*missingCount=0;
+    if(modifiedCount)*modifiedCount=0;
+    if(!backup.count||!dest.count)return SCMigrationBackupInvalid;
+    NSUInteger added=0,missing=0,modified=0;
+    for(NSString *key in dest)if(!backup[key])added++;
+    for(NSString *key in backup){
+        NSDictionary *x=backup[key],*y=dest[key];
+        if(!y){missing++;continue;}
+        if(![x[@"type"] isEqual:y[@"type"]]){modified++;continue;}
+        if([x[@"type"] isEqual:@"directory"]){
+            if(added==0){
+                for(NSString *part in @[@"attributes",@"size",@"hash"]){
+                    if(![x[part] isEqual:y[part]]){modified++;break;}
+                }
+            }else if(!DirectoryMetadataCoreEqual(x[@"attributes"],y[@"attributes"])||
+                     ![x[@"size"] isEqual:y[@"size"]]||![x[@"hash"] isEqual:y[@"hash"]]){
+                modified++;
+            }
+        }else{
+            for(NSString *part in @[@"attributes",@"type",@"size",@"hash"]){
+                if(![x[part] isEqual:y[part]]){modified++;break;}
+            }
+        }
+    }
+    if(addedCount)*addedCount=added;
+    if(missingCount)*missingCount=missing;
+    if(modifiedCount)*modifiedCount=modified;
+    if(missing>0)return SCMigrationBackupMissingInDest;
+    if(modified>0)return SCMigrationBackupModified;
+    if(added==0&&ManifestEquivalent(backup,dest))return SCMigrationBackupExactMatch;
+    if(added>0)return SCMigrationBackupDestAdditionsOnly;
+    return SCMigrationBackupModified;
 }
 static BOOL MoveExclusive(NSString *from,NSString *to){
     return renamex_np(from.fileSystemRepresentation,to.fileSystemRepresentation,RENAME_EXCL)==0;
@@ -187,7 +447,11 @@ static BOOL CopyVerified(NSString *from,NSString *to,NSDictionary *manifest,NSAr
 static BOOL Unoccupied(NSString *path){
     struct stat st;return lstat(path.fileSystemRepresentation,&st)<0&&errno==ENOENT;
 }
-static NSString *Transfer(NSString *source,NSString *key,NSDictionary *job,NSInteger action,NSArray *policy){
+static NSString *TransferWithOptions(NSString *source,NSString *key,NSDictionary *job,NSInteger action,NSArray *policy,
+                                     BOOL allowAdditions,SCMigrationBackupDiff *outDiff,NSUInteger *outAddedCount){
+    (void)allowAdditions;
+    if(outDiff)*outDiff=SCMigrationBackupInvalid;
+    if(outAddedCount)*outAddedCount=0;
     NSString *uuid=job[@"uuid"],*dest=job[@"destination"];
     if(![uuid isKindOfClass:NSString.class]||![[NSUUID alloc]initWithUUIDString:uuid]||
        ![dest isKindOfClass:NSString.class]||![dest.lastPathComponent isEqual:[@"SysClean-" stringByAppendingString:uuid]]||
@@ -222,15 +486,23 @@ static NSString *Transfer(NSString *source,NSString *key,NSDictionary *job,NSInt
         NSThread.currentThread.threadDictionary[@"SCMigrationCustom"]=@([key hasPrefix:@"SCMigration.Custom."]);
         NSDictionary *before=Manifest(source,policy);
         [NSThread.currentThread.threadDictionary removeObjectForKey:@"SCMigrationCustom"];
-        if(!before||!SaveJob(key,job))return failure;
+        NSUInteger itemCount=0;uint64_t logicalBytes=0;
+        NSString *manifestDigest=before?CanonicalManifestDigest(before,&itemCount,&logicalBytes):nil;
+        if(!before||!manifestDigest||!SaveJob(key,job))return failure;
         if(!CopyVerified(source,dest,before,policy,[key hasPrefix:@"SCMigration.Custom."])||!ManifestEquivalent(before,Manifest(dest,policy))||
-           ![before isEqual:Manifest(source,policy)]||![SCLoadProtections() isEqual:policy]||
+           !ManifestMetadataMatches(before,ManifestMetadataOnly(source,policy),NO)||![SCLoadProtections() isEqual:policy]||
            Cancelled()||!MoveExclusive(source,backup))return failure;
-        NSDictionary *backupManifest=Manifest(backup,policy);
-        if(!ManifestEquivalent(before,backupManifest)||!ManifestRootSameObject(before,backupManifest)||symlink(dest.fileSystemRepresentation,source.fileSystemRepresentation)!=0){
+        NSDictionary *backupMeta=ManifestMetadataOnly(backup,policy);
+        if(!ManifestMetadataMatches(before,backupMeta,YES)||!ManifestRootSameObject(before,backupMeta)||symlink(dest.fileSystemRepresentation,source.fileSystemRepresentation)!=0){
             MoveExclusive(backup,source);return failure;
         }
-        NSMutableDictionary *active=[job mutableCopy];active[@"active"]=@YES;
+        NSMutableDictionary *active=[job mutableCopy];
+        active[@"active"]=@YES;
+        active[@"manifestVersion"]=@1;
+        active[@"backupManifestDigest"]=manifestDigest;
+        active[@"backupRootIdentity"]=backupMeta[@""][@"identity"];
+        active[@"backupItemCount"]=@(itemCount);
+        active[@"backupLogicalBytes"]=@(logicalBytes);
         if(!SaveJob(key,active))return failure;
         return SCBilingual(@"迁移已完成。原路径指向目标，原目录作为备份保留。确认工作正常后，可在此核对并将备份移入废纸篓。",@"Migrated. The original path now links to the destination. After testing, return here to verify and trash the backup.");
     }
@@ -270,7 +542,7 @@ static NSString *Transfer(NSString *source,NSString *key,NSDictionary *job,NSInt
         NSString *staging=[source stringByAppendingFormat:@".restore-%@",NSUUID.UUID.UUIDString];
         if(SCPathIsProtected(oldLink,policy)||SCPathIsProtected(staging,policy))return failure;
         if(!CopyVerified(dest,staging,now,policy,NO)||!ManifestEquivalent(now,Manifest(staging,policy))||
-           ![now isEqual:Manifest(dest,policy)]||![SCLoadProtections() isEqual:policy]||
+           !ManifestMetadataMatches(now,ManifestMetadataOnly(dest,policy),NO)||![SCLoadProtections() isEqual:policy]||
            !MatchesLink(source,dest)||Cancelled()||!MoveExclusive(source,oldLink))return failure;
         if(!MatchesLink(oldLink,dest)||!MoveExclusive(staging,source)){MoveExclusive(oldLink,source);return failure;}
         if(!MatchesLink(oldLink,dest)||!SaveJob(key,nil))return failure;
@@ -282,13 +554,42 @@ static NSString *Transfer(NSString *source,NSString *key,NSDictionary *job,NSInt
         if(lstat(backup.fileSystemRepresentation,&before)!=0||!(S_ISDIR(before.st_mode)||S_ISREG(before.st_mode)))return failure;
         NSURL *trashed=nil;
         NSDictionary *original=Manifest(backup,policy);
-        if(!original||!ManifestEquivalent(original,Manifest(dest,policy))||![SCLoadProtections() isEqual:policy]||
-           !MatchesLink(source,dest)||lstat(backup.fileSystemRepresentation,&after)!=0||
+        if(!original)return failure;
+        BOOL hasBaseline=NO;
+        if(!BackupMatchesRecordedBaseline(job,original,&hasBaseline)){
+            if(outDiff)*outDiff=SCMigrationBackupChanged;
+            return SCBilingual(@"原备份内容或身份已与迁移完成时记录的基准不一致，已阻止回收并保留备份。",@"The original backup content or identity no longer matches the recorded migration baseline; recycling was blocked and the backup was preserved.");
+        }
+        NSDictionary *destManifest=Manifest(dest,policy);
+        NSUInteger added=0,missing=0,modified=0;
+        SCMigrationBackupDiff diff=CompareBackupToDestination(original,destManifest,&added,&missing,&modified);
+        if(outDiff)*outDiff=diff;
+        if(outAddedCount)*outAddedCount=added;
+        if(diff==SCMigrationBackupMissingInDest){
+            return [NSString stringWithFormat:SCBilingual(@"目标目录缺少 %lu 个原备份中的项目，已保留备份。",@"Destination is missing %lu original items from the backup; backup was preserved."),(unsigned long)missing];
+        }
+        if(diff==SCMigrationBackupModified){
+            return [NSString stringWithFormat:SCBilingual(@"目标目录中有 %lu 个原备份项目已被修改，已保留备份。",@"Destination has %lu modified original items from the backup; backup was preserved."),(unsigned long)modified];
+        }
+        if(diff==SCMigrationBackupInvalid)return failure;
+        if(diff==SCMigrationBackupDestAdditionsOnly&&!hasBaseline){
+            return SCBilingual(@"该历史迁移记录未保存备份基准摘要，仅在目标与备份完全一致时才允许回收，已保留备份。",@"This legacy migration record has no saved backup baseline digest; recycling is only allowed on an exact match, so the backup was preserved.");
+        }
+        if(diff==SCMigrationBackupDestAdditionsOnly&&!allowAdditions){
+            return [NSString stringWithFormat:SCBilingual(@"目标目录完整包含全部原文件，且新增 %lu 项。需要再次确认后才会将原备份移入废纸篓。",@"Destination contains all original files intact plus %lu new items. Explicit second confirmation is required before moving the original backup to Trash."),(unsigned long)added];
+        }
+        if(![SCLoadProtections() isEqual:policy]||!MatchesLink(source,dest)||
+           lstat(backup.fileSystemRepresentation,&after)!=0||
            before.st_dev!=after.st_dev||before.st_ino!=after.st_ino)return failure;
         if(Cancelled())return failure;
         SCTrashJournalTransaction *tx=SCTrashJournalBegin(uuid,backup,NULL);if(!tx)return failure;
+        NSDictionary *freshBackupMeta=ManifestMetadataOnly(backup,policy);
+        NSDictionary *freshDest=freshBackupMeta?Manifest(dest,policy):nil;
+        NSUInteger reAdded=0,reMissing=0,reModified=0;
+        SCMigrationBackupDiff reDiff=CompareBackupToDestination(original,freshDest,&reAdded,&reMissing,&reModified);
+        BOOL diffAllowed=(reDiff==SCMigrationBackupExactMatch)||(allowAdditions&&hasBaseline&&reDiff==SCMigrationBackupDestAdditionsOnly);
         if(Cancelled()||![SCLoadProtections() isEqual:policy]||!MatchesLink(source,dest)||
-           ![original isEqual:Manifest(backup,policy)]||!ManifestEquivalent(original,Manifest(dest,policy))){
+           !ManifestMetadataMatches(original,freshBackupMeta,NO)||!diffAllowed){
             SCTrashJournalFinish(tx,@"failed",0,NULL);return failure;
         }
         if(![fm trashItemAtURL:[NSURL fileURLWithPath:backup] resultingItemURL:&trashed error:NULL]||
@@ -303,10 +604,15 @@ static NSString *Transfer(NSString *source,NSString *key,NSDictionary *job,NSInt
         }
         uint64_t bytes=0;for(NSDictionary *node in original.allValues)bytes+=[node[@"size"] unsignedLongLongValue];
         if(!SCTrashJournalFinish(tx,@"moved",bytes,NULL))return SCBilingual(@"备份已移入废纸篓；最终日志未确认。请核对恢复记录。",@"Backup moved to Trash; final journal unconfirmed. Review recovery records.");
-        return SCBilingual(@"已将核对一致的备份移入废纸篓。",@"Verified backup moved to Trash.");
+        return reDiff==SCMigrationBackupDestAdditionsOnly?
+            SCBilingual(@"已将核对一致的原备份移入废纸篓；目标中的新增项目已保留。",@"Verified original backup moved to Trash; new items in destination were preserved."):
+            SCBilingual(@"已将核对一致的备份移入废纸篓。",@"Verified backup moved to Trash.");
     }
 #endif
     return failure;
+}
+static __attribute__((unused)) NSString *Transfer(NSString *source,NSString *key,NSDictionary *job,NSInteger action,NSArray *policy){
+    return TransferWithOptions(source,key,job,action,policy,NO,NULL,NULL);
 }
 @interface SCMigrationCancelTarget : NSObject
 @property(nonatomic,strong) SCCancellationToken *token;
@@ -392,12 +698,45 @@ void SCShowMigration(NSWindow *parent,void (^refresh)(void)){
     [wait beginSheetModalForWindow:parent completionHandler:nil];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY,0),^{@autoreleasepool{
         NSThread.currentThread.threadDictionary[@"SCMigrationCancel"]=token;
-        NSString *result=Transfer(source,key,job,action,policy);
+        SCMigrationBackupDiff diff=SCMigrationBackupInvalid;
+        NSUInteger addedCount=0;
+        NSString *result=TransferWithOptions(source,key,job,action,policy,NO,&diff,&addedCount);
         [NSThread.currentThread.threadDictionary removeObjectForKey:@"SCMigrationCancel"];
         if(token.cancelled)result=[result stringByAppendingString:SCBilingual(@"\n已请求取消；请查看迁移记录并保留现有副本。",@"\nCancellation requested; review the migration record and retain existing copies.")];
-        SCAppendHistory(@{@"page":@"空间迁移",@"path":source,@"timestamp":NSDate.date.description,@"result":result},NULL);
         dispatch_async(dispatch_get_main_queue(),^{
-            (void)cancelTarget;[parent endSheet:wait.window];if(refresh)refresh();Message(result);
+            (void)cancelTarget;[parent endSheet:wait.window];
+            if(action==2&&!token.cancelled&&diff==SCMigrationBackupDestAdditionsOnly&&JobHasRecordedBaseline(job)){
+                NSAlert *secondConfirm=[NSAlert new];
+                secondConfirm.messageText=SCBilingual(@"目标目录包含新增项目，是否仍回收原备份？",@"Destination contains new items. Still move original backup to Trash?");
+                secondConfirm.informativeText=[NSString stringWithFormat:SCBilingual(@"原备份中的全部文件在目标目录中均已核对一致且未修改。目标目录新增了 %lu 项；若继续，仅将原备份移入废纸篓，目标中的新增项目会保留。",@"All original files from the backup are verified identical and unmodified in the destination. The destination has %lu new items; if you continue, only the original backup will be moved to Trash while destination additions remain."),(unsigned long)addedCount];
+                [secondConfirm addButtonWithTitle:SCBilingual(@"取消",@"Cancel")];
+                [secondConfirm addButtonWithTitle:SCBilingual(@"仍回收原备份",@"Trash original backup")];
+                if([secondConfirm runModal]!=NSAlertSecondButtonReturn){
+                    if(refresh)refresh();
+                    return;
+                }
+                NSAlert *wait2=[NSAlert new];wait2.messageText=SCBilingual(@"正在重新核验并回收备份…",@"Re-verifying and trashing backup…");
+                NSProgressIndicator *spinner2=[[NSProgressIndicator alloc]initWithFrame:NSMakeRect(0,0,350,20)];
+                spinner2.indeterminate=YES;[spinner2 startAnimation:nil];wait2.accessoryView=spinner2;
+                SCCancellationToken *token2=[SCCancellationToken new];
+                SCMigrationCancelTarget *cancelTarget2=[SCMigrationCancelTarget new];cancelTarget2.token=token2;
+                NSButton *cancelButton2=[wait2 addButtonWithTitle:SCBilingual(@"取消",@"Cancel")];
+                cancelButton2.target=cancelTarget2;cancelButton2.action=@selector(cancel:);
+                [wait2 beginSheetModalForWindow:parent completionHandler:nil];
+                dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY,0),^{@autoreleasepool{
+                    NSThread.currentThread.threadDictionary[@"SCMigrationCancel"]=token2;
+                    NSString *result2=TransferWithOptions(source,key,job,action,policy,YES,NULL,NULL);
+                    [NSThread.currentThread.threadDictionary removeObjectForKey:@"SCMigrationCancel"];
+                    if(token2.cancelled)result2=[result2 stringByAppendingString:SCBilingual(@"\n已请求取消；请查看迁移记录并保留现有副本。",@"\nCancellation requested; review the migration record and retain existing copies.")];
+                    SCAppendHistory(@{@"page":@"空间迁移",@"path":source,@"timestamp":NSDate.date.description,@"result":result2},NULL);
+                    dispatch_async(dispatch_get_main_queue(),^{
+                        (void)cancelTarget2;[parent endSheet:wait2.window];if(refresh)refresh();Message(result2);
+                    });
+                }});
+                return;
+            }
+            SCAppendHistory(@{@"page":@"空间迁移",@"path":source,@"timestamp":NSDate.date.description,@"result":result},NULL);
+            if(refresh)refresh();Message(result);
         });
     }});
 }

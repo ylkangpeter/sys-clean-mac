@@ -13,19 +13,51 @@
 #import "SCTrashPlan.h"
 #import "SCInspection.h"
 #import "SCLanguage.h"
+#include <signal.h>
 #include <stdio.h>
 #include <unistd.h>
 
+static volatile sig_atomic_t SCCLISignal=0;
+static void SCCLICancelSignal(int sig){(void)sig;SCCLISignal=1;}
+
 static int Usage(int status){
-    fputs("SysCleanMac snapshot create|list|compare [--directory /path] [--days N] [--json]\n"
-          "SysCleanMac scan|clean --rule NAME [--dry-run] [--json] (saved rules preview only)\n"
-          "SysCleanMac scan [--quick|--full|--category NAME] [--directory /path] [--json]\n"
-          "Categories: developer apple icloud mail messages photos media external permissions tools system-data downloads installers browser crashes updates hidden old similar index\n"
-          "SysCleanMac trash list [--batch UUID] [--json] | trash preview | trash empty | trash delete --file /absolute/path\n"
-          "SysCleanMac --scan [cleanup|space|large|duplicates|dev|apps|startup|system] [--directory /path] [--json]\n"
-          "SysCleanMac --clean [cleanup|large|duplicates|dev] --file /absolute/path [--file ...] [--directory /path] [--yes | --dry-run] [--json]\n"
-          "Cleaning only previews unless --yes is given. --yes moves the exact eligible files to Trash.\n"
-          "Duplicates reads file contents. --directory changes cleanup to manual review mode.\n",status?stderr:stdout);
+    fputs("SysCleanMac CLI Usage\n"
+          "\n"
+          "Read-only JSON commands:\n"
+          "  SysCleanMac --help [--json]\n"
+          "  SysCleanMac --scan --target=/absolute/directory [--category=space|large-files|duplicates] [--min-mib=N] [--json]\n"
+          "  SysCleanMac --scan --category=cleanup|development|system --fixed-scope [--json]\n"
+          "  SysCleanMac --clean --dry-run --category=cleanup --fixed-scope [--json]\n"
+          "  SysCleanMac --clean --dry-run --category=large-files --target=/absolute/directory [--min-mib=N] [--json]\n"
+          "  SysCleanMac --snapshot --target=/absolute/directory [--json]\n"
+          "  SysCleanMac --diff /absolute/old.json /absolute/new.json [--json]\n"
+          "  SysCleanMac --duplicates --target=/absolute/directory [--min-mib=N] [--verify-content] [--json]\n"
+          "  SysCleanMac --apps [--filter=TEXT] [--json]\n"
+          "  SysCleanMac --startup [--json]\n"
+          "  SysCleanMac --security-audit [--json]\n"
+          "  SysCleanMac --self-test [--json]\n"
+          "\n"
+          "Interactive / mutating commands:\n"
+          "  SysCleanMac snapshot create|list|compare [--directory /path] [--days N] [--json]\n"
+          "  SysCleanMac scan|clean --rule NAME [--dry-run] [--json] (saved rules preview only)\n"
+          "  SysCleanMac scan [--quick|--full|--category NAME] [--directory /path] [--json]\n"
+          "  Categories: developer apple icloud mail messages photos media external permissions tools system-data downloads installers browser crashes updates hidden old similar index\n"
+          "  SysCleanMac trash list [--batch UUID] [--json] | trash preview | trash empty | trash delete --file /absolute/path\n"
+          "  SysCleanMac --scan <cleanup|space|large|duplicates|dev|apps|startup|system> [--directory /path] [--json]\n"
+          "  SysCleanMac --scan --directory /absolute/path [--json]\n"
+          "  SysCleanMac --clean <cleanup|large|duplicates|dev> --file /absolute/path [--file ...] [--directory /path] [--yes | --dry-run] [--json]\n"
+          "\n"
+          "Notes:\n"
+          "  Bare --scan --json (without a positional category) routes to the read-only parser (requires --target or --fixed-scope); new scripts should use scan [--quick|--full|--category NAME] [--json].\n"
+          "  Cleaning only previews unless --yes is given. --yes moves the exact eligible files to Trash.\n"
+          "  Duplicates reads file contents only when requested (--verify-content or interactive duplicates). --directory changes cleanup to manual review mode.\n"
+          "\n"
+          "Exit codes (read-only JSON CLI: 0/1/2/130; interactive/cleanup CLI: 0/1/2/3/130):\n"
+          "  0    Complete / success\n"
+          "  1    Read-only JSON CLI: partial result or operation failed; interactive CLI: config/output error\n"
+          "  2    Invalid arguments or missing interactive terminal\n"
+          "  3    Interactive/cleanup CLI: incomplete, limited, or blocked\n"
+          "  130  Cancelled (SIGINT/SIGTERM)\n",status?stderr:stdout);
     return status;
 }
 static NSArray *PublicRows(NSArray *rows){
@@ -74,8 +106,7 @@ static NSString *IndexCompletionCode(SCIndexScanStatus status){
     }
     return @"failed";
 }
-int SCCommand(NSArray<NSString *> *args){
-    if(args.count==1&&[args[0] isEqual:@"--help"])return Usage(0);
+static int SCCommandRunWithToken(NSArray<NSString *> *args,SCCancellationToken *token){
     NSString *command=args.firstObject;
     if([command isEqual:@"snapshot"]){
         if(args.count<2||![@[@"create",@"list",@"compare"] containsObject:args[1]])return Usage(2);
@@ -93,13 +124,14 @@ int SCCommand(NSArray<NSString *> *args){
         NSString *scope=folder?:@"default";
         if([args[1] isEqual:@"create"]){
             NSArray *policy=SCLoadProtections();if(!policy)return 1;
-            SCCancellationToken *token=[SCCancellationToken new];NSMutableArray *notes=[NSMutableArray array];
+            NSMutableArray *notes=[NSMutableArray array];
             __block BOOL partial=NO;
             SCIssueSink issue=^(NSString *message){
                 if(SCIsIncompleteIssue(message)||[message hasPrefix:@"[覆盖受限]"])partial=YES;
                 if(notes.count<300)[notes addObject:message];
             };
             NSArray *rows=folder?SCAnalyzeDirectory([NSURL fileURLWithPath:folder],@"空间分析",token,policy,1,1,issue):SCAnalyze(@"空间分析",token,policy,1,1,issue);
+            if(SCCLISignal||token.cancelled)return Report(@[],@[@"Cancelled."],json,@"snapshot-create",130);
             BOOL saved=!partial&&[SCLoadProtections() isEqual:policy]&&SCStoreSnapshotRows(scope,rows);
             if(!saved)[notes addObject:@"No snapshot saved."];
             return Report(rows,notes,json,@"snapshot-create",saved?0:3);
@@ -133,12 +165,13 @@ int SCCommand(NSArray<NSString *> *args){
         if(!list&&![op isEqual:@"preview"]&&(!isatty(STDIN_FILENO)||!isatty(STDOUT_FILENO)))return Usage(2);
         NSArray *policy=SCLoadProtections();if(!policy)return 1;
         NSMutableArray *errors=[NSMutableArray array];
-        NSArray *items=SCTrashInventory([SCCancellationToken new],policy,^(NSString *s){[errors addObject:s];});
+        NSArray *items=SCTrashInventory(token,policy,^(NSString *s){[errors addObject:s];});
+        if(SCCLISignal||token.cancelled)return Report(@[],@[@"Cancelled."],json,@"trash",130);
         if(batch)items=[items filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"batch ==[c] %@",batch]];
         if(list)return Report(items,errors,json,@"trash",errors.count?3:0);
         if(errors.count)return Report(@[],errors,NO,@"blocked",3);
         if(single)items=[items filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"path == %@",args[3]]];
-        return SCTrashInteractive(items,policy,[op isEqual:@"preview"]);
+        return SCTrashInteractiveWithToken(items,policy,[op isEqual:@"preview"],token);
     }
     if([command isEqual:@"scan"]||[command isEqual:@"clean"]){
         NSMutableArray *normalized=[NSMutableArray arrayWithObject:[@"--" stringByAppendingString:command]];
@@ -195,7 +228,6 @@ int SCCommand(NSArray<NSString *> *args){
        (folder&&(inspect||[choice isEqual:@"dev"])))return Usage(2);
     NSArray *p=SCLoadProtections();
     if(!p)return Report(@[],@[@"Protection settings unavailable."],json,@"error",1);
-    SCCancellationToken *token=[SCCancellationToken new];
     NSMutableArray *issues=[NSMutableArray array];__block BOOL partial=NO;
     BOOL indexTask=[choice isEqual:@"index"]&&!rule;
     SCIssueSink issue=^(NSString *message){
@@ -211,6 +243,7 @@ int SCCommand(NSArray<NSString *> *args){
         NSArray *files=SCAnalyzeRule(dir,[rule[@"recursive"] boolValue],token,p,issue);
         NSMutableArray *matched=[NSMutableArray array];
         for(NSDictionary *file in files)if(SCRuleMatches(rule,file))[matched addObject:file];
+        if(SCCLISignal||token.cancelled)return Report(@[],@[@"Cancelled."],json,@"cancelled",130);
         if(![SCLoadProtections() isEqual:p])return 3;
         return Report(matched,issues,json,@"rule-preview",partial?3:0);
     }
@@ -222,6 +255,7 @@ int SCCommand(NSArray<NSString *> *args){
         inspect?SCInspect(page,token,p,issue):folder?
         SCAnalyzeDirectory([NSURL fileURLWithPath:folder isDirectory:YES],page,token,p,large,dup,issue):
         SCAnalyze(page,token,p,large,dup,issue);
+    if(SCCLISignal||token.cancelled)return Report(@[],@[@"Cancelled."],json,@"cancelled",130);
     if(![SCLoadProtections() isEqual:p])return Report(@[],@[@"Protection settings changed."],json,@"error",1);
     if(scan){
         if(indexTask){
@@ -243,20 +277,45 @@ int SCCommand(NSArray<NSString *> *args){
         return Report(@[],issues,json,@"blocked",3);
     }
     NSDictionary *plan=SCTrashPreviewWithToken(rows,selected,p,NO,token);
+    if(SCCLISignal||token.cancelled)return Report(@[],@[@"Cancelled."],json,@"cancelled",130);
     if(![plan[@"canExecute"] boolValue])return Report(plan[@"skipped"],issues,json,@"blocked",3);
     if(!yes)return Report(plan[@"targets"],issues,json,@"preview",0);
     NSArray *out=SCTrashPerformPreview(plan,p,token);
-    int status=0;
+    int status=(SCCLISignal||token.cancelled)?130:0;
     for(NSDictionary *row in out){
-        BOOL moved=[row[@"outcome"] isEqual:@"moved"];BOOL indexed=[row[@"recoveryRecorded"] boolValue];if(!moved||!indexed)status=3;
+        BOOL moved=[row[@"outcome"] isEqual:@"moved"];BOOL indexed=[row[@"recoveryRecorded"] boolValue];if(status!=130&&(!moved||!indexed))status=3;
         if([row[@"journalHandled"] boolValue]){
-            if(![row[@"journalPersisted"] boolValue])status=3;
+            if(status!=130&&![row[@"journalPersisted"] boolValue])status=3;
             continue;
         }
         NSDictionary *record=@{@"page":@"CLI",@"path":row[@"path"]?:@"",@"planID":plan[@"planID"],
             @"timestamp":NSDate.date.description,@"result":row[@"status"]?:@"",@"movedBytes":row[@"movedBytes"]?:@0,
             @"issues":@(!moved||!indexed),@"detail":row[@"detail"]?:@"",@"count":@1};
-        if(!SCAppendHistory(record,NULL)){status=3;if(issues.count<300)[issues addObject:@"History write failed."];}
+        if(!SCAppendHistory(record,NULL)){if(status!=130)status=3;if(issues.count<300)[issues addObject:@"History write failed."];}
     }
     return Report(out,issues,json,@"trash",status);
+}
+int SCCommand(NSArray<NSString *> *args){
+    if(args.count==1&&[args[0] isEqual:@"--help"])return Usage(0);
+    // Signal handlers only write a sig_atomic_t; the utility timer forwards it
+    // to SCCancellationToken without calling Objective-C inside the handler.
+    SCCLISignal=0;
+    struct sigaction action={0},previousInt={0},previousTerm={0};
+    action.sa_handler=SCCLICancelSignal;
+    sigemptyset(&action.sa_mask);
+    BOOL intOK=sigaction(SIGINT,&action,&previousInt)==0;
+    BOOL termOK=sigaction(SIGTERM,&action,&previousTerm)==0;
+    SCCancellationToken *token=[SCCancellationToken new];
+    dispatch_source_t timer=dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER,0,0,dispatch_get_global_queue(QOS_CLASS_UTILITY,0));
+    if(timer){
+        dispatch_source_set_timer(timer,dispatch_time(DISPATCH_TIME_NOW,0),50*NSEC_PER_MSEC,10*NSEC_PER_MSEC);
+        dispatch_source_set_event_handler(timer,^{if(SCCLISignal)[token cancel];});
+        dispatch_resume(timer);
+    }
+    int status=SCCommandRunWithToken(args,token);
+    if(timer)dispatch_source_cancel(timer);
+    if(intOK)sigaction(SIGINT,&previousInt,NULL);
+    if(termOK)sigaction(SIGTERM,&previousTerm,NULL);
+    if(SCCLISignal||token.cancelled)return 130;
+    return status;
 }

@@ -3,6 +3,7 @@
 #import "SCScanEngine.h"
 #import "SCRecovery.h"
 #import "SCLanguage.h"
+#import <objc/runtime.h>
 #include <sys/stat.h>
 #include <sys/mount.h>
 #include <dirent.h>
@@ -262,23 +263,65 @@ static void AttachList(NSAlert *alert,NSString *list){
     NSScrollView *scroll=[[NSScrollView alloc]initWithFrame:NSMakeRect(0,0,520,240)];scroll.hasVerticalScroller=YES;
     NSTextView *text=[[NSTextView alloc]initWithFrame:scroll.bounds];text.editable=NO;text.string=list?:@"";scroll.documentView=text;alert.accessoryView=scroll;
 }
+static const void *kSCTrashReviewDataSourceKey=&kSCTrashReviewDataSourceKey;
+@interface SCTrashReviewTableDataSource : NSObject <NSTableViewDataSource>
+@property(nonatomic,copy) NSArray<NSDictionary<NSString *,NSString *> *> *rows;
+@end
+@implementation SCTrashReviewTableDataSource
+- (NSInteger)numberOfRowsInTableView:(NSTableView *)tableView {
+    (void)tableView;
+    return (NSInteger)self.rows.count;
+}
+- (id)tableView:(NSTableView *)tableView objectValueForTableColumn:(NSTableColumn *)tableColumn row:(NSInteger)row {
+    (void)tableView;
+    if(row<0||(NSUInteger)row>=self.rows.count)return @"";
+    NSDictionary<NSString *,NSString *> *entry=self.rows[(NSUInteger)row];
+    return entry[tableColumn.identifier]?:@"";
+}
+@end
 static NSAlert *ReviewAlert(NSArray *plans,NSArray *selection,SCTrashDeletionScope scope){
-    NSMutableArray *paths=[NSMutableArray array];NSMutableSet *included=[NSMutableSet set];uint64_t size=0;NSUInteger count=0;
+    NSMutableArray<NSDictionary<NSString *,NSString *> *> *rows=[NSMutableArray array];
+    NSMutableSet *included=[NSMutableSet set];uint64_t size=0;NSUInteger count=0;
+    NSString *includedLabel=SCBilingual(@"纳入",@"Included");
+    NSString *excludedLabel=SCBilingual(@"排除",@"Excluded");
     for(NSDictionary *p in plans){
-        [included addObject:p[@"row"][@"path"]];
+        NSString *rootPath=p[@"row"][@"path"];
+        if(rootPath)[included addObject:rootPath];
         for(NSDictionary *item in p[@"items"]){
-            [paths addObject:item[@"path"]];uint64_t bytes=[item[@"bytes"] unsignedLongLongValue];
+            [rows addObject:@{@"status":includedLabel,@"path":item[@"path"]?:@""}];
+            uint64_t bytes=[item[@"bytes"] unsignedLongLongValue];
             size=UINT64_MAX-size<bytes?UINT64_MAX:size+bytes;count++;
         }
     }
-    NSMutableArray *excluded=[NSMutableArray array];
-    for(NSDictionary *r in selection)if(![included containsObject:r[@"path"]])[excluded addObject:@{@"path":r[@"path"],@"status":r[@"status"]?:SCBilingual(@"无法通过复核", @"Could not pass revalidation")}];
-    NSData *data=[NSJSONSerialization dataWithJSONObject:@{SCBilingual(@"纳入",@"Included"):paths,SCBilingual(@"排除",@"Excluded"):excluded} options:NSJSONWritingPrettyPrinted error:NULL];
-    NSString *list=data?[[NSString alloc]initWithData:data encoding:NSUTF8StringEncoding]:nil;
-    if(!list)return nil;
+    NSUInteger excludedCount=0;
+    for(NSDictionary *r in selection){
+        NSString *path=r[@"path"]?:@"";
+        if(![included containsObject:path]){
+            NSString *reason=r[@"status"]?:SCBilingual(@"无法通过复核", @"Could not pass revalidation");
+            [rows addObject:@{@"status":[NSString stringWithFormat:@"%@ · %@",excludedLabel,reason],@"path":path}];
+            excludedCount++;
+        }
+    }
     NSAlert *a=Dialog(SCBilingual(@"核对永久删除范围",@"Review permanent deletion"),
-        [NSString stringWithFormat:SCBilingual(@"%@：共 %lu 个文件和目录，%@。排除 %lu 个受保护或无法核验的项目。清单含排除路径；确认后新项目不纳入。",@"%@: %lu files and folders, %@. Excluded %lu protected or unverified items. The list includes exclusions; new entries after confirmation are not included."),ScopeLabel(scope),(unsigned long)count,[NSByteCountFormatter stringFromByteCount:size countStyle:NSByteCountFormatterCountStyleFile],(unsigned long)excluded.count]);
-    AttachList(a,list);AddCancelConfirm(a,SCBilingual(@"继续",@"Continue"));return a;
+        [NSString stringWithFormat:SCBilingual(@"%@：共 %lu 个文件和目录，%@。排除 %lu 个受保护或无法核验的项目。清单含排除路径；确认后新项目不纳入。",@"%@: %lu files and folders, %@. Excluded %lu protected or unverified items. The list includes exclusions; new entries after confirmation are not included."),ScopeLabel(scope),(unsigned long)count,[NSByteCountFormatter stringFromByteCount:size countStyle:NSByteCountFormatterCountStyleFile],(unsigned long)excludedCount]);
+    NSScrollView *scroll=[[NSScrollView alloc]initWithFrame:NSMakeRect(0,0,560,260)];
+    scroll.hasVerticalScroller=YES;scroll.hasHorizontalScroller=YES;
+    NSTableView *table=[[NSTableView alloc]initWithFrame:scroll.bounds];
+    table.usesAlternatingRowBackgroundColors=YES;
+    table.columnAutoresizingStyle=NSTableViewLastColumnOnlyAutoresizingStyle;
+    NSTableColumn *statusCol=[[NSTableColumn alloc]initWithIdentifier:@"status"];
+    statusCol.title=SCBilingual(@"状态",@"Status");statusCol.width=160;statusCol.minWidth=100;statusCol.editable=NO;
+    [table addTableColumn:statusCol];
+    NSTableColumn *pathCol=[[NSTableColumn alloc]initWithIdentifier:@"path"];
+    pathCol.title=SCBilingual(@"路径",@"Path");pathCol.width=380;pathCol.minWidth=200;pathCol.editable=NO;
+    [table addTableColumn:pathCol];
+    SCTrashReviewTableDataSource *ds=[SCTrashReviewTableDataSource new];
+    ds.rows=rows;
+    objc_setAssociatedObject(table,kSCTrashReviewDataSourceKey,ds,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    table.dataSource=ds;
+    [table reloadData];
+    scroll.documentView=table;a.accessoryView=scroll;
+    AddCancelConfirm(a,SCBilingual(@"继续",@"Continue"));return a;
 }
 static NSAlert *FinalAlert(SCTrashDeletionScope scope){
     NSAlert *confirm=Dialog(SCBilingual(@"确定永久删除清单中的项目？",@"Permanently delete the reviewed items?"),
@@ -321,10 +364,12 @@ void SCConfirmPermanentDeletion(NSWindow *parent,NSArray *rows,SCTrashDeletionSc
     });
 }
 
-int SCTrashInteractive(NSArray *rows,NSArray *policy,BOOL preview){
+int SCTrashInteractiveWithToken(NSArray *rows,NSArray *policy,BOOL preview,SCCancellationToken *token){
     if(!preview&&(!isatty(STDIN_FILENO)||!isatty(STDOUT_FILENO)))return 2;
-    SCCancellationToken *token=[SCCancellationToken new];
-    NSArray *plans=Plans(rows,policy,token);
+    SCCancellationToken *cancel=token?:[SCCancellationToken new];
+    if(cancel.cancelled)return 130;
+    NSArray *plans=Plans(rows,policy,cancel);
+    if(cancel.cancelled)return 130;
     if(!plans.count||plans.count!=rows.count){
         fputs("No eligible items or an unverified item. Nothing deleted.\n",stderr);return 3;
     }
@@ -332,15 +377,29 @@ int SCTrashInteractive(NSArray *rows,NSArray *policy,BOOL preview){
     for(NSDictionary *plan in plans)for(NSDictionary *item in plan[@"items"])[paths addObject:item[@"path"]];
     NSData *data=[NSJSONSerialization dataWithJSONObject:paths options:NSJSONWritingPrettyPrinted error:NULL];
     if(!data||fwrite(data.bytes,1,data.length,stdout)!=data.length||putchar('\n')==EOF||fflush(stdout))return 1;
+    if(cancel.cancelled)return 130;
     if(preview)return 0;
     if(!isatty(STDIN_FILENO)||!isatty(STDOUT_FILENO))return 2;
     char answer[32];
+    if(cancel.cancelled)return 130;
     fprintf(stderr,"Review all %lu entries above. Type REVIEW to continue: ",(unsigned long)paths.count);
-    if(!fgets(answer,sizeof answer,stdin)||strcmp(answer,"REVIEW\n"))return 3;
+    char *line=fgets(answer,sizeof answer,stdin);
+    if(cancel.cancelled)return 130;
+    if(!line||strcmp(answer,"REVIEW\n"))return 3;
+    if(cancel.cancelled)return 130;
     NSNumber *first=@(NSDate.date.timeIntervalSince1970);
+    if(cancel.cancelled)return 130;
     fputs("This is permanent and cannot be undone. Type DELETE to confirm: ",stderr);
-    if(!fgets(answer,sizeof answer,stdin)||strcmp(answer,"DELETE\n"))return 3;
+    line=fgets(answer,sizeof answer,stdin);
+    if(cancel.cancelled)return 130;
+    if(!line||strcmp(answer,"DELETE\n"))return 3;
+    if(cancel.cancelled)return 130;
     BOOL success=NO;
-    NSString *result=Execute(plans,policy,@[first,@(NSDate.date.timeIntervalSince1970)],token,&success);
-    fprintf(stderr,"%s\n",result.UTF8String);return success?0:3;
+    NSString *result=Execute(plans,policy,@[first,@(NSDate.date.timeIntervalSince1970)],cancel,&success);
+    fprintf(stderr,"%s\n",result.UTF8String);
+    if(cancel.cancelled)return 130;
+    return success?0:3;
+}
+int SCTrashInteractive(NSArray *rows,NSArray *policy,BOOL preview){
+    return SCTrashInteractiveWithToken(rows,policy,preview,[SCCancellationToken new]);
 }

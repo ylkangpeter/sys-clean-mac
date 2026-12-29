@@ -32,10 +32,10 @@ app=build/SysCleanMac.app/Contents/MacOS/SysCleanMac
 | downloads、installers、browser、crashes、updates、hidden、old、similar | 下载、安装包、浏览器缓存、诊断、更新、隐藏、90 天未修改及相似图片 |
 | index、system-data | 本地磁盘索引、系统数据估算 |
 
-另有[只读命令](CLI_READONLY.md)。使用 --target=、--category= 或 --fixed-scope 的双横线命令由只读解析器处理，不能执行清理。原有 --scan 和 --clean 搭配位置分类、--directory、--file 或 --rule 的用法仍由清理解析器处理。新脚本建议使用 scan 和 clean。JSON 包含 mode、items、issues、exitCode。index 将更新本地索引，仅输出首批 200 项，完整分页在界面中查看。索引更新需要遍历元数据。相似图片仅供复核。
+另有[只读命令](CLI_READONLY.md)。`--help` 输出统一的人类可读帮助（不混入 JSON）；`--help --json` 输出 JSON 帮助信封。携带 `--target`、`--category`、`--min-mib`、`--fixed-scope`、`--verify-content`、`--snapshot`、`--diff`、`--duplicates`、`--apps`、`--startup`、`--security-audit` 或 `--self-test` 的只读标志命令由只读解析器处理，不会回落到可修改系统的清理流程。原有 `--scan <cleanup|space|large|duplicates|dev|apps|startup|system>`（或 `--scan --directory /绝对路径`、`--rule`）与 `--clean <分类> --file ...` 的用法仍由清理解析器处理；不带位置分类的 `--scan --json` 会进入只读解析器（需 `--target` 或 `--fixed-scope`）。新脚本建议使用 `scan [--quick|--full|--category NAME] [--json]` 和 `clean`。JSON 包含 mode、items、issues、exitCode。index 将更新本地索引，仅输出首批 200 项，完整分页在界面中查看。索引更新需要遍历元数据。相似图片仅供复核。
 索引 JSON 另有语言无关的 `indexStatus`（`complete`、`limited`、`partial`、`failed`、`cancelled`）、`indexCommitted`、`indexBrowsable`、`excluded`、`unavailable` 和 `totalIndexed` 字段。`limited` 表示按范围排除，`partial` 表示有无法取得的元数据；两者退出码均保持 3，但成功提交的只读结果可在界面分页、搜索。失败、取消、索引已清除或已被其他范围重新索引时不会展示旧索引冒充当前结果。正常完整扫描退出码 0。
 
-普通清理只允许 cleanup、large、duplicates 和 dev。旧式明确选择 duplicates 会读取符合资格的同大小候选字节；新版 --duplicates --target=... 默认仅元数据，需显式 --verify-content 才读取内容。重复传入 --file 可指定多个文件。默认仅预览，传入 --yes 才会移入废纸篓。运行前核对匹配路径。退出码 0 为正常完成，1 为存储或输出失败，2 为参数或终端条件不符，3 为拒绝、取消、覆盖不足或操作未全部完成。存在普通跳过项时请查看 issues。
+普通清理只允许 cleanup、large、duplicates 和 dev。旧式明确选择 duplicates 会读取符合资格的同大小候选字节；新版 --duplicates --target=... 默认仅元数据，需显式 --verify-content 才读取内容。重复传入 --file 可指定多个文件。默认仅预览，传入 --yes 才会移入废纸篓。运行前核对匹配路径。退出码（只读 JSON CLI 为 `0/1/2/130`；交互式/清理 CLI 为 `0/1/2/3/130`）：`0` 成功；`1` 只读检查不完整、操作失败或配置/输出错误；`2` 参数错误或非交互拒绝；`3` 仅交互式/清理 CLI：扫描受限、计划被拒或操作部分未完成；`130` 收到 `SIGINT`/`SIGTERM` 取消。存在普通跳过项时请查看 issues。
 
 ## 永久删除
 

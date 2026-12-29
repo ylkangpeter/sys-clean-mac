@@ -370,12 +370,62 @@ static void Run(void){
     CHECK(!FolderNode(wrongVolume,review,@"",0));
     SCTrashInvalidatePreview();
     // Modify only the file created by this test, through its pinned private directory.
+    NSData *bounded=SCScanRowReadBoundedData(Find(rows,@"sameA.bin"),@[],2*1024*1024,token);
+    CHECK(bounded.length==1024*1024);
+    CHECK(SCScanRowReadBoundedData(Find(rows,@"sameA.bin"),@[],1024,token)==nil);
+    CHECK(SCScanRowReadBoundedData(forgery,@[],2*1024*1024,token)==nil);
     int changed=openat(known,"sameB.bin",O_WRONLY|O_NOFOLLOW|O_CLOEXEC);
     NEED(changed>=0);struct stat st;NEED(fstat(changed,&st)==0&&EqualSnapshot(st,Find(rows,@"sameB.bin")[@"identity"]));
     CHECK(write(changed,"x",1)==1);CHECK(close(changed)==0);
     CHECK(!SCScanRowCanReveal(Find(rows,@"sameB.bin"),@[]));
+    CHECK(SCScanRowReadBoundedData(Find(rows,@"sameB.bin"),@[],2*1024*1024,token)==nil);
     CHECK(!Digest(Find(rows,@"sameB.bin"),@[],token));
     CHECK(EqualFiles(Find(rows,@"sameA.bin"),Find(rows,@"sameB.bin"),@[],token)==SCCompareError);
+    // Traversal depth and node/file budget limits emit [不完整] diagnostics.
+    CHECK(ScanWalkDepthLimit()>=1&&ScanWalkDepthLimit()<=SCScanMaxDepth);
+    int depthRoot=Mk(personal,"DepthLimit");NEED(depthRoot>=0);
+    int d1=Mk(depthRoot,"d1");NEED(d1>=0);
+    int d2=Mk(d1,"d2");NEED(d2>=0);
+    int d3=Mk(d2,"d3");NEED(d3>=0);
+    NEED(File(depthRoot,"top.bin",1,NO)&&File(d3,"deep.bin",2,NO));
+    NSString *depthPath=[SCTestHome stringByAppendingPathComponent:@"Documents/DepthLimit"];
+    {
+        NSMutableArray *depthIssues=[NSMutableArray array];
+        SCFileScan *ds=[SCFileScan new];
+        ds.home=SCTestHome;ds.temp=[SCTestHome stringByAppendingPathComponent:@"Temp"];
+        ds.cache=[SCTestHome stringByAppendingPathComponent:@"Library/Caches"];
+        ds.logs=[SCTestHome stringByAppendingPathComponent:@"Library/Logs"];
+        ds.page=@"系统清理";ds.protections=@[];ds.running=[NSSet set];ds.processes=[NSSet set];
+        ds.token=[SCCancellationToken new];ds.recursive=YES;ds.manual=YES;ds.developer=@{};
+        ds.files=[NSMutableArray array];ds.notes=[NSMutableArray array];
+        ds.visited=0;ds.maxDepth=2;
+        ds.issue=^(NSString *s){[depthIssues addObject:s];};
+        int dfd=openat(personal,"DepthLimit",dirFlags);NEED(dfd>=0);
+        Walk(ds,dfd,depthPath,0);
+        CHECK(Find(ds.files,@"top.bin")!=nil);
+        CHECK(Find(ds.files,@"deep.bin")==nil);
+        BOOL sawIncomplete=NO;
+        for(NSString *msg in depthIssues)if(SCIsIncompleteIssue(msg))sawIncomplete=YES;
+        CHECK(sawIncomplete);
+    }
+    {
+        NSMutableArray *visitIssues=[NSMutableArray array];
+        SCFileScan *vs=[SCFileScan new];
+        vs.home=SCTestHome;vs.temp=[SCTestHome stringByAppendingPathComponent:@"Temp"];
+        vs.cache=[SCTestHome stringByAppendingPathComponent:@"Library/Caches"];
+        vs.logs=[SCTestHome stringByAppendingPathComponent:@"Library/Logs"];
+        vs.page=@"系统清理";vs.protections=@[];vs.running=[NSSet set];vs.processes=[NSSet set];
+        vs.token=[SCCancellationToken new];vs.recursive=YES;vs.manual=YES;vs.developer=@{};
+        vs.files=[NSMutableArray array];vs.notes=[NSMutableArray array];
+        vs.visited=SCScanMaxVisited;vs.maxDepth=16;
+        vs.issue=^(NSString *s){[visitIssues addObject:s];};
+        int vfd=openat(personal,"DepthLimit",dirFlags);NEED(vfd>=0);
+        Walk(vs,vfd,depthPath,0);
+        CHECK(vs.files.count==0);
+        BOOL sawIncomplete=NO;
+        for(NSString *msg in visitIssues)if(SCIsIncompleteIssue(msg))sawIncomplete=YES;
+        CHECK(sawIncomplete);
+    }
     [token cancel];CHECK(SCAnalyze(@"系统清理",token,@[],100,1,issue).count==0);
     fprintf(stderr,"Private synthetic fixture retained: %s\n",leaf);
 }

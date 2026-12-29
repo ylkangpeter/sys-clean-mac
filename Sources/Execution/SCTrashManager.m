@@ -37,11 +37,12 @@ static int SCOpenTrashDirectory(NSString *path) {
 }
 
 // Count regular-file logical sizes without following links or crossing volumes.
-static unsigned long long SCTrashSize(int parent, const char *name, dev_t device, SCCancellationToken *token, BOOL *incomplete, NSUInteger depth) {
+static unsigned long long SCTrashSizeBounded(int parent, const char *name, dev_t device, SCCancellationToken *token, BOOL *incomplete, NSUInteger depth, NSUInteger maxDepth) {
     struct stat st;
-    if (token.isCancelled || depth>256 || fstatat(parent,name,&st,AT_SYMLINK_NOFOLLOW)!=0 || st.st_dev!=device) { *incomplete=YES; return 0; }
+    if (token.isCancelled || depth>maxDepth || fstatat(parent,name,&st,AT_SYMLINK_NOFOLLOW)!=0 || st.st_dev!=device) { *incomplete=YES; return 0; }
     if (S_ISREG(st.st_mode)) return st.st_size>0?(unsigned long long)st.st_size:0;
     if (!S_ISDIR(st.st_mode)) return 0;
+    errno=0;
     int fd=openat(parent,name,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
     if(fd<0) { *incomplete=YES; return 0; }
     DIR *dir=fdopendir(fd); if(!dir) { close(fd); *incomplete=YES; return 0; }
@@ -50,10 +51,13 @@ static unsigned long long SCTrashSize(int parent, const char *name, dev_t device
         if(token.isCancelled) { *incomplete=YES; break; }
         errno=0; entry=readdir(dir); if(!entry) { if(errno)*incomplete=YES; break; }
         if(!strcmp(entry->d_name,".") || !strcmp(entry->d_name,".."))continue;
-        unsigned long long size=SCTrashSize(fd,entry->d_name,device,token,incomplete,depth+1);
+        unsigned long long size=SCTrashSizeBounded(fd,entry->d_name,device,token,incomplete,depth+1,maxDepth);
         if(ULLONG_MAX-total<size) { total=ULLONG_MAX; *incomplete=YES; } else total+=size;
     }
     closedir(dir); return total;
+}
+static unsigned long long SCTrashSize(int parent, const char *name, dev_t device, SCCancellationToken *token, BOOL *incomplete, NSUInteger depth) {
+    return SCTrashSizeBounded(parent,name,device,token,incomplete,depth,SCTransferDepthLimit(1,256));
 }
 
 static BOOL SameRestoreIdentity(struct stat a,struct stat b,BOOL strict){
@@ -237,7 +241,7 @@ static const NSUInteger RestoreManifestLimit=100000;
 static BOOL RestoreCollect(int parent,const char *name,NSString *path,NSString *original,NSString *dest,
                            dev_t device,NSArray *policy,SCCancellationToken *token,NSMutableArray *items,NSUInteger depth){
     struct stat st,check;
-    if(token.cancelled||depth>256||items.count>=RestoreManifestLimit||!name||
+    if(token.cancelled||depth>SCTransferDepthLimit(1,256)||items.count>=RestoreManifestLimit||!name||
        fstatat(parent,name,&st,AT_SYMLINK_NOFOLLOW)||st.st_dev!=device||st.st_uid!=getuid()||st.st_flags||
        (!S_ISDIR(st.st_mode)&&(!S_ISREG(st.st_mode)||st.st_nlink!=1))||
        (path&&SCPathIsProtected(path,policy))||(original&&OriginalRestoreProtected(original,policy))||
@@ -250,16 +254,29 @@ static BOOL RestoreCollect(int parent,const char *name,NSString *path,NSString *
         int readFD=ok?openat(fd,".",O_DIRECTORY|O_NOFOLLOW|O_RDONLY|O_CLOEXEC):-1;
         DIR *stream=readFD>=0?fdopendir(readFD):NULL;
         if(!stream){if(readFD>=0)close(readFD);ok=NO;}
-        while(ok)@autoreleasepool{
+        NSMutableArray<NSString *> *parts=stream?[NSMutableArray array]:nil;
+        while(stream&&ok)@autoreleasepool{
+            if(token.cancelled){ok=NO;break;}
             errno=0;struct dirent *entry=readdir(stream);
             if(!entry){ok=errno==0;break;}
             if(!strcmp(entry->d_name,".")||!strcmp(entry->d_name,".."))continue;
             NSString *part=[NSFileManager.defaultManager stringWithFileSystemRepresentation:entry->d_name length:entry->d_namlen];
-            if(!part.length||strcmp(part.fileSystemRepresentation,entry->d_name)){ok=NO;break;}
-            ok=RestoreCollect(fd,entry->d_name,[path stringByAppendingPathComponent:part],
-                [original stringByAppendingPathComponent:part],[dest stringByAppendingPathComponent:part],device,policy,token,items,depth+1);
+            if(!part.length||!part.fileSystemRepresentation||strcmp(part.fileSystemRepresentation,entry->d_name)){ok=NO;break;}
+            if(parts.count>=RestoreManifestLimit||items.count>=RestoreManifestLimit-parts.count){ok=NO;break;}
+            [parts addObject:part];
         }
         if(stream&&closedir(stream))ok=NO;
+        if(ok){
+            for(NSString *part in parts)@autoreleasepool{
+                if(token.cancelled){ok=NO;break;}
+                ok=RestoreCollect(fd,part.fileSystemRepresentation,
+                    [path stringByAppendingPathComponent:part],
+                    [original stringByAppendingPathComponent:part],
+                    [dest stringByAppendingPathComponent:part],
+                    device,policy,token,items,depth+1);
+                if(!ok)break;
+            }
+        }
     }
     ok=ok&&!token.cancelled&&items.count<RestoreManifestLimit&&!fstat(fd,&check)&&SameRestoreIdentity(st,check,YES)&&
         !fstatat(parent,name,&check,AT_SYMLINK_NOFOLLOW)&&SameRestoreIdentity(st,check,YES);

@@ -48,10 +48,90 @@ int main(void){@autoreleasepool{
     testPolicy=@[];
     Transfer(src,@"test",job,0,testPolicy);
     assert([testJob[@"active"] isEqual:@YES]&&MatchesLink(src,dest));
+    assert([testJob[@"manifestVersion"] isEqual:@1]);
+    assert(IsLowercaseHex64(testJob[@"backupManifestDigest"]));
+    assert([testJob[@"backupRootIdentity"] isKindOfClass:NSArray.class]&&[testJob[@"backupRootIdentity"] count]==4);
+    assert([testJob[@"backupItemCount"] unsignedIntegerValue]==originalManifest.count);
+    assert([testJob[@"backupLogicalBytes"] unsignedLongLongValue]==8);
+    {
+        NSString *backupPath=[src stringByAppendingFormat:@".SysClean-%@",uuid];
+        NSDictionary *backupManifest=Manifest(backupPath,@[]);
+        BOOL hasBaseline=NO;
+        assert(backupManifest&&BackupMatchesRecordedBaseline(testJob,backupManifest,&hasBaseline)&&hasBaseline);
+        // Deleting an entry from the backup manifest must fail baseline verification.
+        NSMutableDictionary *shrunkBackup=[backupManifest mutableCopy];
+        [shrunkBackup removeObjectForKey:@"sample.txt"];
+        assert(!BackupMatchesRecordedBaseline(testJob,shrunkBackup,&hasBaseline)&&hasBaseline);
+        // Modifying an entry in the backup manifest must fail baseline verification.
+        NSMutableDictionary *alteredBackup=[backupManifest mutableCopy];
+        NSMutableDictionary *alteredFile=[alteredBackup[@"sample.txt"] mutableCopy];
+        alteredFile[@"size"]=@9;alteredBackup[@"sample.txt"]=alteredFile;
+        assert(!BackupMatchesRecordedBaseline(testJob,alteredBackup,&hasBaseline)&&hasBaseline);
+        // Tampered or incomplete baseline fields must fail closed.
+        NSMutableDictionary *tamperedJob=[testJob mutableCopy];
+        tamperedJob[@"backupManifestDigest"]=@"0000000000000000000000000000000000000000000000000000000000000000";
+        assert(!BackupMatchesRecordedBaseline(tamperedJob,backupManifest,&hasBaseline)&&hasBaseline);
+        NSMutableDictionary *incompleteJob=[testJob mutableCopy];
+        [incompleteJob removeObjectForKey:@"backupLogicalBytes"];
+        assert(!BackupMatchesRecordedBaseline(incompleteJob,backupManifest,&hasBaseline)&&hasBaseline);
+        // Legacy jobs without baseline fields report hasBaseline=NO (strict ExactMatch only).
+        NSDictionary *legacyJob=@{@"uuid":uuid,@"destination":dest,@"active":@YES};
+        assert(BackupMatchesRecordedBaseline(legacyJob,backupManifest,&hasBaseline)&&!hasBaseline);
+    }
     assert(ManifestEquivalent(originalManifest,Manifest(dest,@[])));
+    NSDictionary *destExact=Manifest(dest,@[]);
+    NSUInteger added=0,missing=0,modified=0;
+    assert(CompareBackupToDestination(nil,destExact,&added,&missing,&modified)==SCMigrationBackupInvalid);
+    assert(CompareBackupToDestination(@{},destExact,&added,&missing,&modified)==SCMigrationBackupInvalid);
+    assert(CompareBackupToDestination(originalManifest,nil,&added,&missing,&modified)==SCMigrationBackupInvalid);
+    assert(CompareBackupToDestination(originalManifest,destExact,&added,&missing,&modified)==SCMigrationBackupExactMatch&&added==0&&missing==0&&modified==0);
+    // Zero-addition root directory mtime change must fail as Modified.
+    {
+        NSMutableDictionary *rootMtimeDest=[destExact mutableCopy];
+        NSMutableDictionary *re=[rootMtimeDest[@""] mutableCopy];
+        NSMutableDictionary *ra=[re[@"attributes"] mutableCopy];
+        ra[@"modifiedSec"]=@([ra[@"modifiedSec"] longLongValue]+1);
+        re[@"attributes"]=ra;rootMtimeDest[@""]=re;
+        assert(CompareBackupToDestination(originalManifest,rootMtimeDest,&added,&missing,&modified)==SCMigrationBackupModified&&added==0&&modified==1);
+    }
+    // Real destination addition (e.g. .DS_Store) with all originals intact.
+    NSString *dsStore=[dest stringByAppendingPathComponent:@".DS_Store"];
+    assert([@"ds" writeToFile:dsStore atomically:NO encoding:NSUTF8StringEncoding error:NULL]);
+    NSDictionary *destAdd=Manifest(dest,@[]);
+    assert(CompareBackupToDestination(originalManifest,destAdd,&added,&missing,&modified)==SCMigrationBackupDestAdditionsOnly&&added==1&&missing==0&&modified==0);
+    // Missing original file even with destination additions must block.
+    {
+        NSMutableDictionary *missingDest=[destAdd mutableCopy];
+        [missingDest removeObjectForKey:@"sample.txt"];
+        assert(CompareBackupToDestination(originalManifest,missingDest,&added,&missing,&modified)==SCMigrationBackupMissingInDest&&added==1&&missing==1&&modified==0);
+    }
+    // Directory mode mismatch even with destination additions must block.
+    {
+        NSMutableDictionary *dirModeDest=[destAdd mutableCopy];
+        NSMutableDictionary *re=[dirModeDest[@""] mutableCopy];
+        NSMutableDictionary *ra=[re[@"attributes"] mutableCopy];
+        ra[@"mode"]=@0755;re[@"attributes"]=ra;dirModeDest[@""]=re;
+        assert(CompareBackupToDestination(originalManifest,dirModeDest,&added,&missing,&modified)==SCMigrationBackupModified&&modified==1);
+    }
+    // Verify ManifestMetadataMatches allows root ctime change only when rootMoved=YES.
+    {
+        NSDictionary *baseline=Manifest(dest,@[]);
+        NSDictionary *srcMeta=ManifestMetadataOnly(dest,@[]);
+        assert(baseline&&srcMeta&&ManifestMetadataMatches(baseline,srcMeta,NO));
+        NSMutableDictionary *movedMeta=[srcMeta mutableCopy];
+        NSMutableDictionary *mr=[movedMeta[@""] mutableCopy];
+        NSArray *oid=mr[@"identity"];
+        mr[@"identity"]=@[oid[0],oid[1],@([oid[2] longLongValue]+1),oid[3]];
+        movedMeta[@""]=mr;
+        assert(!ManifestMetadataMatches(baseline,movedMeta,NO));
+        assert(ManifestMetadataMatches(baseline,movedMeta,YES));
+    }
     char attribute[32]={0};assert(getxattr([dest stringByAppendingPathComponent:@"sample.txt"].fileSystemRepresentation,"com.example.migration.test",attribute,sizeof attribute,0,0)==16);
     assert(!memcmp(attribute,"sample-attribute",16));
     assert([@"edited" writeToFile:input atomically:NO encoding:NSUTF8StringEncoding error:NULL]);
+    // Modified original file even with destination additions must block.
+    NSDictionary *destMod=Manifest(dest,@[]);
+    assert(CompareBackupToDestination(originalManifest,destMod,&added,&missing,&modified)==SCMigrationBackupModified&&added==1&&missing==0&&modified==1);
     assert(MoveExclusive(src,[src stringByAppendingFormat:@".restore-%@.link",uuid]));
     Transfer(src,@"test",testJob,1,testPolicy);
     assert(!testJob&&LocalFolder(src)&&LocalFolder(dest));

@@ -15,6 +15,7 @@
 #import <AppKit/AppKit.h>
 #include <sys/stat.h>
 #include <sys/mount.h>
+#include <sys/resource.h>
 #include <unistd.h>
 #include <fcntl.h>
 #include <pwd.h>
@@ -297,8 +298,8 @@ static BOOL FileStable(OpenFile f,NSDictionary *row){
         Bound(f.dir,[row[@"name"] fileSystemRepresentation],f.fd)&&SameFS(f.dir,f.fd)&&
         fstat(f.fd,&s)==0&&EqualSnapshot(s,row[@"identity"]);
 }
-static BOOL OpenObserved(NSDictionary *row,NSArray *protections,BOOL content,OpenFile *out){
-    if(!Issued(row)||!ProtectionSnapshotMatches(protections))return NO;
+static BOOL OpenObservedCore(NSDictionary *row,NSArray *protections,BOOL content,BOOL checkPolicy,OpenFile *out){
+    if(!Issued(row)||(checkPolicy&&!ProtectionSnapshotMatches(protections)))return NO;
     NSString *path=row[@"path"],*parent=path.stringByDeletingLastPathComponent;
     if(![path.lastPathComponent isEqual:row[@"name"]]||!ValidComponent(path.lastPathComponent)||
        (content&&!OrdinaryLocalMetadata(path)))return NO;
@@ -310,6 +311,9 @@ static BOOL OpenObserved(NSDictionary *row,NSArray *protections,BOOL content,Ope
     }
     ReleaseFile(f);return NO;
 }
+static BOOL OpenObserved(NSDictionary *row,NSArray *protections,BOOL content,OpenFile *out){
+    return OpenObservedCore(row,protections,content,YES,out);
+}
 
 // Read-only visibility must not silently grant the stronger content/move
 // authority of OpenObserved. Verify a fresh descriptor and named identity.
@@ -317,7 +321,7 @@ BOOL SCScanRowCanReveal(NSDictionary *row,NSArray<NSString *> *protections) {
     if(!Issued(row)||!ProtectionSnapshotMatches(protections))return NO;
     SCFileIdentity *identity=row[@"identity"];
     if(identity.fileKind==SCFileKindRegular&&Snapshot(((SCObservation *)row[@"observation"]).original)){
-        OpenFile f;if(!OpenObserved(row,protections,NO,&f))return NO;
+        OpenFile f;if(!OpenObservedCore(row,protections,NO,NO,&f))return NO;
         ReleaseFile(f);return YES;
     }
     NSString *path=row[@"path"],*parent=path.stringByDeletingLastPathComponent;
@@ -329,6 +333,32 @@ BOOL SCScanRowCanReveal(NSDictionary *row,NSArray<NSString *> *protections) {
     BOOL ok=fd>=0&&fstat(fd,&st)==0&&[ObservedIdentity(st) matchesSnapshot:identity]&&
         SameFS(dir,fd)&&DirectoryBound(dir,parent)&&Bound(dir,[row[@"name"] fileSystemRepresentation],fd);
     if(fd>=0)close(fd);close(dir);return ok;
+}
+NSData *SCScanRowReadBoundedData(NSDictionary *row,NSArray<NSString *> *protections,
+    NSUInteger maxBytes,SCCancellationToken *token) {
+    if(!maxBytes||token.isCancelled||![row isKindOfClass:NSDictionary.class]||![row[@"compare"] boolValue])return nil;
+    NSNumber *sizeNumber=row[@"bytes"];
+    if(![sizeNumber isKindOfClass:NSNumber.class])return nil;
+    uint64_t expected=sizeNumber.unsignedLongLongValue;
+    if(!expected||expected>maxBytes)return nil;
+    OpenFile file;
+    if(!OpenObserved(row,protections,YES,&file))return nil;
+    NSMutableData *data=[NSMutableData dataWithLength:(NSUInteger)expected];
+    NSUInteger offset=0;BOOL ok=data!=nil;
+    while(ok&&offset<data.length&&!token.isCancelled){
+        size_t chunk=(size_t)MIN((NSUInteger)65536,data.length-offset);
+        ssize_t n=pread(file.fd,(unsigned char *)data.mutableBytes+offset,chunk,(off_t)offset);
+        if(n<0&&errno==EINTR)continue;
+        if(n<=0){ok=NO;break;}
+        offset+=(NSUInteger)n;
+    }
+    if(ok&&!token.isCancelled){
+        unsigned char extra=0;ssize_t trailing=0;
+        do{trailing=pread(file.fd,&extra,1,(off_t)offset);}while(trailing<0&&errno==EINTR);
+        ok=trailing==0&&offset==data.length&&FileStable(file,row)&&ProtectionSnapshotMatches(protections);
+    }else ok=NO;
+    ReleaseFile(file);
+    return ok?[data copy]:nil;
 }
 static BOOL LogArchive(NSString *name) {
     NSString *n=name.lowercaseString;
@@ -739,7 +769,8 @@ static NSArray *Duplicates(NSArray *rows,NSArray *protection,NSUInteger minMB,SC
 @property(nonatomic,strong) SCCancellationToken *token;
 @property(nonatomic,copy) SCIssueSink issue;
 @property(nonatomic,strong) NSMutableArray *files,*notes;
-@property(nonatomic) BOOL manual,recursive;
+@property(nonatomic) BOOL manual,recursive,fileLimitHit;
+@property(nonatomic) NSUInteger visited,maxDepth;
 @property(nonatomic,copy) NSSet *processes;
 @property(nonatomic,copy) NSString *onlyName;
 @property(nonatomic,copy) NSDictionary *developer;
@@ -1133,6 +1164,13 @@ static void Note(SCFileScan *scan,NSString *path,NSString *reason){
         [scan.notes addObject:@{@"name":path.lastPathComponent,@"path":path,@"category":@"范围提示",
             @"status":@"仅查看",@"preview":@NO,@"detail":reason}];
 }
+// Mark with SCIncompleteIssue() so SCIsIncompleteIssue() reliably marks the scan partial.
+static void IncompleteNote(SCFileScan *scan,NSString *path,NSString *reason){
+    scan.issue(SCIncompleteIssue([NSString stringWithFormat:@"%@：%@",path,reason]));
+    if(([scan.page isEqual:@"开发工具"]||[scan.page isEqual:@"系统清理"])&&scan.notes.count<5000)
+        [scan.notes addObject:@{@"name":path.lastPathComponent,@"path":path,@"category":@"范围提示",
+            @"status":@"仅查看",@"preview":@NO,@"detail":reason}];
+}
 static void Observe(SCFileScan *scan,NSString *path,struct stat st) {
     SCFileIdentity *identity=Snapshot(st);
     if(!identity){
@@ -1190,17 +1228,47 @@ static void Observe(SCFileScan *scan,NSString *path,struct stat st) {
     [scan.files addObject:IssueRow(row,st)];
 }
 
+static const NSUInteger SCScanMaxDepth=128,SCScanMaxVisited=500000,SCScanMaxFiles=200000;
+static NSUInteger ScanWalkDepthLimit(void){
+    struct rlimit rl;
+    if(getrlimit(RLIMIT_NOFILE,&rl)!=0)return 64;
+    rlim_t avail=rl.rlim_cur>64?rl.rlim_cur-48:16;
+    if(avail<1)avail=1;
+    return avail<(rlim_t)SCScanMaxDepth?(NSUInteger)avail:SCScanMaxDepth;
+}
 // Takes ownership of fd. Walk only verified children, never targets of links.
 static void Walk(SCFileScan *scan,int fd,NSString *path,NSUInteger depth){
+    NSUInteger maxDepth=scan.maxDepth?:ScanWalkDepthLimit();
+    if(depth>maxDepth){
+        close(fd);
+        IncompleteNote(scan,path,SCBilingual(@"目录层级超过安全深度上限，未继续展开",@"Directory nesting exceeds the safe depth limit; not expanded further"));
+        return;
+    }
     DIR *stream=fdopendir(fd);
-    if(!stream){close(fd);Note(scan,path,SCBilingual(@"无法枚举目录",@"Cannot enumerate directory"));return;}
+    if(!stream){
+        int err=errno;close(fd);
+        if(err==EMFILE||err==ENFILE)IncompleteNote(scan,path,SCBilingual(@"文件描述符已达系统上限，无法枚举目录",@"File descriptor limit reached; cannot enumerate directory"));
+        else Note(scan,path,SCBilingual(@"无法枚举目录",@"Cannot enumerate directory"));
+        return;
+    }
     NSUInteger first=scan.files.count;
     struct stat parent;
     if(fstat(fd,&parent)!=0){closedir(stream);Note(scan,path,SCBilingual(@"无法读取目录身份",@"Cannot read directory identity"));return;}
     while(!scan.token.isCancelled)@autoreleasepool{
+        if(scan.fileLimitHit||scan.visited>SCScanMaxVisited)break;
         errno=0;struct dirent *entry=readdir(stream);
-        if(!entry){if(errno)Note(scan,path,SCBilingual(@"枚举中断",@"Directory enumeration interrupted"));break;}
+        if(!entry){
+            if(errno==EMFILE||errno==ENFILE)IncompleteNote(scan,path,SCBilingual(@"文件描述符已达系统上限，枚举中断",@"File descriptor limit reached; directory enumeration interrupted"));
+            else if(errno)Note(scan,path,SCBilingual(@"枚举中断",@"Directory enumeration interrupted"));
+            break;
+        }
         if(!strcmp(entry->d_name,".")||!strcmp(entry->d_name,".."))continue;
+        if(scan.visited>=SCScanMaxVisited){
+            scan.visited=SCScanMaxVisited+1;
+            IncompleteNote(scan,path,SCBilingual(@"扫描条目数超过上限，结果不完整",@"Scanned entry count exceeded the safety limit; results are incomplete"));
+            break;
+        }
+        scan.visited++;
         NSString *name=[NSString stringWithUTF8String:entry->d_name];
         if(scan.onlyName&&![scan.onlyName isEqual:name])continue;
         if(!ValidComponent(name)){Note(scan,path,SCBilingual(@"跳过无法安全显示的名称",@"Skipped a name that cannot be displayed safely"));continue;}
@@ -1224,7 +1292,14 @@ static void Walk(SCFileScan *scan,int fd,NSString *path,NSUInteger depth){
             }
             // The system volume can cross a firmlink into Data at the top level.
             if(st.st_dev!=parent.st_dev&&![path isEqual:@"/"]){Note(scan,child,SCBilingual(@"跳过挂载点",@"Mount point skipped"));continue;}
+            if(depth>=maxDepth){
+                IncompleteNote(scan,child,SCBilingual(@"目录层级超过安全深度上限，未继续展开",@"Directory nesting exceeds the safe depth limit; not expanded further"));continue;
+            }
+            errno=0;
             int sub=openat(fd,entry->d_name,dirFlags);
+            if(sub<0&&(errno==EMFILE||errno==ENFILE)){
+                IncompleteNote(scan,child,SCBilingual(@"文件描述符已达系统上限，目录未展开",@"File descriptor limit reached; directory was not expanded"));continue;
+            }
             if(sub<0||!Bound(fd,entry->d_name,sub)||!Local(sub,NULL)||
                (st.st_dev!=parent.st_dev&&!Internal(child))){
                 if(sub>=0)close(sub);
@@ -1232,6 +1307,13 @@ static void Walk(SCFileScan *scan,int fd,NSString *path,NSUInteger depth){
             }
             Walk(scan,sub,child,depth+1);
         }else if(st.st_dev==parent.st_dev&&S_ISREG(st.st_mode)){
+            if(scan.files.count>=SCScanMaxFiles){
+                if(!scan.fileLimitHit){
+                    scan.fileLimitHit=YES;
+                    IncompleteNote(scan,child,SCBilingual(@"已观察文件数超过上限，结果不完整",@"Observed file count exceeded the safety limit; results are incomplete"));
+                }
+                break;
+            }
             Observe(scan,child,st);
         }else Note(scan,child,SCBilingual(@"不支持跨卷或特殊文件",@"Cross-volume or special file not supported"));
     }
@@ -1260,6 +1342,7 @@ static NSArray *AnalyzeRoots(NSURL *folder,NSString *onlyName,BOOL recursive,NSS
     scan.onlyName=onlyName;scan.recursive=recursive;scan.manual=folder!=nil;scan.token=token;scan.page=page;scan.protections=protections;
     scan.issue=issue;scan.running=ObservedRunningBundleIDs();scan.processes=ExpandedProcessNames();
     scan.files=[NSMutableArray array];scan.notes=[NSMutableArray array];
+    scan.visited=0;scan.maxDepth=ScanWalkDepthLimit();scan.fileLimitHit=NO;
     scan.developer=SCDeveloperRoots(scan.home);
     NSMutableArray *roots=[NSMutableArray array];
     if(folder)[roots addObject:folder.path];
@@ -1283,7 +1366,12 @@ static NSArray *AnalyzeRoots(NSURL *folder,NSString *onlyName,BOOL recursive,NSS
     }
     for(NSString *path in roots){
         if(token.isCancelled)return @[];
+        if(scan.fileLimitHit||scan.visited>SCScanMaxVisited)break;
+        errno=0;
         int fd=OpenDirectory(path);
+        if(fd<0&&(errno==EMFILE||errno==ENFILE)){
+            IncompleteNote(scan,path,SCBilingual(@"文件描述符已达系统上限，目录未扫描",@"File descriptor limit reached; directory was not scanned"));continue;
+        }
         if(fd<0||(!folder&&!Internal(path))){
             if(fd>=0)close(fd);
             Note(scan,path,SCBilingual(@"目录不存在、受保护、非本地卷或没有访问权限",@"Directory is missing, protected, on a non-local volume, or inaccessible"));continue;

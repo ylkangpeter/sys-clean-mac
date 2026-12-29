@@ -1,6 +1,8 @@
 #import <Foundation/Foundation.h>
 #import "SCStorage.h"
+#include <errno.h>
 #include <fcntl.h>
+#include <sys/file.h>
 #include <unistd.h>
 #include <stdlib.h>
 #include <string.h>
@@ -119,7 +121,11 @@ static int LocalStorageTests(void) { @autoreleasepool {
 #include <assert.h>
 #include <sys/stat.h>
 #include <sys/mount.h>
+#include <sys/file.h>
+#include <errno.h>
+#include <errno.h>
 #include <fcntl.h>
+#include <sys/file.h>
 #include <unistd.h>
 #include <limits.h>
 #include <stdlib.h>
@@ -230,6 +236,184 @@ static void TestJournal(NSDate *now,NSDate *since){
     assert(!SCTrashJournalAcknowledge(ident,@"moved",NULL));
     assert(!SCTrashJournalBegin(@"invalid",@"/synthetic-root/test",NULL));
 }
+static NSString *TestHexDigest(NSData *digest){
+    const unsigned char *bytes=digest.bytes;
+    char hex[65];
+    static const char digits[]="0123456789abcdef";
+    for(NSUInteger i=0;i<digest.length&&i<32;i++){
+        hex[i*2]=digits[(bytes[i]>>4)&0x0f];
+        hex[i*2+1]=digits[bytes[i]&0x0f];
+    }
+    hex[64]='\0';
+    return [NSString stringWithUTF8String:hex];
+}
+static void TestProtectionRecoveryAndFlock(void){
+    NSArray *prev=@[@"rule:alpha"];
+    NSArray *next=@[@"rule:alpha",@"ext:pdf"];
+    NSArray *other=@[@"rule:gamma"];
+    NSData *prevDigest=SCStorageProtectionDigestForTest(prev);
+    NSData *nextDigest=SCStorageProtectionDigestForTest(next);
+    NSData *otherDigest=SCStorageProtectionDigestForTest(other);
+    assert(prevDigest&&nextDigest&&otherDigest);
+    NSString *prevHex=TestHexDigest(prevDigest);
+    NSString *nextHex=TestHexDigest(nextDigest);
+    NSDictionary *pending=@{@"version":@1,@"previousDigest":prevHex,@"nextDigest":nextHex,@"next":next};
+    // 1 = Rollback (state == prev && current == prev)
+    assert(SCStorageTestPendingRecovery(prev,prevDigest,pending)==1);
+    // 2 = RollForward (state == prev && current == next)
+    assert(SCStorageTestPendingRecovery(next,prevDigest,pending)==2);
+    // 3 = AlreadyCommitted (state == next && current == next)
+    assert(SCStorageTestPendingRecovery(next,nextDigest,pending)==3);
+    // Same prev/next resolves as AlreadyCommitted
+    NSDictionary *samePending=@{@"version":@1,@"previousDigest":prevHex,@"nextDigest":prevHex,@"next":prev};
+    assert(SCStorageTestPendingRecovery(prev,prevDigest,samePending)==3);
+    // 0 = Invalid / tampered (fail closed)
+    assert(SCStorageTestPendingRecovery(prev,prevDigest,nil)==0);
+    assert(SCStorageTestPendingRecovery(nil,prevDigest,pending)==0);
+    assert(SCStorageTestPendingRecovery(prev,[NSData data],pending)==0);
+    assert(SCStorageTestPendingRecovery(prev,nextDigest,pending)==0); // reversed state
+    assert(SCStorageTestPendingRecovery(other,prevDigest,pending)==0);
+    assert(SCStorageTestPendingRecovery(prev,otherDigest,pending)==0);
+    NSMutableDictionary *badVer=[pending mutableCopy];badVer[@"version"]=@2;
+    assert(SCStorageTestPendingRecovery(prev,prevDigest,badVer)==0);
+    NSMutableDictionary *boolVer=[pending mutableCopy];boolVer[@"version"]=@YES;
+    assert(SCStorageTestPendingRecovery(prev,prevDigest,boolVer)==0);
+    NSMutableDictionary *extraKey=[pending mutableCopy];extraKey[@"extra"]=@1;
+    assert(SCStorageTestPendingRecovery(prev,prevDigest,extraKey)==0);
+    NSMutableDictionary *missingKey=[pending mutableCopy];[missingKey removeObjectForKey:@"next"];
+    assert(SCStorageTestPendingRecovery(prev,prevDigest,missingKey)==0);
+    NSMutableDictionary *upperHex=[pending mutableCopy];upperHex[@"nextDigest"]=nextHex.uppercaseString;
+    assert(SCStorageTestPendingRecovery(next,prevDigest,upperHex)==0);
+    NSMutableDictionary *shortHex=[pending mutableCopy];shortHex[@"previousDigest"]=[prevHex substringToIndex:62];
+    assert(SCStorageTestPendingRecovery(prev,prevDigest,shortHex)==0);
+    NSMutableDictionary *mismatchedNext=[pending mutableCopy];mismatchedNext[@"next"]=other;
+    assert(SCStorageTestPendingRecovery(other,prevDigest,mismatchedNext)==0);
+    NSMutableDictionary *invalidEntry=[pending mutableCopy];invalidEntry[@"next"]=@[@"relative/path"];
+    assert(SCStorageTestPendingRecovery(next,prevDigest,invalidEntry)==0);
+
+    // Bounded flock retry & shared/exclusive semantics
+    int badErr=0;
+    assert(!SCStorageTestAcquireFlock(-1,NO,&badErr)&&badErr==EBADF);
+    char flockPath[]="/tmp/sc-flock-test-XXXXXX";
+    int fd1=mkstemp(flockPath);
+    assert(fd1>=0);
+    int fd2=open(flockPath,O_RDWR|O_CLOEXEC);
+    assert(fd2>=0);
+    assert(unlink(flockPath)==0);
+    int err1=0,err2=0;
+    // Concurrent shared locks succeed on distinct open file descriptions
+    assert(SCStorageTestAcquireFlock(fd1,NO,&err1)&&err1==0);
+    assert(SCStorageTestAcquireFlock(fd2,NO,&err2)&&err2==0);
+    // Exclusive lock conflicts with held shared lock and returns EWOULDBLOCK after bounded retry
+    assert(flock(fd2,LOCK_UN)==0);
+    assert(!SCStorageTestAcquireFlock(fd2,YES,&err2)&&(err2==EWOULDBLOCK||err2==EAGAIN));
+    // Releasing shared lock allows exclusive lock
+    assert(flock(fd1,LOCK_UN)==0);
+    assert(SCStorageTestAcquireFlock(fd2,YES,&err2)&&err2==0);
+    // Shared lock conflicts with held exclusive lock
+    assert(!SCStorageTestAcquireFlock(fd1,NO,&err1)&&(err1==EWOULDBLOCK||err1==EAGAIN));
+    assert(flock(fd2,LOCK_UN)==0);
+    assert(SCStorageTestAcquireFlock(fd1,NO,&err1)&&err1==0);
+    close(fd1);
+    close(fd2);
+}
+static BOOL TestFileExists(NSString *dir,NSString *name){
+    struct stat st;
+    return lstat([dir stringByAppendingPathComponent:name].fileSystemRepresentation,&st)==0;
+}
+static NSData *TestReadStateDigest(NSString *dir){
+    return [NSData dataWithContentsOfFile:[dir stringByAppendingPathComponent:@"Protections.state"]];
+}
+static void TestProtectionWriteFaultInjection(void){
+    char tmpl[]="/tmp/sc-prot-fault-XXXXXX";
+    assert(mkdtemp(tmpl)!=NULL);
+    NSString *dir=[NSString stringWithUTF8String:tmpl];
+    NSArray *prev=@[@"rule:alpha"];
+    NSArray *next=@[@"rule:alpha",@"ext:pdf"];
+    NSArray *alt=@[@"rule:beta"];
+    NSData *prevDigest=SCStorageProtectionDigestForTest(prev);
+    NSData *nextDigest=SCStorageProtectionDigestForTest(next);
+    NSData *altDigest=SCStorageProtectionDigestForTest(alt);
+    NSMutableDictionary *prefs=[@{@"protections":prev} mutableCopy];
+
+    // 1. Fresh install init + normal write
+    NSArray *res=SCStorageTestProtectionTransaction(dir,prefs,nil,NO,SCStorageTestProtectionFaultNone);
+    assert([res isEqualToArray:prev]);
+    assert([TestReadStateDigest(dir) isEqual:prevDigest]);
+    assert(!TestFileExists(dir,@"Protections.pending"));
+
+    res=SCStorageTestProtectionTransaction(dir,prefs,next,YES,SCStorageTestProtectionFaultNone);
+    assert([res isEqualToArray:next]);
+    assert([prefs[@"protections"] isEqualToArray:next]);
+    assert([TestReadStateDigest(dir) isEqual:nextDigest]);
+    assert(!TestFileExists(dir,@"Protections.pending"));
+
+    // 2. Failure before mutating prefs -> pending removed, prev preserved
+    res=SCStorageTestProtectionTransaction(dir,prefs,alt,YES,SCStorageTestProtectionFaultBeforePrefs);
+    assert(res==nil);
+    assert([prefs[@"protections"] isEqualToArray:next]);
+    assert([TestReadStateDigest(dir) isEqual:nextDigest]);
+    assert(!TestFileExists(dir,@"Protections.pending"));
+    res=SCStorageTestProtectionTransaction(dir,prefs,nil,NO,SCStorageTestProtectionFaultNone);
+    assert([res isEqualToArray:next]);
+
+    // 3. synchronize fails AFTER prefs mutated to alt -> pending MUST remain, next read rolls forward
+    res=SCStorageTestProtectionTransaction(dir,prefs,alt,YES,SCStorageTestProtectionFaultPrefsSyncAfterMutate);
+    assert(res==nil);
+    assert([prefs[@"protections"] isEqualToArray:alt]);
+    assert([TestReadStateDigest(dir) isEqual:nextDigest]);
+    assert(TestFileExists(dir,@"Protections.pending"));
+    res=SCStorageTestProtectionTransaction(dir,prefs,nil,NO,SCStorageTestProtectionFaultNone);
+    assert([res isEqualToArray:alt]);
+    assert([TestReadStateDigest(dir) isEqual:altDigest]);
+    assert(!TestFileExists(dir,@"Protections.pending"));
+
+    // 4. synchronize fails with prefs still alt -> pending MUST remain, next read rolls back
+    res=SCStorageTestProtectionTransaction(dir,prefs,prev,YES,SCStorageTestProtectionFaultPrefsSyncNoMutate);
+    assert(res==nil);
+    assert([prefs[@"protections"] isEqualToArray:alt]);
+    assert([TestReadStateDigest(dir) isEqual:altDigest]);
+    assert(TestFileExists(dir,@"Protections.pending"));
+    res=SCStorageTestProtectionTransaction(dir,prefs,nil,NO,SCStorageTestProtectionFaultNone);
+    assert([res isEqualToArray:alt]);
+    assert([TestReadStateDigest(dir) isEqual:altDigest]);
+    assert(!TestFileExists(dir,@"Protections.pending"));
+
+    // 5. WriteAtomicMarker fails -> pending remains, next read rolls forward to prev
+    res=SCStorageTestProtectionTransaction(dir,prefs,prev,YES,SCStorageTestProtectionFaultWriteMarker);
+    assert(res==nil);
+    assert([prefs[@"protections"] isEqualToArray:prev]);
+    assert([TestReadStateDigest(dir) isEqual:altDigest]);
+    assert(TestFileExists(dir,@"Protections.pending"));
+    res=SCStorageTestProtectionTransaction(dir,prefs,nil,NO,SCStorageTestProtectionFaultNone);
+    assert([res isEqualToArray:prev]);
+    assert([TestReadStateDigest(dir) isEqual:prevDigest]);
+    assert(!TestFileExists(dir,@"Protections.pending"));
+
+    // 6. WriteAtomicMarker succeeds, RemovePendingProtection fails -> next read sees AlreadyCommitted & cleans up
+    res=SCStorageTestProtectionTransaction(dir,prefs,next,YES,SCStorageTestProtectionFaultRemovePending);
+    assert(res==nil);
+    assert([prefs[@"protections"] isEqualToArray:next]);
+    assert([TestReadStateDigest(dir) isEqual:nextDigest]);
+    assert(TestFileExists(dir,@"Protections.pending"));
+    res=SCStorageTestProtectionTransaction(dir,prefs,nil,NO,SCStorageTestProtectionFaultNone);
+    assert([res isEqualToArray:next]);
+    assert([TestReadStateDigest(dir) isEqual:nextDigest]);
+    assert(!TestFileExists(dir,@"Protections.pending"));
+
+    // 7. No pending file and Protections.state tampered -> fail closed (nil)
+    unsigned char badDigest[32]={0};
+    NSString *statePath=[dir stringByAppendingPathComponent:@"Protections.state"];
+    assert([[NSData dataWithBytes:badDigest length:sizeof badDigest] writeToFile:statePath atomically:NO]);
+    assert(chmod(statePath.fileSystemRepresentation,0600)==0);
+    res=SCStorageTestProtectionTransaction(dir,prefs,nil,NO,SCStorageTestProtectionFaultNone);
+    assert(res==nil);
+
+    unlink([dir stringByAppendingPathComponent:@"Protections.pending"].fileSystemRepresentation);
+    unlink(statePath.fileSystemRepresentation);
+    unlink([dir stringByAppendingPathComponent:@"Protections.lock"].fileSystemRepresentation);
+    rmdir(dir.fileSystemRepresentation);
+}
 int main(void){
     LocalStorageTests();
     @autoreleasepool{
@@ -325,6 +509,8 @@ int main(void){
         assert(SCStorageTestPruneData(line,now,&removed)&&removed==0); // exactly 90 days
         assert(SCStorageTestPruneData([NSData data],now,&removed)&&removed==0);
         TestJournal(now,start);
+        TestProtectionRecoveryAndFlock();
+        TestProtectionWriteFaultInjection();
     }
     return 0;
 }

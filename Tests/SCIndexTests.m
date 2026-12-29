@@ -49,6 +49,7 @@ int main(void){ @autoreleasepool {
     NSArray *first=SCIndexScanWithStatus(input,token,@[],&firstStatus,^(NSString *issue){fprintf(stderr,"%s\n",issue.UTF8String);});
     CHECK(firstStatus.completion==SCIndexCompletionComplete&&SCIndexStatusCanBrowse(firstStatus)&&firstStatus.totalKnown&&firstStatus.totalIndexed==205);
     CHECK(first.count==200);CHECK(SCIndexCount(@"")==205);CHECK(SCIndexPage(200,@"").count==5);
+    CHECK(SCIndexPage(0,nil).count==200);CHECK(SCIndexPage(200,nil).count==5);
     CHECK(SCIndexCount(@"file001")==1);CHECK(![first[0][@"preview"] boolValue]);
     CHECK([SCIndexSummary()[@"uniqueFiles"] unsignedIntegerValue]==205);
     NSDictionary *page2=SCIndexQuery(firstStatus,200,@"");
@@ -115,6 +116,22 @@ int main(void){ @autoreleasepool {
     CHECK(!SCTestUsedIncremental); // new hardlink invalidated partial reuse
     CHECK(SCIndexCount(@"")==206);CHECK([SCIndexSummary()[@"uniqueFiles"] unsignedIntegerValue]==205);
     CHECK([fm removeItemAtURL:link error:NULL]);
+    // Incremental scan encountering an unreadable folder falls back to full
+    // rebuild without emitting duplicate issue diagnostics.
+    NSString *fallbackBlocked=[nested stringByAppendingPathComponent:@"fallback-unreadable"];
+    CHECK([fm createDirectoryAtPath:fallbackBlocked withIntermediateDirectories:NO attributes:@{NSFilePosixPermissions:@0700} error:NULL]);
+    CHECK(chmod(fallbackBlocked.fileSystemRepresentation,0000)==0);
+    NSMutableArray *fallbackIssues=[NSMutableArray array];
+    SCIndexScanStatus fallbackStatus={0};
+    SCTestDirtyFolders=@[nested];
+    CHECK(SCIndexScanWithStatus(input,token,@[],&fallbackStatus,^(NSString *note){[fallbackIssues addObject:note];}).count==200);
+    CHECK(chmod(fallbackBlocked.fileSystemRepresentation,0700)==0);
+    CHECK(rmdir(fallbackBlocked.fileSystemRepresentation)==0);
+    CHECK(!SCTestUsedIncremental&&fallbackStatus.completion==SCIndexCompletionPartial&&fallbackStatus.unavailable>=1);
+    CHECK(fallbackIssues.count>0&&fallbackIssues.count==[NSSet setWithArray:fallbackIssues].count);
+    NSUInteger blockedMentions=0;
+    for(NSString *note in fallbackIssues)if([note containsString:@"fallback-unreadable"])blockedMentions++;
+    CHECK(blockedMentions==1);
     CHECK([[@"longer" dataUsingEncoding:NSUTF8StringEncoding] writeToURL:[input URLByAppendingPathComponent:@"file001"] atomically:YES]);
     CHECK([fm removeItemAtURL:[input URLByAppendingPathComponent:@"file002"] error:NULL]);
     CHECK(!SCIndexRowCanReveal(snapshot));

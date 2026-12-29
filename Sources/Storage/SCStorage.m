@@ -1,4 +1,5 @@
 #import "SCLocalization.h"
+#import "SCLanguage.h"
 #import "SCProtectionMatch.h"
 #include <CommonCrypto/CommonDigest.h>
 #import "SCStorage.h"
@@ -157,6 +158,8 @@ static BOOL SameFS(int a,int b){
     struct statfs x,y;return fstatfs(a,&x)==0&&fstatfs(b,&y)==0&&memcmp(&x.f_fsid,&y.f_fsid,sizeof x.f_fsid)==0;
 }
 typedef struct {int root,users,home,lib,support,data,file;const char *name;} Store;
+static BOOL HistoryStatMatches(struct stat a,struct stat b);
+static BOOL WriteAllBytes(int fd,NSData *data);
 static void Close(Store f){int a[]={f.file,f.data,f.support,f.lib,f.home,f.users,f.root};for(unsigned i=0;i<7;i++)if(a[i]>=0)close(a[i]);}
 static BOOL FileOK(Store f){
     struct stat a;return f.file>=0&&fstat(f.file,&a)==0&&S_ISREG(a.st_mode)&&a.st_uid==getuid()&&a.st_nlink==1&&!(a.st_mode&0077)&&Same(f.data,f.name,f.file)&&SameFS(f.data,f.file);
@@ -168,12 +171,72 @@ static BOOL ChainOK(Store f,NSString *home){
       DirOK(f.support,getuid(),NO)&&Same(f.lib,"Application Support",f.support)&&SameFS(f.lib,f.support)&&
       DirOK(f.data,getuid(),YES)&&Same(f.support,"SysClean",f.data)&&SameFS(f.support,f.data);
 }
+static BOOL AcquireFlock(int fd,int operation,int *outErrno){
+    if(outErrno)*outErrno=0;
+    if(fd<0){if(outErrno)*outErrno=EBADF;return NO;}
+    NSTimeInterval deadline=NSProcessInfo.processInfo.systemUptime+1.0;
+    useconds_t delay=2000;
+    for(;;){
+        if(flock(fd,operation|LOCK_NB)==0){if(outErrno)*outErrno=0;return YES;}
+        int err=errno;
+        if(err==EINTR)continue;
+        if(err==EWOULDBLOCK||err==EAGAIN){
+            NSTimeInterval remaining=deadline-NSProcessInfo.processInfo.systemUptime;
+            if(remaining<=0){if(outErrno)*outErrno=err;return NO;}
+            useconds_t maxSleep=remaining<1.0?(useconds_t)(remaining*1000000.0):1000000;
+            useconds_t sleepUS=delay<maxSleep?delay:maxSleep;
+            if(sleepUS==0){if(outErrno)*outErrno=err;return NO;}
+            usleep(sleepUS);
+            useconds_t nextDelay=delay*2;
+            delay=nextDelay>25000?25000:nextDelay;
+            continue;
+        }
+        if(outErrno)*outErrno=err;
+        return NO;
+    }
+}
+static BOOL HomeIsVerifiedInternalVolume(NSString *home,int homeFD){
+    if(!home.length||homeFD<0)return NO;
+    struct statfs before;
+    if(fstatfs(homeFD,&before)!=0||!(before.f_flags&MNT_LOCAL))return NO;
+    static NSObject *cacheLock;
+    static NSString *cachedHome;
+    static fsid_t cachedFSID;
+    static BOOL hasCached=NO;
+    static dispatch_once_t once;
+    dispatch_once(&once,^{cacheLock=[NSObject new];});
+    @synchronized(cacheLock){
+        if(hasCached&&[cachedHome isEqualToString:home]&&
+           memcmp(&cachedFSID,&before.f_fsid,sizeof(fsid_t))==0){
+            return YES;
+        }
+    }
+    NSNumber *internal=nil;
+    if(![[NSURL fileURLWithPath:home] getResourceValue:&internal forKey:NSURLVolumeIsInternalKey error:NULL]||
+       !internal.boolValue){
+        return NO;
+    }
+    struct statfs after;
+    if(fstatfs(homeFD,&after)!=0||!(after.f_flags&MNT_LOCAL)||
+       memcmp(&before.f_fsid,&after.f_fsid,sizeof(fsid_t))!=0){
+        return NO;
+    }
+    @synchronized(cacheLock){
+        cachedHome=[home copy];
+        cachedFSID=after.f_fsid;
+        hasCached=YES;
+    }
+    return YES;
+}
 static BOOL OpenStoreWithLock(BOOL write,const char *name,Store *out,NSString **error,BOOL useFlock){
-    Store f={-1,-1,-1,-1,-1,-1,-1,name};NSString *home=SCCurrentHome();NSNumber *internal=nil;struct stat st;
-    if(!home||![[NSURL fileURLWithPath:home] getResourceValue:&internal forKey:NSURLVolumeIsInternalKey error:NULL]||!internal.boolValue)goto fail;
+    if(error)*error=nil;
+    Store f={-1,-1,-1,-1,-1,-1,-1,name};NSString *home=SCCurrentHome();struct stat st;
+    int lockErr=0;BOOL lockBusy=NO;
+    if(!home.length)goto fail;
     f.root=open("/",flags);if(!DirOK(f.root,0,NO))goto fail;
     f.users=openat(f.root,"Users",flags);if(!DirOK(f.users,0,NO)||!Same(f.root,"Users",f.users))goto fail;
     f.home=openat(f.users,home.lastPathComponent.fileSystemRepresentation,flags);if(!DirOK(f.home,getuid(),NO)||!Same(f.users,home.lastPathComponent.fileSystemRepresentation,f.home))goto fail;
+    if(!HomeIsVerifiedInternalVolume(home,f.home))goto fail;
     f.lib=openat(f.home,"Library",flags);if(!DirOK(f.lib,getuid(),NO)||!Same(f.home,"Library",f.lib)||!SameFS(f.home,f.lib))goto fail;
     f.support=openat(f.lib,"Application Support",flags);if(!DirOK(f.support,getuid(),NO)||!Same(f.lib,"Application Support",f.support)||!SameFS(f.lib,f.support))goto fail;
     f.data=openat(f.support,"SysClean",flags);
@@ -188,9 +251,19 @@ static BOOL OpenStoreWithLock(BOOL write,const char *name,Store *out,NSString **
         f.file=openat(f.data,name,(write?O_RDWR:O_RDONLY)|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC);
     }else if(errno==ENOENT&&write)f.file=openat(f.data,name,O_RDWR|O_CREAT|O_EXCL|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC,0600);
     else if(errno==ENOENT&&!write){Close(f);return NO;}
-    if(!FileOK(f)||!ChainOK(f,home)||(useFlock&&flock(f.file,(write?LOCK_EX:LOCK_SH)|LOCK_NB)<0)||!FileOK(f)||!ChainOK(f,home))goto fail;
+    else goto fail;
+    if(!FileOK(f)||!ChainOK(f,home))goto fail;
+    if(useFlock&&!AcquireFlock(f.file,write?LOCK_EX:LOCK_SH,&lockErr)){
+        lockBusy=(lockErr==EWOULDBLOCK||lockErr==EAGAIN);
+        goto fail;
+    }
+    if(!FileOK(f)||!ChainOK(f,home))goto fail;
     *out=f;return YES;
-fail: if(error)*error=@"历史文件路径、权限、身份或锁无法验证，已停止历史操作。";Close(f);return NO;
+fail:
+    if(error)*error=lockBusy
+        ? SCBilingual(@"文件正被其他操作占用，请稍后重试。",@"The file is busy with another operation. Try again shortly.")
+        : @"历史文件路径、权限、身份或锁无法验证，已停止历史操作。";
+    Close(f);return NO;
 }
 static BOOL OpenStore(BOOL write,const char *name,Store *out,NSString **error){return OpenStoreWithLock(write,name,out,error,YES);}
 // Protection metadata is kept separately from defaults, so a missing defaults
@@ -207,6 +280,33 @@ static NSData *ProtectionDigest(NSArray *list) {
     unsigned char digest[CC_SHA256_DIGEST_LENGTH]; CC_SHA256_Final(digest,&ctx);
     return [NSData dataWithBytes:digest length:sizeof digest];
 }
+static NSString *HexFromDigest(NSData *digest) {
+    if(![digest isKindOfClass:NSData.class]||digest.length!=CC_SHA256_DIGEST_LENGTH)return nil;
+    const unsigned char *bytes=digest.bytes;
+    char hex[CC_SHA256_DIGEST_LENGTH*2+1];
+    static const char digits[]="0123456789abcdef";
+    for(NSUInteger i=0;i<CC_SHA256_DIGEST_LENGTH;i++){
+        hex[i*2]=digits[(bytes[i]>>4)&0x0f];
+        hex[i*2+1]=digits[bytes[i]&0x0f];
+    }
+    hex[CC_SHA256_DIGEST_LENGTH*2]='\0';
+    return [NSString stringWithUTF8String:hex];
+}
+static NSData *DigestFromHex(id raw) {
+    if(![raw isKindOfClass:NSString.class])return nil;
+    NSString *str=raw;
+    if(str.length!=CC_SHA256_DIGEST_LENGTH*2)return nil;
+    unsigned char bytes[CC_SHA256_DIGEST_LENGTH];
+    for(NSUInteger i=0;i<CC_SHA256_DIGEST_LENGTH;i++){
+        unichar hi=[str characterAtIndex:i*2];
+        unichar lo=[str characterAtIndex:i*2+1];
+        int hv=(hi>='0'&&hi<='9')?(int)(hi-'0'):(hi>='a'&&hi<='f')?(int)(hi-'a'+10):-1;
+        int lv=(lo>='0'&&lo<='9')?(int)(lo-'0'):(lo>='a'&&lo<='f')?(int)(lo-'a'+10):-1;
+        if(hv<0||lv<0)return nil;
+        bytes[i]=(unsigned char)((hv<<4)|lv);
+    }
+    return [NSData dataWithBytes:bytes length:sizeof bytes];
+}
 static BOOL ValidList(id list) {
     if(![list isKindOfClass:NSArray.class] || [list count]>256)return NO;
     for(id entry in list)if(!SCValidProtection(entry))return NO;
@@ -215,59 +315,417 @@ static BOOL ValidList(id list) {
 static BOOL MatchesProtectionState(id list,NSData *marker) {
     return ValidList(list)&&marker.length==CC_SHA256_DIGEST_LENGTH&&[marker isEqual:ProtectionDigest(list)];
 }
-static BOOL MarkerOK(Store f, int fd) {
+// Return codes: 0 = Invalid (fail closed), 1 = Rollback, 2 = RollForward, 3 = AlreadyCommitted
+static NSInteger ProtectionPendingDecision(id currentList,NSData *stateDigest,id pendingObj) {
+    if(!ValidList(currentList)||![stateDigest isKindOfClass:NSData.class]||
+       stateDigest.length!=CC_SHA256_DIGEST_LENGTH||![pendingObj isKindOfClass:NSDictionary.class]){
+        return 0;
+    }
+    NSDictionary *pending=pendingObj;
+    static NSSet *expectedKeys;
+    static dispatch_once_t once;
+    dispatch_once(&once,^{
+        expectedKeys=[NSSet setWithArray:@[@"version",@"previousDigest",@"nextDigest",@"next"]];
+    });
+    if(![[NSSet setWithArray:pending.allKeys] isEqualToSet:expectedKeys])return 0;
+    id version=pending[@"version"];
+    if(![version isKindOfClass:NSNumber.class]||
+       CFGetTypeID((__bridge CFTypeRef)version)==CFBooleanGetTypeID()||
+       ![version isEqualToNumber:@1]){
+        return 0;
+    }
+    NSData *prevDigest=DigestFromHex(pending[@"previousDigest"]);
+    NSData *nextDigest=DigestFromHex(pending[@"nextDigest"]);
+    id nextList=pending[@"next"];
+    if(!prevDigest||!nextDigest||!ValidList(nextList))return 0;
+    if(![ProtectionDigest(nextList) isEqual:nextDigest])return 0;
+
+    NSData *currentDigest=ProtectionDigest(currentList);
+    BOOL stateIsPrev=[stateDigest isEqual:prevDigest];
+    BOOL stateIsNext=[stateDigest isEqual:nextDigest];
+    BOOL currentIsPrev=[currentDigest isEqual:prevDigest];
+    BOOL currentIsNext=[currentDigest isEqual:nextDigest];
+
+    if(stateIsNext&&currentIsNext&&[currentList isEqualToArray:nextList])return 3;
+    if(stateIsPrev&&currentIsNext&&[currentList isEqualToArray:nextList])return 2;
+    if(stateIsPrev&&currentIsPrev)return 1;
+    return 0;
+}
+static const char * const SCPendingProtectionName="Protections.pending";
+static const off_t SCPendingProtectionMaxBytes=1024*1024;
+static NSObject *ProtectionStateCacheLock(void) {
+    static NSObject *lock;
+    static dispatch_once_t once;
+    dispatch_once(&once,^{lock=[NSObject new];});
+    return lock;
+}
+static BOOL sHasCachedProtectionState=NO;
+static struct stat sCachedProtectionStateStat;
+static NSArray *sCachedSavedProtections=nil;
+static void InvalidateProtectionStateCache(void) {
+    @synchronized(ProtectionStateCacheLock()){
+        sHasCachedProtectionState=NO;
+        sCachedSavedProtections=nil;
+    }
+}
+static void UpdateProtectionStateCache(struct stat st,NSArray *saved) {
+    if(!ValidList(saved)){InvalidateProtectionStateCache();return;}
+    @synchronized(ProtectionStateCacheLock()){
+        sHasCachedProtectionState=YES;
+        sCachedProtectionStateStat=st;
+        sCachedSavedProtections=[saved copy];
+    }
+}
+static BOOL ProtectionStoreOK(Store f, BOOL synthetic) {
+    return FileOK(f) && (synthetic ? DirOK(f.data, getuid(), YES) : ChainOK(f, SCCurrentHome()));
+}
+static BOOL MarkerOKForStore(Store f, int fd, BOOL synthetic) {
     struct stat st;
     return fstat(fd,&st)==0 && S_ISREG(st.st_mode) && st.st_uid==getuid() && st.st_nlink==1 &&
       !(st.st_mode&0077) && Same(f.data,"Protections.state",fd) && SameFS(f.data,fd) &&
-      FileOK(f) && ChainOK(f,SCCurrentHome());
+      ProtectionStoreOK(f, synthetic);
 }
-static BOOL WriteMarker(Store f,int fd,NSData *digest) {
-    return MarkerOK(f,fd) && ftruncate(fd,0)==0 &&
-      pwrite(fd,digest.bytes,digest.length,0)==(ssize_t)digest.length && fsync(fd)==0 && MarkerOK(f,fd);
+static BOOL MarkerOK(Store f, int fd) {
+    return MarkerOKForStore(f, fd, NO);
+}
+static void UnlinkVerifiedTempFile(int dirFD,const char *tmpName,int tmpFD) {
+    struct stat cur;
+    if(fstat(tmpFD,&cur)!=0||!S_ISREG(cur.st_mode)||cur.st_uid!=getuid()||
+       cur.st_nlink!=1||(cur.st_mode&0077))return;
+    (void)ftruncate(tmpFD,0);
+    (void)fsync(tmpFD);
+    if(!Same(dirFD,tmpName,tmpFD))return;
+    (void)unlinkat(dirFD,tmpName,0);
+    (void)fsync(dirFD);
+}
+static BOOL WriteAtomicMarkerForStore(Store f,NSData *digest,struct stat *outStat,BOOL synthetic) {
+    if(![digest isKindOfClass:NSData.class]||digest.length!=CC_SHA256_DIGEST_LENGTH)return NO;
+    if(!ProtectionStoreOK(f,synthetic))return NO;
+    NSString *tmp=[NSString stringWithFormat:@".protections-%@.tmp",NSUUID.UUID.UUIDString];
+    const char *tmpName=tmp.fileSystemRepresentation;
+    int tmpFD=openat(f.data,tmpName,O_RDWR|O_CREAT|O_EXCL|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC,0600);
+    if(tmpFD<0)return NO;
+    BOOL ok=NO,renamed=NO;
+    struct stat s;
+    if(fstat(tmpFD,&s)==0&&S_ISREG(s.st_mode)&&s.st_uid==getuid()&&s.st_nlink==1&&!(s.st_mode&0077)&&
+       Same(f.data,tmpName,tmpFD)&&SameFS(f.data,tmpFD)&&
+       WriteAllBytes(tmpFD,digest)&&fsync(tmpFD)==0&&
+       ProtectionStoreOK(f,synthetic)&&Same(f.data,tmpName,tmpFD)&&SameFS(f.data,tmpFD)){
+        if(renameat(f.data,tmpName,f.data,"Protections.state")==0){
+            renamed=YES;
+            ok=MarkerOKForStore(f,tmpFD,synthetic)&&fsync(f.data)==0;
+            if(ok&&outStat&&fstat(tmpFD,outStat)!=0)ok=NO;
+        }
+    }
+    if(!renamed)UnlinkVerifiedTempFile(f.data,tmpName,tmpFD);
+    if(close(tmpFD)!=0)ok=NO;
+    return ok;
+}
+static BOOL WritePendingProtectionForStore(Store f,NSData *prevDigest,NSData *nextDigest,NSArray *nextList,BOOL synthetic) {
+    if(![prevDigest isKindOfClass:NSData.class]||prevDigest.length!=CC_SHA256_DIGEST_LENGTH||
+       ![nextDigest isKindOfClass:NSData.class]||nextDigest.length!=CC_SHA256_DIGEST_LENGTH||
+       !ValidList(nextList)||![ProtectionDigest(nextList) isEqual:nextDigest])return NO;
+    NSDictionary *record=@{
+        @"version":@1,
+        @"previousDigest":HexFromDigest(prevDigest),
+        @"nextDigest":HexFromDigest(nextDigest),
+        @"next":nextList
+    };
+    NSData *data=[NSJSONSerialization dataWithJSONObject:record options:0 error:NULL];
+    if(!data||!data.length||data.length>(NSUInteger)SCPendingProtectionMaxBytes)return NO;
+    if(!ProtectionStoreOK(f,synthetic))return NO;
+    NSString *tmp=[NSString stringWithFormat:@".protections-pending-%@.tmp",NSUUID.UUID.UUIDString];
+    const char *tmpName=tmp.fileSystemRepresentation;
+    int tmpFD=openat(f.data,tmpName,O_RDWR|O_CREAT|O_EXCL|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC,0600);
+    if(tmpFD<0)return NO;
+    BOOL ok=NO,renamed=NO;
+    struct stat s;
+    if(fstat(tmpFD,&s)==0&&S_ISREG(s.st_mode)&&s.st_uid==getuid()&&s.st_nlink==1&&!(s.st_mode&0077)&&
+       Same(f.data,tmpName,tmpFD)&&SameFS(f.data,tmpFD)&&
+       WriteAllBytes(tmpFD,data)&&fsync(tmpFD)==0&&
+       ProtectionStoreOK(f,synthetic)&&Same(f.data,tmpName,tmpFD)&&SameFS(f.data,tmpFD)){
+        if(renameat(f.data,tmpName,f.data,SCPendingProtectionName)==0){
+            renamed=YES;
+            struct stat committed;
+            ok=fstat(tmpFD,&committed)==0&&S_ISREG(committed.st_mode)&&committed.st_uid==getuid()&&
+               committed.st_nlink==1&&!(committed.st_mode&0077)&&
+               Same(f.data,SCPendingProtectionName,tmpFD)&&SameFS(f.data,tmpFD)&&
+               ProtectionStoreOK(f,synthetic)&&fsync(f.data)==0;
+        }
+    }
+    if(!renamed)UnlinkVerifiedTempFile(f.data,tmpName,tmpFD);
+    if(close(tmpFD)!=0)ok=NO;
+    return ok;
+}
+static id ReadPendingProtectionForStore(Store f,BOOL synthetic) {
+    if(!ProtectionStoreOK(f,synthetic))return nil;
+    int fd=openat(f.data,SCPendingProtectionName,O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC);
+    if(fd<0)return nil;
+    struct stat before,after;
+    NSMutableData *data=nil;
+    BOOL ok=NO;
+    if(fstat(fd,&before)==0&&S_ISREG(before.st_mode)&&before.st_uid==getuid()&&
+       before.st_nlink==1&&!(before.st_mode&0077)&&
+       before.st_size>0&&before.st_size<=SCPendingProtectionMaxBytes&&
+       Same(f.data,SCPendingProtectionName,fd)&&SameFS(f.data,fd)&&
+       ProtectionStoreOK(f,synthetic)){
+        data=[NSMutableData dataWithLength:(NSUInteger)before.st_size];
+        NSUInteger offset=0;
+        while(offset<data.length){
+            ssize_t n=pread(fd,(unsigned char *)data.mutableBytes+offset,data.length-offset,(off_t)offset);
+            if(n<0&&errno==EINTR)continue;
+            if(n<=0)break;
+            offset+=(NSUInteger)n;
+        }
+        ok=offset==data.length&&fstat(fd,&after)==0&&HistoryStatMatches(before,after)&&
+           Same(f.data,SCPendingProtectionName,fd)&&SameFS(f.data,fd)&&
+           ProtectionStoreOK(f,synthetic);
+    }
+    close(fd);
+    if(!ok||!data)return nil;
+    id obj=[NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
+    return [obj isKindOfClass:NSDictionary.class]?obj:nil;
+}
+static BOOL RemovePendingProtectionForStore(Store f,BOOL synthetic) {
+    if(!ProtectionStoreOK(f,synthetic))return NO;
+    struct stat st;
+    if(fstatat(f.data,SCPendingProtectionName,&st,AT_SYMLINK_NOFOLLOW)!=0){
+        return errno==ENOENT;
+    }
+    if(!S_ISREG(st.st_mode)||st.st_uid!=getuid()||st.st_nlink!=1||(st.st_mode&0077))return NO;
+    int fd=openat(f.data,SCPendingProtectionName,O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC);
+    if(fd<0)return NO;
+    struct stat openSt;
+    BOOL verified=fstat(fd,&openSt)==0&&HistoryStatMatches(st,openSt)&&
+        Same(f.data,SCPendingProtectionName,fd)&&SameFS(f.data,fd)&&
+        ProtectionStoreOK(f,synthetic);
+    BOOL ok=verified&&unlinkat(f.data,SCPendingProtectionName,0)==0&&fsync(f.data)==0;
+    close(fd);
+    return ok;
+}
+static NSArray *ProtectionTransactionWithStore(
+    Store f,
+    NSArray *replacement,
+    BOOL saving,
+    NSDictionary *rules,
+    BOOL synthetic,
+    BOOL *outNeedPost,
+    id (^readCurrent)(void),
+    BOOL (^writeInitial)(NSArray *initial),
+    BOOL (^writePrefs)(NSArray *nextList, NSDictionary *ruleSet, BOOL *attemptedMutation),
+    void (^clearLegacy)(void),
+    BOOL (^writeMarker)(Store store, NSData *digest, struct stat *outStat),
+    BOOL (^removePending)(Store store))
+{
+    if(outNeedPost)*outNeedPost=NO;
+    if(saving && (!ValidList(replacement) || (rules && ![rules isKindOfClass:NSDictionary.class])))return nil;
+    if(saving && !synthetic)InvalidateProtectionStateCache();
+    id current=readCurrent();
+    int fd=openat(f.data,"Protections.state",O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
+    BOOL fresh=fd<0 && errno==ENOENT;
+    if(fd<0 && !fresh)return nil;
+    BOOL ok=YES;
+    NSData *stateDigest=nil;
+    struct stat stateStat;
+    BOOL hasStateStat=NO;
+    if(fresh){
+        struct stat pendingStat;
+        if(fstatat(f.data,SCPendingProtectionName,&pendingStat,AT_SYMLINK_NOFOLLOW)==0||errno!=ENOENT){
+            ok=NO;
+        }
+        if(ok&&!current){
+            current=@[];
+            ok=writeInitial?writeInitial(current):NO;
+        }
+        if(ok&&!ValidList(current))ok=NO;
+        if(ok){
+            stateDigest=ProtectionDigest(current);
+            ok=writeMarker(f,stateDigest,&stateStat);
+            hasStateStat=ok;
+            if(!synthetic){
+                if(ok)UpdateProtectionStateCache(stateStat,current);
+                else InvalidateProtectionStateCache();
+            }
+        }
+    }else{
+        if(!MarkerOKForStore(f,fd,synthetic)||fstat(fd,&stateStat)!=0){
+            ok=NO;
+        }else{
+            unsigned char stored[CC_SHA256_DIGEST_LENGTH+1];
+            ssize_t n=pread(fd,stored,sizeof stored,0);
+            if(n!=CC_SHA256_DIGEST_LENGTH||!MarkerOKForStore(f,fd,synthetic))ok=NO;
+            else{stateDigest=[NSData dataWithBytes:stored length:(NSUInteger)n];hasStateStat=YES;}
+        }
+        close(fd);fd=-1;
+        if(ok){
+            struct stat pendingStat;
+            int pst=fstatat(f.data,SCPendingProtectionName,&pendingStat,AT_SYMLINK_NOFOLLOW);
+            if(pst==0){
+                id pending=ReadPendingProtectionForStore(f,synthetic);
+                NSInteger decision=ProtectionPendingDecision(current,stateDigest,pending);
+                if(decision==1||decision==3){
+                    ok=removePending(f);
+                }else if(decision==2){
+                    NSData *nextDigest=DigestFromHex(pending[@"nextDigest"]);
+                    ok=nextDigest&&writeMarker(f,nextDigest,&stateStat);
+                    if(ok){
+                        stateDigest=nextDigest;
+                        hasStateStat=YES;
+                        ok=removePending(f);
+                    }
+                }else{
+                    ok=NO;
+                }
+                if(!ok&&!synthetic)InvalidateProtectionStateCache();
+            }else if(errno!=ENOENT){
+                ok=NO;
+            }
+        }
+        if(ok){
+            ok=MatchesProtectionState(current,stateDigest);
+            if(!synthetic){
+                if(ok&&hasStateStat)UpdateProtectionStateCache(stateStat,current);
+                else if(!ok)InvalidateProtectionStateCache();
+            }
+        }
+    }
+    if(ok && saving){
+        if(!synthetic)InvalidateProtectionStateCache();
+        NSData *prevDigest=ProtectionDigest(current);
+        NSData *nextDigest=ProtectionDigest(replacement);
+        // 1. Write & fsync Protections.pending before mutating defaults.
+        ok=WritePendingProtectionForStore(f,prevDigest,nextDigest,replacement,synthetic);
+        if(ok){
+            // 2. Update preferences (synchronize + verify readback).
+            //    Only remove Protections.pending if we failed BEFORE mutating prefs.
+            //    Once setObject: was attempted, keep Protections.pending so the next
+            //    exclusive-lock read recovers cleanly (rollback or roll-forward).
+            BOOL attemptedDefaultsMutation=NO;
+            ok=writePrefs(replacement,rules,&attemptedDefaultsMutation);
+            if(!ok&&!attemptedDefaultsMutation)(void)removePending(f);
+        }
+        if(ok){
+            // 3. Atomically replace Protections.state. Leave pending on failure so recovery rolls forward.
+            struct stat committedStat;
+            if(writeMarker(f,nextDigest,&committedStat)){
+                // 4. Remove Protections.pending.
+                ok=removePending(f);
+                // 5. Remove legacy ProtectionKey.
+                if(ok){
+                    if(clearLegacy)clearLegacy();
+                    // 6. Update verified marker cache (production only).
+                    if(!synthetic){
+                        id verified=readCurrent();
+                        if(ValidList(verified)&&[verified isEqualToArray:replacement]){
+                            UpdateProtectionStateCache(committedStat,replacement);
+                        }else{
+                            InvalidateProtectionStateCache();
+                        }
+                    }
+                }
+            }else{
+                ok=NO;
+                if(!synthetic)InvalidateProtectionStateCache();
+            }
+        }
+        if(ok){current=replacement;if(outNeedPost)*outNeedPost=YES;}
+    }
+    if(fd>=0)close(fd);
+    return ok?[current copy]:nil;
 }
 static NSArray *ProtectionOperation(NSArray *replacement, BOOL saving, NSDictionary *rules) {
     if(saving && (!ValidList(replacement) || (rules && ![rules isKindOfClass:NSDictionary.class])))return nil;
-    Store f; if(!OpenStore(YES,"Protections.lock",&f,NULL))return nil;
     NSUserDefaults *defaults=NSUserDefaults.standardUserDefaults;
-    id current=SCStoredPreferenceSection(@"protections",ProtectionKey);
-    int fd=openat(f.data,"Protections.state",O_RDWR|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
-    BOOL fresh=fd<0 && errno==ENOENT;
-    if(fresh) fd=openat(f.data,"Protections.state",O_RDWR|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK,0600);
-    if(fd<0 || !MarkerOK(f,fd)){if(fd>=0)close(fd);Close(f);return nil;}
-    BOOL ok=YES;
-    if(fresh){
-        // A valid pre-marker preference is a legacy installation; migrate it.
-        if(!current) {
-            current=@[];
-            [defaults setObject:current forKey:ProtectionKey];
-            ok=[defaults synchronize] && [[defaults objectForKey:ProtectionKey] isEqual:current];
-        }
-        if(!ValidList(current))ok=NO;
-        if(ok)ok=WriteMarker(f,fd,ProtectionDigest(current));
-    }else{
-        unsigned char stored[CC_SHA256_DIGEST_LENGTH+1];
-        ssize_t n=pread(fd,stored,sizeof stored,0);
-        ok=n==CC_SHA256_DIGEST_LENGTH &&
-           MatchesProtectionState(current,[NSData dataWithBytes:stored length:(NSUInteger)n])&&MarkerOK(f,fd);
-    }
-    if(ok && saving){
-        // Write the marker first: any interrupted update fails closed.
-        ok=WriteMarker(f,fd,ProtectionDigest(replacement));
-        if(ok){
-            id combined=[defaults objectForKey:SCCombinedKey];
-            if(combined && ![combined isKindOfClass:NSDictionary.class])ok=NO;
-            else {
-                NSMutableDictionary *next=combined?[combined mutableCopy]:[NSMutableDictionary dictionary];
-                next[@"protections"]=replacement;
-                if(rules)next=MergedPreferenceValue(next,[defaults objectForKey:@"SCCustomRulesV1"],@"rules",rules);
-                [defaults setObject:next forKey:SCCombinedKey];
-                ok=[defaults synchronize] && [[defaults objectForKey:SCCombinedKey] isEqual:next] && MarkerOK(f,fd);
-                if(ok)[defaults removeObjectForKey:ProtectionKey];
+    @synchronized(defaults){
+        Store f={-1,-1,-1,-1,-1,-1,-1,"Protections.lock"};
+        if(!saving){
+            NSString *openError=nil;
+            if(OpenStore(NO,"Protections.lock",&f,&openError)){
+                struct stat pendingStat;
+                int pst=fstatat(f.data,SCPendingProtectionName,&pendingStat,AT_SYMLINK_NOFOLLOW);
+                if(pst==0){
+                    Close(f);
+                }else if(errno!=ENOENT){
+                    Close(f);return nil;
+                }else{
+                    int fd=openat(f.data,"Protections.state",O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
+                    if(fd<0&&errno==ENOENT){
+                        Close(f);
+                    }else if(fd<0){
+                        Close(f);return nil;
+                    }else{
+                        struct stat stateStat;
+                        if(!MarkerOK(f,fd)||fstat(fd,&stateStat)!=0){
+                            InvalidateProtectionStateCache();
+                            close(fd);Close(f);return nil;
+                        }
+                        id current=SCStoredPreferenceSection(@"protections",ProtectionKey);
+                        BOOL cacheHit=NO;
+                        if(ValidList(current)){
+                            @synchronized(ProtectionStateCacheLock()){
+                                cacheHit=sHasCachedProtectionState&&
+                                    HistoryStatMatches(stateStat,sCachedProtectionStateStat)&&
+                                    sCachedSavedProtections&&
+                                    [current isEqualToArray:sCachedSavedProtections];
+                            }
+                        }
+                        BOOL ok=NO;
+                        if(cacheHit){
+                            ok=YES;
+                        }else{
+                            unsigned char stored[CC_SHA256_DIGEST_LENGTH+1];
+                            ssize_t n=pread(fd,stored,sizeof stored,0);
+                            struct stat afterStat;
+                            ok=n==CC_SHA256_DIGEST_LENGTH&&
+                               MatchesProtectionState(current,[NSData dataWithBytes:stored length:(NSUInteger)n])&&
+                               MarkerOK(f,fd)&&fstat(fd,&afterStat)==0&&HistoryStatMatches(stateStat,afterStat);
+                            if(ok)UpdateProtectionStateCache(afterStat,current);
+                            else InvalidateProtectionStateCache();
+                        }
+                        close(fd);Close(f);
+                        return ok?[current copy]:nil;
+                    }
+                }
+            }else if(openError!=nil){
+                return nil;
             }
         }
-        current=replacement;
+        if(!OpenStore(YES,"Protections.lock",&f,NULL))return nil;
+        BOOL needPost=NO;
+        NSArray *result=ProtectionTransactionWithStore(
+            f, replacement, saving, rules, NO, &needPost,
+            ^id{
+                return SCStoredPreferenceSection(@"protections",ProtectionKey);
+            },
+            ^BOOL(NSArray *initial){
+                [defaults setObject:initial forKey:ProtectionKey];
+                return [defaults synchronize] && [[defaults objectForKey:ProtectionKey] isEqual:initial];
+            },
+            ^BOOL(NSArray *nextList, NSDictionary *ruleSet, BOOL *attemptedMutation){
+                if(attemptedMutation)*attemptedMutation=NO;
+                id combined=[defaults objectForKey:SCCombinedKey];
+                if(combined && ![combined isKindOfClass:NSDictionary.class])return NO;
+                NSMutableDictionary *next=combined?[combined mutableCopy]:[NSMutableDictionary dictionary];
+                next[@"protections"]=nextList;
+                if(ruleSet)next=MergedPreferenceValue(next,[defaults objectForKey:@"SCCustomRulesV1"],@"rules",ruleSet);
+                if(!next)return NO;
+                if(attemptedMutation)*attemptedMutation=YES;
+                [defaults setObject:next forKey:SCCombinedKey];
+                return [defaults synchronize] && [[defaults objectForKey:SCCombinedKey] isEqual:next];
+            },
+            ^{
+                [defaults removeObjectForKey:ProtectionKey];
+            },
+            ^BOOL(Store store, NSData *digest, struct stat *outStat){
+                return WriteAtomicMarkerForStore(store,digest,outStat,NO);
+            },
+            ^BOOL(Store store){
+                return RemovePendingProtectionForStore(store,NO);
+            });
+        Close(f);
+        if(needPost)SCPostProtectionChange();
+        return result;
     }
-    close(fd);Close(f);if(ok&&saving)SCPostProtectionChange();return ok?[current copy]:nil;
 }
 NSUInteger SCHistoryDays(void){
     NSInteger n=[NSUserDefaults.standardUserDefaults integerForKey:@"SCHistoryDays"];
@@ -303,11 +761,14 @@ NSArray<NSDictionary *> *SCRedactedHistory(NSArray<NSDictionary *> *rows){
 static const NSUInteger SCHistoryLimit=16*1024*1024;
 static BOOL MaintainHistory(NSDate *now, NSUInteger days, NSUInteger target, NSUInteger *removed, NSString **error);
 static BOOL OpenHistory(BOOL write,BOOL create,Store *out,NSString **error){
-    Store f={-1,-1,-1,-1,-1,-1,-1,"History.jsonl"};NSString *home=SCCurrentHome();NSNumber *internal=nil;struct stat st;
-    if(!home||![[NSURL fileURLWithPath:home] getResourceValue:&internal forKey:NSURLVolumeIsInternalKey error:NULL]||!internal.boolValue)goto fail;
+    if(error)*error=nil;
+    Store f={-1,-1,-1,-1,-1,-1,-1,"History.jsonl"};NSString *home=SCCurrentHome();struct stat st;
+    int lockErr=0;BOOL lockBusy=NO;
+    if(!home.length)goto fail;
     f.root=open("/",flags);if(!DirOK(f.root,0,NO))goto fail;
     f.users=openat(f.root,"Users",flags);if(!DirOK(f.users,0,NO)||!Same(f.root,"Users",f.users))goto fail;
     f.home=openat(f.users,home.lastPathComponent.fileSystemRepresentation,flags);if(!DirOK(f.home,getuid(),NO)||!Same(f.users,home.lastPathComponent.fileSystemRepresentation,f.home))goto fail;
+    if(!HomeIsVerifiedInternalVolume(home,f.home))goto fail;
     f.lib=openat(f.home,"Library",flags);if(!DirOK(f.lib,getuid(),NO)||!Same(f.home,"Library",f.lib)||!SameFS(f.home,f.lib))goto fail;
     f.support=openat(f.lib,"Application Support",flags);if(!DirOK(f.support,getuid(),NO)||!Same(f.lib,"Application Support",f.support)||!SameFS(f.lib,f.support))goto fail;
     f.data=openat(f.support,"SysClean",flags);
@@ -322,15 +783,162 @@ static BOOL OpenHistory(BOOL write,BOOL create,Store *out,NSString **error){
         f.file=openat(f.data,"History.jsonl",(write?O_RDWR|O_APPEND:O_RDONLY)|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC);
     }else if(errno==ENOENT&&create)f.file=openat(f.data,"History.jsonl",O_RDWR|O_APPEND|O_CREAT|O_EXCL|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC,0600);
     else if(errno==ENOENT&&!create){Close(f);return NO;}
-    if(!FileOK(f)||!ChainOK(f,home)||flock(f.file,(write?LOCK_EX:LOCK_SH)|LOCK_NB)<0||!FileOK(f)||!ChainOK(f,home))goto fail;
+    else goto fail;
+    if(!FileOK(f)||!ChainOK(f,home))goto fail;
+    if(!AcquireFlock(f.file,write?LOCK_EX:LOCK_SH,&lockErr)){
+        lockBusy=(lockErr==EWOULDBLOCK||lockErr==EAGAIN);
+        goto fail;
+    }
+    if(!FileOK(f)||!ChainOK(f,home))goto fail;
     *out=f;return YES;
-fail: if(error)*error=SCL(@"storage.history.file.path.permissions.identity.or.lock");Close(f);return NO;
+fail:
+    if(error)*error=lockBusy
+        ? SCBilingual(@"历史文件正被其他操作占用，请稍后重试。",@"The history file is busy with another operation. Try again shortly.")
+        : SCL(@"storage.history.file.path.permissions.identity.or.lock");
+    Close(f);return NO;
 }
 static BOOL SafeHistoryRecord(NSDictionary *record);
 static NSData *ReadHistoryData(Store f,struct stat *saved,NSString **error);
 static NSDictionary *ParseJournal(NSData *data);
 static BOOL EndsInNewline(NSData *data);
-static NSData *WithLineBoundary(NSData *prior,NSData *line);
+static NSData *WithNewlineIfNeeded(BOOL endsInNewline,NSData *line);
+static BOOL HistoryFileExceedsTarget(NSUInteger target){
+    NSString *home=SCCurrentHome();
+    if(!home.length)return NO;
+    NSString *path=[home stringByAppendingPathComponent:@"Library/Application Support/SysClean/History.jsonl"];
+    struct stat st;
+    if(lstat(path.fileSystemRepresentation,&st)!=0)return NO;
+    return S_ISREG(st.st_mode)&&st.st_size>=0&&(uint64_t)st.st_size>target;
+}
+static NSObject *JournalCacheLock(void){
+    static NSObject *lock;
+    static dispatch_once_t once;
+    dispatch_once(&once,^{lock=[NSObject new];});
+    return lock;
+}
+static BOOL sHasCachedJournal=NO;
+static struct stat sCachedJournalStat;
+static NSUInteger sCachedJournalLength=0;
+static BOOL sCachedJournalEndsInNewline=YES;
+static NSMutableDictionary<NSString *,NSDictionary *> *sCachedLatest=nil;
+static NSMutableArray<NSDictionary *> *sCachedUnresolvedChronological=nil;
+static NSMutableArray<NSDictionary *> *sCachedDisplayChronological=nil;
+static void InvalidateJournalCacheLocked(void){
+    sHasCachedJournal=NO;
+    sCachedJournalLength=0;
+    sCachedJournalEndsInNewline=YES;
+    sCachedLatest=nil;
+    sCachedUnresolvedChronological=nil;
+    sCachedDisplayChronological=nil;
+}
+static void InvalidateJournalCache(void){
+    @synchronized(JournalCacheLock()){
+        InvalidateJournalCacheLocked();
+    }
+}
+static BOOL JournalMarked(NSDictionary *r);
+static void RemoveObjectIdenticalFromTail(NSMutableArray *array,id target){
+    if(!target)return;
+    for(NSUInteger i=array.count;i>0;i--){
+        if(array[i-1]==target){
+            [array removeObjectAtIndex:i-1];
+            return;
+        }
+    }
+}
+static void AppendEntryToJournalCache(struct stat expectedPriorStat,struct stat afterStat,NSDictionary *entry,NSUInteger appendedLength){
+    if(!entry||afterStat.st_size<0){InvalidateJournalCache();return;}
+    @synchronized(JournalCacheLock()){
+        if(!sHasCachedJournal||!HistoryStatMatches(expectedPriorStat,sCachedJournalStat)||
+           !sCachedLatest||!sCachedDisplayChronological||!sCachedUnresolvedChronological||
+           appendedLength>SCHistoryLimit-sCachedJournalLength||
+           (uint64_t)afterStat.st_size!=sCachedJournalLength+appendedLength){
+            InvalidateJournalCacheLocked();
+            return;
+        }
+        if(JournalMarked(entry)){
+            NSString *ident=entry[@"journalID"];
+            NSDictionary *previous=sCachedLatest[ident];
+            if(previous){
+                RemoveObjectIdenticalFromTail(sCachedDisplayChronological,previous);
+                NSString *prevOutcome=previous[@"outcome"];
+                if([prevOutcome isEqual:@"pending"]||[prevOutcome isEqual:@"uncertain"]){
+                    RemoveObjectIdenticalFromTail(sCachedUnresolvedChronological,previous);
+                }
+            }
+            sCachedLatest[ident]=entry;
+            [sCachedDisplayChronological addObject:entry];
+            if(SCTrashJournalNeedsReview(entry))[sCachedUnresolvedChronological addObject:entry];
+        }else{
+            [sCachedDisplayChronological addObject:entry];
+        }
+        sCachedJournalStat=afterStat;
+        sCachedJournalLength+=appendedLength;
+        sCachedJournalEndsInNewline=YES;
+    }
+}
+static BOOL EnsureJournalCache(Store f,
+                               struct stat *outStat,
+                               NSUInteger *outLength,
+                               BOOL *outEndsInNewline,
+                               NSUInteger *outUnresolvedCount,
+                               NSString *lookupJournalID,
+                               NSDictionary **outLatestForID,
+                               NSArray<NSDictionary *> **outDisplayReversed,
+                               NSArray<NSDictionary *> **outUnresolvedReversed,
+                               NSString **error){
+    if(outLatestForID)*outLatestForID=nil;
+    if(outDisplayReversed)*outDisplayReversed=nil;
+    if(outUnresolvedReversed)*outUnresolvedReversed=nil;
+    struct stat st;
+    if(!FileOK(f)||!ChainOK(f,SCCurrentHome())||fstat(f.file,&st)!=0||
+       st.st_size<0||(uint64_t)st.st_size>SCHistoryLimit){
+        InvalidateJournalCache();
+        if(error)*error=SCL(@"storage.the.history.file.is.too.large.or");
+        return NO;
+    }
+    @synchronized(JournalCacheLock()){
+        if(sHasCachedJournal&&HistoryStatMatches(st,sCachedJournalStat)&&
+           sCachedLatest&&sCachedDisplayChronological&&sCachedUnresolvedChronological){
+            if(outStat)*outStat=sCachedJournalStat;
+            if(outLength)*outLength=sCachedJournalLength;
+            if(outEndsInNewline)*outEndsInNewline=sCachedJournalEndsInNewline;
+            if(outUnresolvedCount)*outUnresolvedCount=sCachedUnresolvedChronological.count;
+            if(lookupJournalID&&outLatestForID)*outLatestForID=sCachedLatest[lookupJournalID];
+            if(outDisplayReversed)*outDisplayReversed=[[sCachedDisplayChronological reverseObjectEnumerator] allObjects];
+            if(outUnresolvedReversed)*outUnresolvedReversed=[[sCachedUnresolvedChronological reverseObjectEnumerator] allObjects];
+            return YES;
+        }
+    }
+    struct stat saved;
+    NSData *data=ReadHistoryData(f,&saved,error);
+    if(!data){InvalidateJournalCache();return NO;}
+    NSDictionary *parsed=ParseJournal(data);
+    if(!parsed){InvalidateJournalCache();return NO;}
+    BOOL endsNL=EndsInNewline(data);
+    NSUInteger len=data.length;
+    @synchronized(JournalCacheLock()){
+        if(saved.st_size<0||(uint64_t)saved.st_size!=len){
+            InvalidateJournalCacheLocked();
+            return NO;
+        }
+        sHasCachedJournal=YES;
+        sCachedJournalStat=saved;
+        sCachedJournalLength=len;
+        sCachedJournalEndsInNewline=endsNL;
+        sCachedLatest=[parsed[@"latest"] mutableCopy];
+        sCachedDisplayChronological=[[[parsed[@"display"] reverseObjectEnumerator] allObjects] mutableCopy];
+        sCachedUnresolvedChronological=[[[parsed[@"unresolved"] reverseObjectEnumerator] allObjects] mutableCopy];
+        if(outStat)*outStat=saved;
+        if(outLength)*outLength=len;
+        if(outEndsInNewline)*outEndsInNewline=endsNL;
+        if(outUnresolvedCount)*outUnresolvedCount=sCachedUnresolvedChronological.count;
+        if(lookupJournalID&&outLatestForID)*outLatestForID=sCachedLatest[lookupJournalID];
+        if(outDisplayReversed)*outDisplayReversed=parsed[@"display"];
+        if(outUnresolvedReversed)*outUnresolvedReversed=parsed[@"unresolved"];
+        return YES;
+    }
+}
 BOOL SCAppendHistory(NSDictionary *entry,NSString **error){
     if(error)*error=nil;
     if(!SafeHistoryRecord(entry)||entry[@"journalVersion"]||entry[@"journalID"]||![NSJSONSerialization isValidJSONObject:entry]){
@@ -340,21 +948,27 @@ BOOL SCAppendHistory(NSDictionary *entry,NSString **error){
     NSData *data=[NSJSONSerialization dataWithJSONObject:stamped options:0 error:NULL];
     if(!data||data.length>4096){if(error)*error=SCL(@"storage.invalid.history.summary.format");return NO;}
     NSMutableData *serialized=[data mutableCopy];[serialized appendBytes:"\n" length:1];
-    if(!MaintainHistory([NSDate date],SCHistoryAutoRetentionEnabled()?SCHistoryDays():0,SCHistoryCapacity()-4097,NULL,error))return NO;
+    NSUInteger capacity=SCHistoryCapacity();
+    NSUInteger target=capacity>4097?capacity-4097:0;
+    if((SCHistoryAutoRetentionEnabled()||HistoryFileExceedsTarget(target))&&
+       !MaintainHistory([NSDate date],SCHistoryAutoRetentionEnabled()?SCHistoryDays():0,target,NULL,error))return NO;
     Store f; if(!OpenHistory(YES,YES,&f,error))return NO;
-    NSData *prior=ReadHistoryData(f,NULL,error);
-    NSDictionary *journal=ParseJournal(prior);
+    NSUInteger priorLen=0,unresolved=0;BOOL endsNL=YES;struct stat s,after;
+    BOOL haveJournal=EnsureJournalCache(f,&s,&priorLen,&endsNL,&unresolved,nil,NULL,NULL,NULL,error);
     // Do not append regular scan rows to damaged history or consume the
     // reserved acknowledgement space for an unresolved attempt.
-    NSData *line=journal?WithLineBoundary(prior,serialized):nil;
-    NSUInteger unresolved=[journal[@"unresolved"] count];
+    NSData *line=haveJournal?WithNewlineIfNeeded(endsNL,serialized):nil;
     // Keep room for one possible acknowledgement per unresolved chain.
-    NSUInteger capacity=SCHistoryCapacity();
     BOOL space=unresolved<=(capacity/4097)&&line.length<=capacity-unresolved*4097&&
-       prior.length<=capacity-unresolved*4097-line.length;
-    struct stat s;BOOL ok=journal&&line&&space&&
-        FileOK(f)&&ChainOK(f,SCCurrentHome())&&fstat(f.file,&s)==0&&s.st_size>=0&&(uint64_t)s.st_size==prior.length &&
-        write(f.file,line.bytes,line.length)==(ssize_t)line.length && fsync(f.file)==0 && FileOK(f)&&ChainOK(f,SCCurrentHome());
+       priorLen<=capacity-unresolved*4097-line.length;
+    struct stat preWrite;
+    BOOL ok=haveJournal&&line&&space&&
+        FileOK(f)&&ChainOK(f,SCCurrentHome())&&fstat(f.file,&preWrite)==0&&preWrite.st_size>=0&&(uint64_t)preWrite.st_size==priorLen &&
+        write(f.file,line.bytes,line.length)==(ssize_t)line.length && fsync(f.file)==0 &&
+        FileOK(f)&&ChainOK(f,SCCurrentHome())&&fstat(f.file,&after)==0&&
+        after.st_size==(off_t)(priorLen+line.length);
+    if(ok)AppendEntryToJournalCache(s,after,[stamped copy],line.length);
+    else InvalidateJournalCache();
     Close(f);if(!ok&&error)*error=SCL(@"storage.could.not.confirm.the.history.summary.was");return ok;
 }
 static BOOL HistoryStatMatches(struct stat a,struct stat b){
@@ -524,9 +1138,9 @@ static NSDictionary *ParseJournal(NSData *data){
 static BOOL EndsInNewline(NSData *data){
     return !data.length||((const unsigned char *)data.bytes)[data.length-1]=='\n';
 }
-static NSData *WithLineBoundary(NSData *prior,NSData *line){
-    if(!prior||!line)return nil;
-    if(EndsInNewline(prior))return line;
+static NSData *WithNewlineIfNeeded(BOOL endsInNewline,NSData *line){
+    if(!line)return nil;
+    if(endsInNewline)return line;
     NSMutableData *joined=[NSMutableData dataWithBytes:"\n" length:1];
     [joined appendData:line];return [joined copy];
 }
@@ -575,30 +1189,34 @@ SCTrashJournalTransaction *SCTrashJournalBeginOperation(NSString *planID,NSStrin
 static SCTrashJournalTransaction *SCTrashJournalBeginForPage(NSString *planID,NSString *path,NSString *page,NSDictionary *review,NSString **error){
     if(error)*error=nil;
     if(!JournalPage(page)||!JournalReviewValid(page,review)){if(error)*error=SCL(@"journal.invalid_target");return nil;}
-    if(!MaintainHistory([NSDate date],SCHistoryAutoRetentionEnabled()?SCHistoryDays():0,SCHistoryCapacity()-3*4097,NULL,error))return nil;
+    NSUInteger capacity=SCHistoryCapacity();
+    NSUInteger target=capacity>3*4097?capacity-3*4097:0;
+    if((SCHistoryAutoRetentionEnabled()||HistoryFileExceedsTarget(target))&&
+       !MaintainHistory([NSDate date],SCHistoryAutoRetentionEnabled()?SCHistoryDays():0,target,NULL,error))return nil;
     NSDictionary *pending=JournalRecord(NSUUID.UUID.UUIDString,planID,path,page,review,@"pending",0);
     NSData *line=JournalLine(pending);
     if(!line){if(error)*error=SCL(@"journal.invalid_target");return nil;}
     Store f;
     if(!OpenHistory(YES,YES,&f,error))return nil;
-    NSData *data=ReadHistoryData(f,NULL,error);
-    NSDictionary *parsed=ParseJournal(data);
-    if(!parsed){
+    NSUInteger priorLen=0,unresolved=0;BOOL endsNL=YES;struct stat beforeStat;
+    if(!EnsureJournalCache(f,&beforeStat,&priorLen,&endsNL,&unresolved,nil,NULL,NULL,NULL,error)){
         if(error)*error=SCL(@"journal.damaged");
         Close(f);return nil;
     }
-    if([parsed[@"unresolved"] count]){
+    if(unresolved){
         if(error)*error=SCL(@"journal.review_required");Close(f);return nil;
     }
     // Reserve enough bounded capacity for a terminal event and possible
     // acknowledgement before any file operation. No journal truncation.
-    NSData *boundedLine=WithLineBoundary(data,line);
+    NSData *boundedLine=WithNewlineIfNeeded(endsNL,line);
     struct stat pendingStat;
-    NSUInteger capacity=SCHistoryCapacity();
-    if(!boundedLine||boundedLine.length+2*4097>capacity||data.length>capacity-boundedLine.length-2*4097||
-        !JournalAppend(f,boundedLine)||fstat(f.file,&pendingStat)!=0){
+    if(!boundedLine||boundedLine.length+2*4097>capacity||priorLen>capacity-boundedLine.length-2*4097||
+        !JournalAppend(f,boundedLine)||fstat(f.file,&pendingStat)!=0||
+        pendingStat.st_size!=(off_t)(priorLen+boundedLine.length)){
+        InvalidateJournalCache();
         if(error)*error=SCL(@"journal.pending_failed");Close(f);return nil;
     }
+    AppendEntryToJournalCache(beforeStat,pendingStat,pending,boundedLine.length);
     SCTrashJournalTransaction *tx=[SCTrashJournalTransaction new];
     tx->_store=f;tx->_open=YES;tx->_pending=pending;tx->_pendingStat=pendingStat;
     return tx;
@@ -611,10 +1229,15 @@ BOOL SCTrashJournalFinish(SCTrashJournalTransaction *tx,NSString *outcome,uint64
         NSDictionary *prior=tx->_pending;
         NSDictionary *record=JournalRecord(prior[@"journalID"],prior[@"planID"],prior[@"path"],prior[@"page"],prior[@"review"],outcome,movedBytes);
         NSData *line=JournalTerminal(prior[@"page"],outcome)?JournalLine(record):nil;
-        struct stat current;NSData *data=ReadHistoryData(tx->_store,&current,error);
-        NSDictionary *parsed=ParseJournal(data);
-        BOOL ok=parsed&&HistoryStatMatches(current,tx->_pendingStat)&&EndsInNewline(data)&&[parsed[@"latest"][prior[@"journalID"]] isEqual:prior]&&
+        struct stat current,after;NSUInteger currentLen=0;BOOL endsNL=YES;NSDictionary *latestForID=nil;
+        BOOL haveJournal=EnsureJournalCache(tx->_store,&current,&currentLen,&endsNL,NULL,prior[@"journalID"],&latestForID,NULL,NULL,error);
+        BOOL ok=haveJournal&&HistoryStatMatches(current,tx->_pendingStat)&&endsNL&&[latestForID isEqual:prior]&&
           line&&JournalAppend(tx->_store,line);
+        if(ok&&fstat(tx->_store.file,&after)==0&&after.st_size==(off_t)(currentLen+line.length)){
+            AppendEntryToJournalCache(current,after,record,line.length);
+        }else{
+            InvalidateJournalCache();
+        }
         Close(tx->_store);tx->_open=NO;
         if(!ok&&error)*error=SCL(@"journal.finish_failed");
         return ok;
@@ -628,38 +1251,51 @@ BOOL SCTrashJournalAcknowledge(NSString *journalID,NSString *expectedOutcome,NSS
     Store f;if(!OpenHistory(YES,NO,&f,error)){
         if(error&&!*error)*error=SCL(@"journal.review_changed");return NO;
     }
-    NSData *data=ReadHistoryData(f,NULL,error);
-    NSDictionary *parsed=ParseJournal(data);
-    NSDictionary *record=parsed[@"latest"][journalID];
-    BOOL valid=parsed&&SCTrashJournalNeedsReview(record)&&[record[@"outcome"] isEqual:expectedOutcome];
+    NSUInteger priorLen=0;BOOL endsNL=YES;struct stat beforeStat;NSDictionary *record=nil;
+    BOOL haveJournal=EnsureJournalCache(f,&beforeStat,&priorLen,&endsNL,NULL,journalID,&record,NULL,NULL,error);
+    BOOL valid=haveJournal&&SCTrashJournalNeedsReview(record)&&[record[@"outcome"] isEqual:expectedOutcome];
     BOOL ok=NO;
     if(valid){
-        NSData *line=JournalLine(JournalRecord(journalID,record[@"planID"],record[@"path"],record[@"page"],record[@"review"],@"reviewed",0));
-        ok=JournalAppend(f,WithLineBoundary(data,line));
+        NSDictionary *ackRecord=JournalRecord(journalID,record[@"planID"],record[@"path"],record[@"page"],record[@"review"],@"reviewed",0);
+        NSData *line=JournalLine(ackRecord);
+        NSData *boundedLine=WithNewlineIfNeeded(endsNL,line);
+        ok=boundedLine&&JournalAppend(f,boundedLine);
+        struct stat after;
+        if(ok&&fstat(f.file,&after)==0&&after.st_size==(off_t)(priorLen+boundedLine.length)){
+            AppendEntryToJournalCache(beforeStat,after,ackRecord,boundedLine.length);
+        }else{
+            InvalidateJournalCache();
+        }
     }
     Close(f);
     if(!ok&&error)*error=SCL(valid?@"journal.finish_failed":@"journal.review_changed");
     return ok;
 }
-static NSDictionary *ReadJournal(NSString **error){
+static BOOL ReadJournalArrays(NSArray<NSDictionary *> **outDisplay,NSArray<NSDictionary *> **outUnresolved,NSString **error){
     if(error)*error=nil;
+    if(outDisplay)*outDisplay=nil;
+    if(outUnresolved)*outUnresolved=nil;
     NSString *openError=nil;Store f;
     if(!OpenHistory(NO,NO,&f,&openError)){
-        if(openError){if(error)*error=openError;return nil;}
-        return ParseJournal([NSData data]);
+        if(openError){if(error)*error=openError;return NO;}
+        if(outDisplay)*outDisplay=@[];
+        if(outUnresolved)*outUnresolved=@[];
+        return YES;
     }
-    NSData *data=ReadHistoryData(f,NULL,error);Close(f);
-    NSDictionary *parsed=ParseJournal(data);
-    if(!parsed&&error)*error=SCL(@"journal.damaged");
-    return parsed;
+    BOOL ok=EnsureJournalCache(f,NULL,NULL,NULL,NULL,nil,NULL,outDisplay,outUnresolved,error);
+    Close(f);
+    if(!ok&&error)*error=SCL(@"journal.damaged");
+    return ok;
 }
 NSArray<NSDictionary *> *SCTrashJournalUnresolved(NSString **error){
-    return ReadJournal(error)[@"unresolved"];
+    NSArray<NSDictionary *> *unresolved=nil;
+    return ReadJournalArrays(NULL,&unresolved,error)?unresolved:nil;
 }
 NSArray<NSDictionary *> *SCReadHistory(NSString **error){
     if(error)*error=nil;
     if(SCHistoryAutoRetentionEnabled()&&!MaintainHistory([NSDate date],SCHistoryDays(),SCHistoryLimit,NULL,error))return @[];
-    return ReadJournal(error)[@"display"]?:@[];
+    NSArray<NSDictionary *> *display=nil;
+    return ReadJournalArrays(&display,NULL,error)?(display?:@[]):@[];
 }
 
 static NSDate *HistoryDate(NSDictionary *record,NSISO8601DateFormatter *formatter){
@@ -923,6 +1559,65 @@ BOOL SCStorageTestJournalAllowsMove(NSData *data){
 BOOL SCStorageTestJournalAllowsClear(NSData *data){
     NSDictionary *parsed=ParseJournal(data);return parsed&&![parsed[@"unresolved"] count];
 }
+NSInteger SCStorageTestPendingRecovery(id currentList,NSData *stateDigest,id pendingRecord){
+    return ProtectionPendingDecision(currentList,stateDigest,pendingRecord);
+}
+BOOL SCStorageTestAcquireFlock(int fd,BOOL exclusive,int *outErrno){
+    return AcquireFlock(fd,exclusive?LOCK_EX:LOCK_SH,outErrno);
+}
+NSArray<NSString *> *SCStorageTestProtectionTransaction(
+    NSString *directory,
+    NSMutableDictionary *prefsState,
+    NSArray<NSString *> *replacement,
+    BOOL saving,
+    SCStorageTestProtectionFault fault)
+{
+    if(![directory isKindOfClass:NSString.class]||!directory.length||[directory isEqual:@"/"]||
+       ![prefsState isKindOfClass:NSMutableDictionary.class]){
+        return nil;
+    }
+    Store store={-1,-1,-1,-1,-1,-1,-1,"Protections.lock"};
+    store.data=open(directory.fileSystemRepresentation,flags);
+    if(store.data<0)return nil;
+    struct stat fixture;
+    if(lstat(directory.fileSystemRepresentation,&fixture)!=0||!DirOK(store.data,getuid(),YES)){
+        Close(store);return nil;
+    }
+    store.file=openat(store.data,store.name,O_RDWR|O_CREAT|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC,0600);
+    if(!FileOK(store)||flock(store.file,LOCK_EX|LOCK_NB)!=0){
+        Close(store);return nil;
+    }
+    NSArray *result=ProtectionTransactionWithStore(
+        store, replacement, saving, nil, YES, NULL,
+        ^id{
+            return prefsState[@"protections"];
+        },
+        ^BOOL(NSArray *initial){
+            prefsState[@"protections"]=initial;
+            return YES;
+        },
+        ^BOOL(NSArray *nextList, NSDictionary *ruleSet, BOOL *attemptedMutation){
+            (void)ruleSet;
+            if(attemptedMutation)*attemptedMutation=NO;
+            if(fault==SCStorageTestProtectionFaultBeforePrefs)return NO;
+            if(attemptedMutation)*attemptedMutation=YES;
+            if(fault==SCStorageTestProtectionFaultPrefsSyncNoMutate)return NO;
+            prefsState[@"protections"]=[nextList copy];
+            if(fault==SCStorageTestProtectionFaultPrefsSyncAfterMutate)return NO;
+            return YES;
+        },
+        ^{},
+        ^BOOL(Store s, NSData *digest, struct stat *outStat){
+            if(fault==SCStorageTestProtectionFaultWriteMarker)return NO;
+            return WriteAtomicMarkerForStore(s,digest,outStat,YES);
+        },
+        ^BOOL(Store s){
+            if(fault==SCStorageTestProtectionFaultRemovePending)return NO;
+            return RemovePendingProtectionForStore(s,YES);
+        });
+    Close(store);
+    return result;
+}
 #endif
 BOOL SCClearHistory(NSString **error){
     if(error)*error=nil;
@@ -931,13 +1626,15 @@ BOOL SCClearHistory(NSString **error){
     if(!OpenHistory(YES,NO,&f,&openError)){if(error)*error=openError;return openError==nil;}
     // No directory unlink and no external path. Only the already-open,
     // validated, locked regular history inode may be truncated explicitly.
-    NSData *data=ReadHistoryData(f,NULL,error);NSDictionary *parsed=ParseJournal(data);
-    if(!parsed||[parsed[@"unresolved"] count]){
-        if(error)*error=SCL(parsed?@"journal.review_required":@"journal.damaged");
+    NSUInteger unresolved=0;
+    BOOL haveJournal=EnsureJournalCache(f,NULL,NULL,NULL,&unresolved,nil,NULL,NULL,NULL,error);
+    if(!haveJournal||unresolved){
+        if(error)*error=SCL(haveJournal?@"journal.review_required":@"journal.damaged");
         Close(f);return NO;
     }
     BOOL ok=FileOK(f)&&ChainOK(f,SCCurrentHome())&&ftruncate(f.file,0)==0&&
         fsync(f.file)==0&&FileOK(f)&&ChainOK(f,SCCurrentHome());
+    InvalidateJournalCache();
     Close(f);if(!ok&&error)*error=SCL(@"history.maintenance_uncertain");return ok;
 }
 static BOOL MaintainHistory(NSDate *now,NSUInteger days,NSUInteger target,NSUInteger *removed,NSString **error){
@@ -947,7 +1644,7 @@ static BOOL MaintainHistory(NSDate *now,NSUInteger days,NSUInteger target,NSUInt
     struct stat before,after;
     NSData *data=ReadHistoryData(f,&before,error);NSUInteger count=0;
     NSData *next=data?PruneHistoryData(data,now,days,target,&count):nil;
-    if(!next){Close(f);if(error&&!*error)*error=SCL(@"history.prune_invalid");return NO;}
+    if(!next){InvalidateJournalCache();Close(f);if(error&&!*error)*error=SCL(@"history.prune_invalid");return NO;}
     if(!count){Close(f);return YES;}
     NSString *temporary=[NSString stringWithFormat:@".history-%@.tmp",NSUUID.UUID.UUIDString];
     const char *tempName=temporary.fileSystemRepresentation;
@@ -975,6 +1672,7 @@ static BOOL MaintainHistory(NSDate *now,NSUInteger days,NSUInteger target,NSUInt
         }
         if(close(replacement)!=0)ok=NO;
     }
+    InvalidateJournalCache();
     Close(f);
     if(!ok&&error)*error=renamed?SCL(@"history.maintenance_uncertain"):SCL(@"history.prune_preserved");
     if(ok&&removed)*removed=count;

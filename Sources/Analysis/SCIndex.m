@@ -81,10 +81,12 @@ static NSString *Category(NSString *path){
 }
 static NSArray *Page(sqlite3 *db,NSUInteger offset,NSString *query){
     sqlite3_stmt *stmt=NULL; NSMutableArray *rows=[NSMutableArray array];
-    const char *sql="SELECT path,bytes,allocated,modified,device,inode FROM files WHERE instr(lower(path),lower(?))>0 ORDER BY bytes DESC,path LIMIT 200 OFFSET ?";
+    const char *sql=query.length
+        ?"SELECT path,bytes,allocated,modified,device,inode FROM files WHERE instr(lower(path),lower(?))>0 ORDER BY bytes DESC,path LIMIT 200 OFFSET ?"
+        :"SELECT path, bytes, allocated, modified, device, inode FROM files ORDER BY bytes DESC, path LIMIT 200 OFFSET ?";
     BOOL ok=sqlite3_prepare_v2(db,sql,-1,&stmt,NULL)==SQLITE_OK&&
-        sqlite3_bind_text(stmt,1,(query?:@"").UTF8String,-1,SQLITE_TRANSIENT)==SQLITE_OK&&
-        sqlite3_bind_int64(stmt,2,(sqlite3_int64)MIN(offset,(NSUInteger)INT64_MAX))==SQLITE_OK;
+        (!query.length||sqlite3_bind_text(stmt,1,query.UTF8String,-1,SQLITE_TRANSIENT)==SQLITE_OK)&&
+        sqlite3_bind_int64(stmt,query.length?2:1,(sqlite3_int64)MIN(offset,(NSUInteger)INT64_MAX))==SQLITE_OK;
     int step=SQLITE_ERROR;
     while(ok&&(step=sqlite3_step(stmt))==SQLITE_ROW){
         const char *raw=(const char *)sqlite3_column_text(stmt,0); NSString *path=raw?[NSString stringWithUTF8String:raw]:nil;
@@ -322,6 +324,14 @@ NSArray *SCIndexScanWithStatus(NSURL *directory,SCCancellationToken *token,NSArr
         SCTestUsedIncremental=(changed!=nil);
 #endif
         NSArray *folders=changed?:@[directory.path];
+        // During an incremental pass, buffer issue diagnostics so a fallback
+        // to full rebuild does not report the same unavailable paths twice.
+        NSMutableArray<NSString *> *bufferedIssues=changed?[NSMutableArray array]:nil;
+        void (^reportIssue)(NSString *)=^(NSString *message){
+            if(!message)return;
+            if(bufferedIssues)[bufferedIssues addObject:message];
+            else if(issue)issue(message);
+        };
         // SQLite mutates these files while the index is being built. Never
         // include the database or its transient sidecars in its own snapshot.
         const char *dbFilename=sqlite3_db_filename(db,"main");
@@ -346,7 +356,7 @@ NSArray *SCIndexScanWithStatus(NSURL *directory,SCCancellationToken *token,NSArr
             sqlite3_finalize(remove);
             if(!ok)break;
         }
-        NSDirectoryEnumerator *enumerator=[NSFileManager.defaultManager enumeratorAtURL:[NSURL fileURLWithPath:folder isDirectory:YES] includingPropertiesForKeys:@[NSURLIsUbiquitousItemKey] options:0 errorHandler:^BOOL(NSURL *url,NSError *error){unavailable++;issue([NSString stringWithFormat:@"%@: %@",url.path,error.localizedDescription]);return YES;}];
+        NSDirectoryEnumerator *enumerator=[NSFileManager.defaultManager enumeratorAtURL:[NSURL fileURLWithPath:folder isDirectory:YES] includingPropertiesForKeys:@[NSURLIsUbiquitousItemKey] options:0 errorHandler:^BOOL(NSURL *url,NSError *error){unavailable++;reportIssue([NSString stringWithFormat:@"%@: %@",url.path,error.localizedDescription]);return YES;}];
         if(!enumerator)ok=NO;
         NSMutableSet *devices=[NSMutableSet setWithObject:@(root.st_dev)];
         BOOL volumeRoot=[directory.path isEqualToString:@"/"];
@@ -363,7 +373,7 @@ NSArray *SCIndexScanWithStatus(NSURL *directory,SCCancellationToken *token,NSArr
             if(volumeRoot&&[@[@"/System/Volumes",@"/dev",@"/net",@"/Network",@"/Volumes"] containsObject:url.path]){
                 excluded++;[enumerator skipDescendants];continue;
             }
-            if(lstat(url.path.fileSystemRepresentation,&st)!=0){unavailable++;issue([NSString stringWithFormat:SCBilingual(@"无法读取：%@",@"Could not read: %@"),url.path]);continue;}
+            if(lstat(url.path.fileSystemRepresentation,&st)!=0){unavailable++;reportIssue([NSString stringWithFormat:SCBilingual(@"无法读取：%@",@"Could not read: %@"),url.path]);continue;}
             if(![devices containsObject:@(st.st_dev)]){
                 NSNumber *internal=nil;
                 BOOL topLevel=volumeRoot && [url.path.stringByDeletingLastPathComponent isEqualToString:@"/"];
@@ -391,7 +401,7 @@ NSArray *SCIndexScanWithStatus(NSURL *directory,SCCancellationToken *token,NSArr
             }
             if(S_ISDIR(st.st_mode)&&access(url.path.fileSystemRepresentation,R_OK|X_OK)){
                 unavailable++;[enumerator skipDescendants];
-                issue([NSString stringWithFormat:SCBilingual(@"无法读取：%@",@"Could not read: %@"),url.path]);continue;
+                reportIssue([NSString stringWithFormat:SCBilingual(@"无法读取：%@",@"Could not read: %@"),url.path]);continue;
             }
             if(!S_ISREG(st.st_mode))continue;
             if(st.st_size<0||st.st_blocks<0||st.st_blocks>INT64_MAX/512){unavailable++;continue;}
@@ -409,9 +419,14 @@ NSArray *SCIndexScanWithStatus(NSURL *directory,SCCancellationToken *token,NSArr
         // even an entry outside the watch root. Rebuild instead of retaining
         // any old row. Future scans with hardlinks also rebuild.
         if(changed&&(foundHardlinks||unavailable||excluded)&&ok&&!token.cancelled){
+            [bufferedIssues removeAllObjects];
             sqlite3_exec(db,"ROLLBACK",NULL,NULL,NULL);
             sqlite3_close(db);watch.generation=nil;
             return SCIndexScanWithStatus(directory,token,protections,status,issue);
+        }
+        if(bufferedIssues){
+            if(issue)for(NSString *msg in bufferedIssues)issue(msg);
+            bufferedIssues=nil;
         }
         struct stat finalRoot;struct statfs finalFS;
         if(lstat(directory.path.fileSystemRepresentation,&finalRoot)||statfs(directory.path.fileSystemRepresentation,&finalFS)||

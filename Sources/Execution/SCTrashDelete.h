@@ -1,4 +1,5 @@
 #import <AppKit/AppKit.h>
+@class SCCancellationToken;
 typedef NS_ENUM(NSUInteger,SCTrashDeletionScope){
     SCTrashDeletionSelected,SCTrashDeletionFiltered,SCTrashDeletionVolume,SCTrashDeletionAll
 };
@@ -9,3 +10,4 @@ FOUNDATION_EXPORT NSArray *SCTrashDeletionRows(SCTrashDeletionScope scope,NSArra
 FOUNDATION_EXPORT void SCConfirmPermanentDeletion(NSWindow *parent,NSArray *rows,
     SCTrashDeletionScope scope,void (^refresh)(void));
 FOUNDATION_EXPORT int SCTrashInteractive(NSArray *rows,NSArray *policy,BOOL preview);
+FOUNDATION_EXPORT int SCTrashInteractiveWithToken(NSArray *rows,NSArray *policy,BOOL preview,SCCancellationToken *token);

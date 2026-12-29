@@ -69,6 +69,23 @@ int main(void){@autoreleasepool{
     int saved=dup(STDIN_FILENO),fds[2];assert(saved>=0&&!pipe(fds));
     assert(write(fds[1],"REVIEW\nDELETE\n",14)==14);close(fds[1]);assert(dup2(fds[0],STDIN_FILENO)>=0);close(fds[0]);
     assert(SCTrashInteractive(@[],@[],NO)==2);assert(dup2(saved,STDIN_FILENO)>=0);close(saved);
+    // Cooperative cancellation must stop both interactive preview and execution
+    // before deleting any fixture file.
+    assert(SCTrashInteractiveWithToken(@[Row(other)],@[],YES,token)==130);
+    NSString *cancelTarget=[FixtureRoot stringByAppendingPathComponent:@"cancel-keep.txt"];
+    assert([fm createFileAtPath:cancelTarget contents:[@"keep" dataUsingEncoding:NSUTF8StringEncoding] attributes:nil]);
+    SCCancellationToken *liveToken=[SCCancellationToken new];
+    NSDictionary *cancelRow=Row(cancelTarget);
+    NSArray *cancelItems=ManifestForRow(cancelRow,@[],liveToken);
+    assert(cancelItems.count==1);
+    NSArray *cancelPlans=@[@{@"row":cancelRow,@"items":cancelItems}];
+    SCCancellationToken *cancelled=[SCCancellationToken new];
+    [cancelled cancel];
+    BOOL cancelSuccess=YES;
+    NSString *cancelResult=Execute(cancelPlans,@[],@[@1,@2],cancelled,&cancelSuccess);
+    assert(cancelResult.length>0);
+    assert(!cancelSuccess);
+    assert([fm fileExistsAtPath:cancelTarget]);
     [NSApplication sharedApplication];
     for(NSUInteger scope=SCTrashDeletionSelected;scope<=SCTrashDeletionAll;scope++){
         NSAlert *review=ReviewAlert(@[],@[a],(SCTrashDeletionScope)scope),*final=FinalAlert((SCTrashDeletionScope)scope);

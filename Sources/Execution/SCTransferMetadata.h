@@ -8,6 +8,7 @@
 #import <CommonCrypto/CommonDigest.h>
 #include <sys/stat.h>
 #include <sys/mount.h>
+#include <sys/resource.h>
 #include <sys/xattr.h>
 #include <sys/acl.h>
 #include <sys/attr.h>
@@ -132,26 +133,50 @@ typedef BOOL (^SCTransferItemAllowed)(NSString *relative);
 typedef struct {NSUInteger items;uint64_t bytes;} SCTransferBudget;
 static inline BOOL SCTransferCancelRequested(SCTransferCancel stop){return stop&&stop();}
 static inline BOOL SCTransferSameObject(struct stat a,struct stat b){return a.st_dev==b.st_dev&&a.st_ino==b.st_ino&&a.st_uid==b.st_uid;}
+static inline NSUInteger SCTransferDepthLimit(NSUInteger fdsPerLevel,NSUInteger hardCap){
+    struct rlimit rl;
+    if(getrlimit(RLIMIT_NOFILE,&rl)!=0)return MIN(hardCap,(NSUInteger)64);
+    rlim_t avail=rl.rlim_cur>64?rl.rlim_cur-48:16;
+    if(fdsPerLevel==0)fdsPerLevel=1;
+    rlim_t dynamic=avail/fdsPerLevel;
+    if(dynamic<1)dynamic=1;
+    return dynamic<(rlim_t)hardCap?(NSUInteger)dynamic:hardCap;
+}
 static inline BOOL SCTransferCopyFileBytes(int source,int target,off_t size,SCTransferCancel stop){
-    unsigned char *a=malloc(131072),*b=malloc(131072);
-    if(!a||!b){free(a);free(b);return NO;}
+    const size_t bufSize=131072;
+    unsigned char *buf=malloc(bufSize);
+    if(!buf)return NO;
+    CC_SHA256_CTX srcCtx,dstCtx;
+    CC_SHA256_Init(&srcCtx);
+    CC_SHA256_Init(&dstCtx);
     off_t offset=0;BOOL ok=size>=0;
     while(ok&&offset<size&&!SCTransferCancelRequested(stop)){
-        size_t ask=(size_t)MIN((off_t)131072,size-offset),x=0,y=0;
-        while(x<ask){ssize_t n=pread(source,a+x,ask-x,offset+(off_t)x);if(n<0&&errno==EINTR)continue;if(n<=0){ok=NO;break;}x+=(size_t)n;}
-        while(ok&&y<ask){ssize_t n=pwrite(target,a+y,ask-y,offset+(off_t)y);if(n<0&&errno==EINTR)continue;if(n<=0){ok=NO;break;}y+=(size_t)n;}
+        size_t ask=(size_t)MIN((off_t)bufSize,size-offset),x=0,y=0;
+        while(x<ask){ssize_t n=pread(source,buf+x,ask-x,offset+(off_t)x);if(n<0&&errno==EINTR)continue;if(n<=0){ok=NO;break;}x+=(size_t)n;}
+        if(ok)CC_SHA256_Update(&srcCtx,buf,(CC_LONG)x);
+        while(ok&&y<ask){ssize_t n=pwrite(target,buf+y,ask-y,offset+(off_t)y);if(n<0&&errno==EINTR)continue;if(n<=0){ok=NO;break;}y+=(size_t)n;}
         offset+=(off_t)x;
     }
+    unsigned char srcDigest[CC_SHA256_DIGEST_LENGTH],dstDigest[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256_Final(srcDigest,&srcCtx);
     ok=ok&&offset==size&&!SCTransferCancelRequested(stop)&&fsync(target)==0;
     offset=0;
     while(ok&&offset<size&&!SCTransferCancelRequested(stop)){
-        size_t ask=(size_t)MIN((off_t)131072,size-offset),x=0,y=0;
-        while(x<ask){ssize_t n=pread(source,a+x,ask-x,offset+(off_t)x);if(n<0&&errno==EINTR)continue;if(n<=0){ok=NO;break;}x+=(size_t)n;}
-        while(ok&&y<ask){ssize_t n=pread(target,b+y,ask-y,offset+(off_t)y);if(n<0&&errno==EINTR)continue;if(n<=0){ok=NO;break;}y+=(size_t)n;}
-        ok=ok&&x==y&&!memcmp(a,b,x);offset+=(off_t)x;
+        size_t ask=(size_t)MIN((off_t)bufSize,size-offset),y=0;
+        while(y<ask){ssize_t n=pread(target,buf+y,ask-y,offset+(off_t)y);if(n<0&&errno==EINTR)continue;if(n<=0){ok=NO;break;}y+=(size_t)n;}
+        if(ok)CC_SHA256_Update(&dstCtx,buf,(CC_LONG)y);
+        offset+=(off_t)y;
     }
-    struct stat last;ok=ok&&offset==size&&!SCTransferCancelRequested(stop)&&fstat(target,&last)==0&&last.st_size==size;
-    memset(a,0,131072);memset(b,0,131072);free(a);free(b);return ok;
+    CC_SHA256_Final(dstDigest,&dstCtx);
+    unsigned char trailing=0;ssize_t extra=0;
+    if(ok){do{extra=pread(target,&trailing,1,size);}while(extra<0&&errno==EINTR);}
+    struct stat last;
+    ok=ok&&offset==size&&extra==0&&!SCTransferCancelRequested(stop)&&
+        fstat(target,&last)==0&&last.st_size==size&&
+        memcmp(srcDigest,dstDigest,CC_SHA256_DIGEST_LENGTH)==0;
+    memset(buf,0,bufSize);free(buf);
+    memset(srcDigest,0,sizeof srcDigest);memset(dstDigest,0,sizeof dstDigest);
+    return ok;
 }
 static inline BOOL SCTransferValidLeaf(const char *name){
     return name&&*name&&!strchr(name,'/')&&strcmp(name,".")&&strcmp(name,"..");
@@ -159,7 +184,7 @@ static inline BOOL SCTransferValidLeaf(const char *name){
 static inline BOOL SCTransferCopyAt(int source,const char *name,int target,const char *newName,
                                    struct stat expected,dev_t sourceDev,dev_t targetDev,
                                    NSUInteger depth,SCTransferBudget *budget,SCTransferCancel stop,NSString *relative,SCTransferItemAllowed allowed){
-    if(!SCTransferValidLeaf(name)||!SCTransferValidLeaf(newName)||!budget||depth>128||
+    if(!SCTransferValidLeaf(name)||!SCTransferValidLeaf(newName)||!budget||depth>SCTransferDepthLimit(2,128)||
        budget->items>=100000||SCTransferCancelRequested(stop)||(allowed&&!allowed(relative))||expected.st_dev!=sourceDev||
        expected.st_uid!=getuid()||expected.st_flags||expected.st_mode&07000||
        (!S_ISDIR(expected.st_mode)&&(!S_ISREG(expected.st_mode)||expected.st_nlink!=1)))return NO;
@@ -183,16 +208,27 @@ static inline BOOL SCTransferCopyAt(int source,const char *name,int target,const
         DIR *stream=NULL;
         if(fresh>=0&&fstat(fresh,&streamState)==0&&SCTransferSameObject(streamState,old))stream=fdopendir(fresh);
         if(!stream){if(fresh>=0)close(fresh);ok=NO;}
+        NSMutableArray<NSString *> *childNames=stream?[NSMutableArray array]:nil;
         while(stream&&ok){
             if(SCTransferCancelRequested(stop)){ok=NO;break;}
             errno=0;struct dirent *e=readdir(stream);if(!e){if(errno)ok=NO;break;}
             if(!strcmp(e->d_name,".")||!strcmp(e->d_name,".."))continue;
-            struct stat child;NSString *leaf=[[NSString alloc]initWithUTF8String:e->d_name];
-            NSString *childRelative=relative.length?[relative stringByAppendingPathComponent:leaf?:@""]:leaf;
-            if(!leaf||!childRelative||fstatat(in,e->d_name,&child,AT_SYMLINK_NOFOLLOW)||
-               !SCTransferCopyAt(in,e->d_name,out,e->d_name,child,sourceDev,targetDev,depth+1,budget,stop,childRelative,allowed)){ok=NO;break;}
+            NSString *leaf=[[NSString alloc]initWithUTF8String:e->d_name];
+            if(!leaf||!leaf.length||!leaf.fileSystemRepresentation||strcmp(leaf.fileSystemRepresentation,e->d_name)!=0){ok=NO;break;}
+            if(childNames.count>=100000||budget->items>100000-childNames.count){ok=NO;break;}
+            [childNames addObject:leaf];
         }
         if(stream&&closedir(stream))ok=NO;
+        if(ok){
+            for(NSString *leaf in childNames){
+                if(SCTransferCancelRequested(stop)){ok=NO;break;}
+                const char *cname=leaf.fileSystemRepresentation;
+                struct stat child;
+                NSString *childRelative=relative.length?[relative stringByAppendingPathComponent:leaf]:leaf;
+                if(!cname||!childRelative||fstatat(in,cname,&child,AT_SYMLINK_NOFOLLOW)||
+                   !SCTransferCopyAt(in,cname,out,cname,child,sourceDev,targetDev,depth+1,budget,stop,childRelative,allowed)){ok=NO;break;}
+            }
+        }
     }else if(ok)ok=SCTransferCopyFileBytes(in,out,expected.st_size,stop);
     ok=ok&&!SCTransferCancelRequested(stop)&&(!allowed||allowed(relative))&&SCTransferApplyMetadata(in,out,expected)&&
         fstatat(source,name,&now,AT_SYMLINK_NOFOLLOW)==0&&SCTransferStableStat(now,expected)&&

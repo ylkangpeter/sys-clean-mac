@@ -1,4 +1,5 @@
 #import "SCDeveloperResources.h"
+FOUNDATION_EXPORT NSTimeInterval SCTestDockerRequestTimeout(NSString *method, NSString *endpoint);
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -138,6 +139,13 @@ int main(void){@autoreleasepool{
     if(deps.count==4){CHECK([deps[1][@"parent"] isEqual:parent]);CHECK([deps[1][@"external"] boolValue]);CHECK([deps[3][@"parent"] isEqual:snap]);CHECK([deps[3][@"id"] isEqual:child]);}
     CHECK(!SCTestVBoxDependencies([@"<!DOCTYPE VirtualBox [<!ENTITY test SYSTEM 'file:///not-read'>]><VirtualBox>&test;</VirtualBox>" dataUsingEncoding:NSUTF8StringEncoding]));
     CHECK(!SCTestVBoxDependencies([@"<Other/>" dataUsingEncoding:NSUTF8StringEncoding]));
+    CHECK(SCTestDockerRequestTimeout(@"GET",@"/system/df")==20.0);
+    CHECK(SCTestDockerRequestTimeout(@"GET",@"/containers/json?all=1&size=1")==20.0);
+    CHECK(SCTestDockerRequestTimeout(@"GET",@"/images/json?all=1")==20.0);
+    CHECK(SCTestDockerRequestTimeout(@"DELETE",@"/containers/abc?force=0&v=0&link=0")==15.0);
+    CHECK(SCTestDockerRequestTimeout(@"GET",@"/info")==5.0);
+    CHECK(SCTestDockerRequestTimeout(@"GET",@"/volumes")==5.0);
+    CHECK(SCTestDockerRequestTimeout(@"GET",@"/networks")==5.0);
     failures+=SocketTests();
     printf("SCDeveloperResourcesTests: %d failures. Local socket inodes only in a private synthetic fixture; no Docker Engine, network, external application or DELETE used.\n",failures);return failures?1:0;
 }}

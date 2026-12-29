@@ -74,5 +74,21 @@ FOUNDATION_EXPORT NSData * _Nullable SCStorageTestLimitData(NSData *data, NSDate
 FOUNDATION_EXPORT NSArray<NSDictionary *> * _Nullable SCStorageTestHistoryDisplay(NSData *data);
 FOUNDATION_EXPORT BOOL SCStorageTestJournalAllowsMove(NSData *data);
 FOUNDATION_EXPORT BOOL SCStorageTestJournalAllowsClear(NSData *data);
+FOUNDATION_EXPORT NSInteger SCStorageTestPendingRecovery(id _Nullable currentList, NSData *stateDigest, id _Nullable pendingRecord);
+FOUNDATION_EXPORT BOOL SCStorageTestAcquireFlock(int fd, BOOL exclusive, int * _Nullable outErrno);
+typedef NS_ENUM(NSInteger, SCStorageTestProtectionFault) {
+    SCStorageTestProtectionFaultNone = 0,
+    SCStorageTestProtectionFaultBeforePrefs = 1,
+    SCStorageTestProtectionFaultPrefsSyncAfterMutate = 2,
+    SCStorageTestProtectionFaultPrefsSyncNoMutate = 3,
+    SCStorageTestProtectionFaultWriteMarker = 4,
+    SCStorageTestProtectionFaultRemovePending = 5,
+};
+FOUNDATION_EXPORT NSArray<NSString *> * _Nullable SCStorageTestProtectionTransaction(
+    NSString *directory,
+    NSMutableDictionary *prefsState,
+    NSArray<NSString *> * _Nullable replacement,
+    BOOL saving,
+    SCStorageTestProtectionFault fault);
 #endif
 NS_ASSUME_NONNULL_END
