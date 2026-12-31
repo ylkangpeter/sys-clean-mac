@@ -3,6 +3,7 @@
 #import "SCStorageWindowController.h"
 #import "SCIndex.h"
 #import "SCLanguage.h"
+#import "SCThresholdSettingsView.h"
 #include <assert.h>
 #include <stdlib.h>
 #include <string.h>
@@ -44,6 +45,19 @@ static NSArray *FixtureIndexScan(NSURL *directory,SCCancellationToken *token,NSA
 #undef SCIndexScanWithStatus
 #undef SCIndexQuery
 #undef SCReadHistory
+
+static void TestThresholdValidation(void){
+    SCThresholdSettingsView *view=[[SCThresholdSettingsView alloc]initWithFrame:NSMakeRect(0,0,500,150)];
+    [view setLargeMiB:100 duplicateMiB:1];
+    NSTextField *large=[view valueForKey:@"largeField"];
+    NSTextField *duplicate=[view valueForKey:@"duplicateField"];
+    __block BOOL saved=NO;
+    view.valuesSaved=^(NSInteger largeMiB,NSInteger duplicateMiB){(void)largeMiB;(void)duplicateMiB;saved=YES;};
+    large.stringValue=@"101";duplicate.stringValue=@"0";
+    [view save:nil];assert(!saved);
+    duplicate.stringValue=@"1.5";
+    [view save:nil];assert(!saved);
+}
 
 static BOOL PrimaryVisible(NSBitmapImageRep *bm,NSView *root,NSTextField *heading,BOOL dark){
     if(!bm||bm.pixelsWide<900||bm.pixelsHigh<450)return NO;
@@ -92,7 +106,7 @@ static void CapturePrimarySamples(SCMainWindowController *controller){
     NSString *original=SCLanguagePreference();
     for(NSString *lang in @[SCLanguageEnglish,SCLanguageChinese]){
         assert(SCSetLanguagePreference(lang));
-        [controller.sidebar selectRowIndexes:[NSIndexSet indexSetWithIndex:[Pages() indexOfObject:@"系统清理"]] byExtendingSelection:NO];
+        [controller selectNavigationPage:@"系统清理"];
         controller.page=@"系统清理";[controller loadPage];
         controller.rows=@[
           @{@"name":@"sample-large.zip",@"path":@"/example/Downloads/sample-large.zip",@"category":@"个人文件",@"bytes":@237654321,@"allocated":@237654321,@"risk":@"需核对",@"status":@"手动选择",@"preview":@YES,@"id":@"sample-1"},
@@ -132,6 +146,38 @@ static BOOL WaitForIndexUI(BOOL (^condition)(void)){
     while(!condition()&&deadline.timeIntervalSinceNow>0)
         [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.02]];
     return condition();
+}
+static void TestResultOutline(SCMainWindowController *controller){
+    controller.page=@"重复文件";[controller loadPage];
+    controller.rows=@[
+        @{@"name":@"one",@"category":@"copies",@"duplicateGroup":@"group",@"id":@"one",@"bytes":@10,@"preview":@YES},
+        @{@"name":@"two",@"category":@"copies",@"duplicateGroup":@"group",@"id":@"two",@"bytes":@10,@"preview":@YES},
+        @{@"name":@"three",@"category":@"copies",@"duplicateGroup":@"group",@"id":@"three",@"bytes":@10,@"preview":@YES}];
+    [controller filter:nil];
+    assert([controller.table isKindOfClass:NSOutlineView.class]);
+    assert(!controller.batchBar.hidden&&controller.batchSummary.stringValue.length);
+    assert(controller.table.indentationPerLevel>=18&&controller.resultRoots.count==1);
+    id group=controller.resultRoots.firstObject;
+    assert([controller.table isItemExpanded:group]&&controller.table.numberOfRows==4);
+    NSTableColumn *nameColumn=[controller.table tableColumnWithIdentifier:@"name"];
+    NSString *groupTitle=[controller tableView:controller.table objectValueForTableColumn:nameColumn row:0];
+    assert([groupTitle isEqual:@"group (3)"]);
+    assert([controller.table levelForRow:1]>[controller.table levelForRow:0]);
+    assert([[controller resultAtRow:1][@"id"] isEqual:@"one"]);
+    [controller.table selectRowIndexes:[NSIndexSet indexSetWithIndex:1] byExtendingSelection:NO];
+    controller.details.string=@"sentinel";
+    [controller outlineViewSelectionDidChange:[NSNotification notificationWithName:NSOutlineViewSelectionDidChangeNotification object:controller.table]];
+    assert([controller.details.string containsString:@"one"]);
+    [controller.table collapseItem:group];assert(controller.table.numberOfRows==1);
+    [controller.table expandItem:group];assert(controller.table.numberOfRows==4);
+    NSInteger column=[controller.table columnWithIdentifier:@"pick"];
+    NSTableCellView *cell=[controller.table viewAtColumn:column row:0 makeIfNecessary:YES];
+    NSButton *button=(NSButton *)cell.subviews.firstObject;
+    assert([button isKindOfClass:NSButton.class]);button.state=NSControlStateValueOn;
+    [controller resultCheckboxChanged:button];assert(controller.selection.count==2);
+    cell=[controller.table viewAtColumn:column row:0 makeIfNecessary:YES];
+    button=(NSButton *)cell.subviews.firstObject;button.state=NSControlStateValueOff;
+    [controller resultCheckboxChanged:button];assert(controller.selection.count==0);
 }
 static void TestIndexPaging(SCMainWindowController *controller){
     NSString *before=SCLanguagePreference();
@@ -173,25 +219,52 @@ static void TestIndexPaging(SCMainWindowController *controller){
 }
 int main(void){@autoreleasepool{
     [NSApplication sharedApplication];
+    TestThresholdValidation();
     SCMainWindowController *controller=[SCMainWindowController new];
     NSWindow *window=controller.window;
     assert(window&&controller.table.accessibilityLabel.length&&controller.search.accessibilityLabel.length);
+    assert(NavigationGroups().count==4);
+    NSUInteger expandedCount=[controller navigationRows].count;
+    assert(![controller tableView:controller.sidebar shouldSelectRow:0]);
+    assert([controller navigationRows].count<expandedCount);
+    assert(![controller tableView:controller.sidebar shouldSelectRow:0]);
+    assert([controller navigationRows].count==expandedCount);
+    BOOL collapsed=controller.sidebarCollapsed;
+    [controller toggleSidebar:nil];
+    assert(controller.sidebarCollapsed!=collapsed);
+    assert(fabs(controller.sidebarBackground.frame.size.width-(controller.sidebarCollapsed?64:208))<1);
+    if(controller.sidebarCollapsed){
+        assert([[controller.language itemAtIndex:0].title isEqual:SCBilingual(@"自动",@"Auto")]);
+        assert([[controller.language itemAtIndex:2].title isEqual:@"EN"]);
+    }
+    [controller toggleSidebar:nil];controller.sidebarManuallyToggled=NO;
+    assert(controller.overviewMetrics.count==3);
+    [controller showWindow:nil];TestResultOutline(controller);
     for(NSString *top in Pages())for(NSString *page in Sections(top))@autoreleasepool{
         controller.page=page;[controller loadPage];
         assert([controller.heading.stringValue isEqual:SCText(page)]);
         assert(controller.section.indexOfSelectedItem==(NSInteger)[Sections(page) indexOfObject:page]);
         assert(!controller.selection.count&&!controller.preview.enabled&&!controller.search.stringValue.length);
         assert(controller.next.hidden==![page isEqual:@"全盘索引"]);
-        assert(controller.language.hidden==![page isEqual:@"设置"]);
-        if([page isEqual:@"设置"]||[page isEqual:@"历史记录"])assert(controller.rows.count==1);
+        assert(!controller.language.hidden&&controller.language.superview==controller.sidebarBackground);
+        if([page isEqual:@"概览"])assert(controller.search.hidden);
+        if([page isEqual:@"设置"]||[page isEqual:@"历史记录"])
+            assert(WaitForIndexUI(^BOOL{return controller.rows.count==1;}));
         for(NSValue *size in @[[NSValue valueWithSize:window.minSize],[NSValue valueWithSize:NSMakeSize(1320,840)]]){
             [window setFrame:(NSRect){NSZeroPoint,size.sizeValue} display:NO];
             [window.contentView layoutSubtreeIfNeeded];
             assert(controller.table.enclosingScrollView.frame.size.height>0);
-            assert(controller.sidebar.enclosingScrollView.frame.size.width<=200);
+            assert(controller.sidebar.enclosingScrollView.frame.size.width<=208);
             assert(controller.table.enclosingScrollView.frame.size.width>=window.contentView.bounds.size.width-250);
-            assert(controller.search.frame.size.width>0);
-            assert(!NSIntersectsRect(controller.search.frame,controller.table.enclosingScrollView.frame));
+            if(!controller.search.hidden){
+                assert(controller.search.frame.size.width>0);
+                assert(!NSIntersectsRect(controller.search.frame,controller.table.enclosingScrollView.frame));
+            }
+            [(SCAdaptiveOutlineView *)controller.table sc_fitColumnsToViewport];
+            CGFloat columnWidth=0;NSUInteger count=0;
+            for(NSTableColumn *column in controller.table.tableColumns)if(!column.hidden){columnWidth+=column.width;count++;}
+            CGFloat spacing=count>1?(count-1)*controller.table.intercellSpacing.width:0;
+            assert(fabs(columnWidth+spacing-controller.table.enclosingScrollView.contentView.bounds.size.width)<3);
         }
     }
     controller.page=@"系统清理";[controller loadPage];

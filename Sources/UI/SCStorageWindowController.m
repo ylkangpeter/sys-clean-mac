@@ -20,6 +20,8 @@
 #import "SCExtraDiagnosticsPanel.h"
 #import "SCStorage.h"
 #import "SCPreferencesOperations.h"
+#import "SCAdaptiveOutlineView.h"
+#import "SCThresholdSettingsView.h"
 #import "SCTrashPlan.h"
 #import <sys/mount.h>
 #import <QuartzCore/QuartzCore.h>
@@ -180,7 +182,7 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
 @property(nonatomic,strong) NSScrollView *detailScroll;
 - (void)layoutRightPane;
 @property(nonatomic,copy) NSArray<SCNavigationButton *> *navigationButtons;
-@property(nonatomic,strong) NSTableView *table;
+@property(nonatomic,strong) SCAdaptiveOutlineView *table;
 @property(nonatomic,strong) NSTextField *heading;
 @property(nonatomic,strong) NSTextField *summary;
 @property(nonatomic,strong) SCVolumeUsageView *volumeUsage;
@@ -230,6 +232,44 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
 @property(nonatomic,copy) NSDictionary *spaceSnapshot;
 @property(nonatomic,copy) NSArray<NSString *> *spaceParts;
 @property(nonatomic,copy) NSDictionary *spaceBranch;
+@property(nonatomic,strong) NSStackView *ruleEditor;
+@property(nonatomic,copy) NSArray<NSTextField *> *ruleFields;
+@property(nonatomic,strong) NSButton *ruleRecursive;
+@property(nonatomic,strong) NSButton *ruleEnabled;
+@property(nonatomic,strong) NSTextField *ruleRootLabel;
+@property(nonatomic,strong) NSTextField *ruleFeedback;
+@property(nonatomic,strong) NSTextView *rulePreviewDetails;
+@property(nonatomic,strong) NSNumber *rulePreviewMatched;
+@property(nonatomic,strong) NSNumber *rulePreviewReviewable;
+@property(nonatomic,copy) NSArray *rulePreviewRows;
+@property(nonatomic,copy) NSURL *ruleRootInitial;
+@property(nonatomic) BOOL embedded;
+@property(nonatomic) NSUInteger growthGeneration;
+@property(nonatomic,strong) NSButton *ruleSave;
+@property(nonatomic,copy) NSURL *ruleRoot;
+@property(nonatomic,copy) NSNumber *ruleEditIndex;
+@property(nonatomic,copy) NSDictionary *previewedRule;
+@property(nonatomic,copy) NSArray *previewedProtections;
+@property(nonatomic,copy) NSArray *editorOriginalRules;
+@property(nonatomic) BOOL editingRule;
+@property(nonatomic) NSUInteger pageLoadGeneration;
+@property(nonatomic) NSUInteger searchGeneration;
+@property(nonatomic,strong) SCThresholdSettingsView *thresholdSettings;
+@property(nonatomic,strong) NSPopUpButton *protectionType;
+@property(nonatomic,strong) NSTextField *protectionInput;
+@property(nonatomic,strong) NSButton *protectionBrowse;
+@property(nonatomic,strong) NSTextField *protectionFeedback;
+@property(nonatomic,strong) NSStackView *migrationSteps;
+@property(nonatomic,copy) NSArray<NSTextField *> *migrationStepLabels;
+@property(nonatomic,strong) NSSegmentedControl *spaceTabs;
+@property(nonatomic,strong) NSView *growthPane;
+@property(nonatomic,strong) NSPopUpButton *growthBaseline;
+@property(nonatomic,strong) NSTextField *growthPercent;
+@property(nonatomic,strong) NSTextField *growthMinimum;
+@property(nonatomic,strong) NSScrollView *growthScroll;
+@property(nonatomic,strong) NSTextView *growthList;
+@property(nonatomic,strong) NSTextField *growthSummary;
+@property(nonatomic,strong) SCVolumeTrendView *growthGraph;
 @property(nonatomic,strong) NSButton *spaceOpen;
 @property(nonatomic,strong) NSButton *spaceUp;
 @property(nonatomic,strong) NSButton *spaceTrend;
@@ -286,6 +326,17 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
         [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(refreshLanguage:) name:SCLanguageDidChangeNotification object:nil];
         [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(refreshProtections:) name:SCProtectionDidChangeNotification object:nil];
     }return self;
+}
+- (NSWindow *)presentationWindow { return self.rightPane.window ?: self.window; }
+- (NSView *)embeddedContentForWindow:(NSWindow *)window {
+    (void)window;self.embedded=YES;
+    [self.rightPane removeFromSuperview];
+    return self.rightPane;
+}
+- (void)layoutEmbeddedContent { [self layoutRightPane]; }
+- (void)updateMigrationStepLabels {
+    NSArray *titles=@[SCBilingual(@"1  选择源目录",@"1  Choose source"),SCBilingual(@"2  选择目标目录",@"2  Choose destination"),SCBilingual(@"3  空间与安全预检",@"3  Space and safety checks"),SCBilingual(@"4  创建并核验副本",@"4  Create and verify copy")];
+    for(NSUInteger i=0;i<self.migrationStepLabels.count;i++)self.migrationStepLabels[i].stringValue=titles[i];
 }
 - (void)setupViews{
     NSView *root=self.window.contentView;
@@ -344,6 +395,66 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
     self.compareSnapshot=Button(SCL(@"parity.compare_snapshot"),self,@selector(compareSpaceSnapshot:));
     self.spaceTrend=Button(SCL(@"space.trend.action"),self,@selector(showSpaceTrend:));
     self.spaceDetails=Button(SCL(@"space.details.action"),self,@selector(showSpaceDetails:));
+    self.ruleRootLabel=Label(SCL(@"parity.custom_choose"),12,NO);
+    NSButton *ruleBrowse=Button(SCBilingual(@"选择目录…",@"Choose folder…"),self,@selector(chooseRuleRoot:));
+    NSArray *ruleLabels=@[SCL(@"parity.custom_name"),SCL(@"parity.custom_includes"),SCL(@"parity.custom_excludes"),SCL(@"parity.custom_ext"),SCL(@"parity.custom_days"),SCL(@"parity.custom_bytes")];
+    NSMutableArray *ruleFields=[NSMutableArray array];NSMutableArray *editorViews=[NSMutableArray arrayWithObjects:self.ruleRootLabel,ruleBrowse,nil];
+    for(NSString *label in ruleLabels){
+        NSTextField *field=[NSTextField new];field.placeholderString=label;field.accessibilityLabel=label;
+        [ruleFields addObject:field];[editorViews addObject:field];
+    }
+    self.ruleFields=[ruleFields copy];
+    self.ruleRecursive=[NSButton checkboxWithTitle:SCL(@"parity.custom_recursive") target:nil action:NULL];
+    self.ruleEnabled=[NSButton checkboxWithTitle:SCL(@"parity.custom_enabled") target:nil action:NULL];
+    NSButton *rulePreview=Button(SCBilingual(@"先预览匹配结果",@"Preview matches"),self,@selector(previewRuleEditor:));
+    self.ruleSave=Button(SCBilingual(@"核对后保存",@"Save after review"),self,@selector(saveRuleEditor:));
+    NSButton *ruleCancel=Button(SCL(@"ui.cancel"),self,@selector(cancelRuleEditor:));
+    self.ruleFeedback=[NSTextField wrappingLabelWithString:@""];self.ruleFeedback.font=[NSFont systemFontOfSize:11];
+    self.rulePreviewDetails=[[NSTextView alloc]initWithFrame:NSMakeRect(0,0,240,90)];self.rulePreviewDetails.editable=NO;
+    NSScrollView *ruleResults=Scroll(self.rulePreviewDetails,NO);[ruleResults.widthAnchor constraintEqualToConstant:240].active=YES;
+    [ruleResults.heightAnchor constraintEqualToConstant:90].active=YES;
+    [editorViews addObjectsFromArray:@[self.ruleRecursive,self.ruleEnabled,rulePreview,self.ruleSave,ruleCancel,self.ruleFeedback,ruleResults]];
+    self.ruleEditor=[NSStackView stackViewWithViews:editorViews];self.ruleEditor.orientation=NSUserInterfaceLayoutOrientationVertical;
+    self.ruleEditor.alignment=NSLayoutAttributeLeading;self.ruleEditor.spacing=4;self.ruleSave.enabled=NO;
+    for(NSTextField *field in self.ruleFields)[field.widthAnchor constraintEqualToConstant:240].active=YES;
+    self.protectionType=[[NSPopUpButton alloc]initWithFrame:NSZeroRect pullsDown:NO];
+    [self.protectionType addItemsWithTitles:@[SCBilingual(@"文件或目录",@"File or folder"),@"Bundle ID",SCBilingual(@"扩展名或规则",@"Extension or rule")]];
+    self.protectionInput=[NSTextField new];self.protectionInput.placeholderString=SCL(@"history.parity.protection.ext_example");
+    self.protectionBrowse=Button(SCBilingual(@"浏览…",@"Browse…"),self,@selector(browseProtection:));
+    self.protectionFeedback=Label(@"",11,NO);self.protectionFeedback.textColor=NSColor.secondaryLabelColor;
+    self.thresholdSettings=[[SCThresholdSettingsView alloc]initWithFrame:NSZeroRect];
+    [self.thresholdSettings setLargeMiB:(NSInteger)self.largeMB duplicateMiB:(NSInteger)self.dupMB];
+    __weak SCStorageWindowController *settingsOwner=self;
+    self.thresholdSettings.valuesSaved=^(NSInteger large,NSInteger duplicate){settingsOwner.largeMB=(NSUInteger)large;settingsOwner.dupMB=(NSUInteger)duplicate;};
+    NSMutableArray *stepLabels=[NSMutableArray array];
+    for(NSUInteger i=0;i<4;i++){
+        NSTextField *label=[NSTextField wrappingLabelWithString:@""];label.font=[NSFont systemFontOfSize:12 weight:NSFontWeightMedium];
+        label.wantsLayer=YES;label.layer.cornerRadius=7;label.layer.borderWidth=1;
+        label.layer.borderColor=NSColor.separatorColor.CGColor;label.layer.backgroundColor=NSColor.controlBackgroundColor.CGColor;
+        [stepLabels addObject:label];
+    }
+    self.migrationStepLabels=[stepLabels copy];self.migrationSteps=[NSStackView stackViewWithViews:stepLabels];
+    self.migrationSteps.orientation=NSUserInterfaceLayoutOrientationHorizontal;self.migrationSteps.distribution=NSStackViewDistributionFillEqually;self.migrationSteps.spacing=8;
+    [self updateMigrationStepLabels];
+    self.spaceTabs=[[NSSegmentedControl alloc]initWithFrame:NSZeroRect];
+    self.spaceTabs.segmentCount=3;[self.spaceTabs setLabel:SCBilingual(@"明细",@"Details") forSegment:0];
+    [self.spaceTabs setLabel:SCBilingual(@"矩形图",@"Treemap") forSegment:1];
+    [self.spaceTabs setLabel:SCBilingual(@"异常增长",@"Growth") forSegment:2];
+    self.spaceTabs.selectedSegment=0;self.spaceTabs.target=self;self.spaceTabs.action=@selector(spaceTabChanged:);
+    self.growthPane=[[NSView alloc]initWithFrame:NSZeroRect];
+    self.growthBaseline=[[NSPopUpButton alloc]initWithFrame:NSZeroRect pullsDown:NO];
+    self.growthBaseline.target=self;self.growthBaseline.action=@selector(growthControlsChanged:);
+    self.growthBaseline.accessibilityLabel=SCBilingual(@"基线快照",@"Baseline snapshot");
+    self.growthPercent=[NSTextField textFieldWithString:@"50"];
+    self.growthPercent.placeholderString=SCBilingual(@"增幅 %",@"Growth %");self.growthPercent.toolTip=self.growthPercent.placeholderString;
+    self.growthMinimum=[NSTextField textFieldWithString:@"256"];
+    self.growthMinimum.placeholderString=SCBilingual(@"最小增量 MiB",@"Minimum increase MiB");self.growthMinimum.toolTip=self.growthMinimum.placeholderString;
+    self.growthPercent.target=self;self.growthPercent.action=@selector(growthControlsChanged:);
+    self.growthMinimum.target=self;self.growthMinimum.action=@selector(growthControlsChanged:);
+    self.growthList=[[NSTextView alloc]initWithFrame:NSZeroRect];self.growthList.editable=NO;
+    self.growthList.font=[NSFont systemFontOfSize:12];self.growthScroll=Scroll(self.growthList,NO);
+    self.growthSummary=Label(@"",12,NO);self.growthSummary.maximumNumberOfLines=3;self.growthSummary.cell.wraps=YES;
+    for(NSView *view in @[self.growthBaseline,self.growthPercent,self.growthMinimum,self.growthScroll,self.growthSummary])[self.growthPane addSubview:view];
     self.spaceOpen=Button(SCL(@"space.tree.open"),self,@selector(openSpaceFolder:));
     self.spaceUp=Button(SCL(@"space.tree.up"),self,@selector(upSpaceFolder:));
     self.spaceBreadcrumb=[[NSPopUpButton alloc]initWithFrame:NSZeroRect pullsDown:NO];
@@ -384,7 +495,7 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
     self.search.delegate=self;self.search.target=self;self.search.action=@selector(filter:);
     self.spinner=[NSProgressIndicator new];self.spinner.style=NSProgressIndicatorStyleSpinning;self.spinner.controlSize=NSControlSizeSmall;
     self.spinner.displayedWhenStopped=NO;
-    NSStackView *primary=[NSStackView stackViewWithViews:@[self.scan,self.cancel,self.locate,self.preview,self.add,self.remove,self.options,self.osGuideButton,self.extraDiagnosticsButton,self.customBack,self.protectSelectedPath,self.developerCacheScan,self.spinner]];
+    NSStackView *primary=[NSStackView stackViewWithViews:@[self.scan,self.cancel,self.locate,self.preview,self.remove,self.options,self.osGuideButton,self.extraDiagnosticsButton,self.customBack,self.protectSelectedPath,self.developerCacheScan,self.spinner]];
     self.scopeToolbar=[NSStackView stackViewWithViews:@[self.scopeButton,self.volumeButton,self.accessButton,self.verifyDuplicates,self.migrationSourceButton,self.migrationDestinationButton,self.migrationGuideButton,self.migrationCopyButton,self.languageLabel,self.languagePopup,self.historyPeriod]];
     self.extraToolbar=[NSStackView stackViewWithViews:@[self.saveSnapshot,self.compareSnapshot,self.spaceTrend,self.spaceDetails,self.customAdd,self.customEdit,self.customRemove,self.customImport,self.customExport,self.historyExport,self.historyPrune,self.historyClear,self.historyAcknowledge,self.preferencesOperations]];
     self.spaceNavigationToolbar=[NSStackView stackViewWithViews:@[self.spaceUp,self.spaceBreadcrumb,self.spaceOpen]];
@@ -404,7 +515,7 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
         clip.translatesAutoresizingMaskIntoConstraints=YES;
         [self.toolbarContainer addSubview:clip];
     }
-    self.table=[NSTableView new];self.table.backgroundColor=NSColor.controlBackgroundColor;self.table.delegate=self;self.table.dataSource=self;self.table.rowHeight=28;
+    self.table=[SCAdaptiveOutlineView new];self.table.backgroundColor=NSColor.controlBackgroundColor;self.table.delegate=self;self.table.dataSource=self;self.table.rowHeight=28;
     self.table.target=self;self.table.doubleAction=@selector(tableDoubleClicked:);self.table.usesAlternatingRowBackgroundColors=YES;
     self.table.allowsColumnReordering=NO;self.table.allowsMultipleSelection=NO;self.table.columnAutoresizingStyle=NSTableViewNoColumnAutoresizing;
     NSTableColumn *pick=Column(@"pick",SCL(@"ui.select"),64);
@@ -415,13 +526,14 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
         col.sortDescriptorPrototype=[NSSortDescriptor sortDescriptorWithKey:c[0] ascending:YES selector:@selector(compare:)];
         [self.table addTableColumn:col];
     }
+    self.table.outlineTableColumn=[self.table tableColumnWithIdentifier:@"name"];
     NSScrollView *scroll=Scroll(self.table,YES);
     self.details=[[NSTextView alloc]initWithFrame:NSMakeRect(0,0,100,80)];self.details.editable=NO;
     self.details.font=[NSFont systemFontOfSize:12];self.details.backgroundColor=NSColor.textBackgroundColor;self.details.textColor=NSColor.textColor;self.details.textContainerInset=NSMakeSize(8,8);
     self.details.autoresizingMask=NSViewWidthSizable;self.details.horizontallyResizable=NO;self.details.verticallyResizable=YES;
     NSScrollView *detailScroll=Scroll(self.details,NO);
     self.tableScroll=scroll;self.detailScroll=detailScroll;
-    NSArray *views=@[self.heading,self.summary,self.volumeUsage,self.observedUsage,self.toolbarContainer,self.search,scroll,detailScroll];
+    NSArray *views=@[self.heading,self.summary,self.volumeUsage,self.observedUsage,self.toolbarContainer,self.search,scroll,detailScroll,self.spaceTabs,self.growthPane,self.thresholdSettings,self.migrationSteps,self.protectionType,self.protectionInput,self.protectionBrowse,self.protectionFeedback,self.add,self.ruleEditor];
     // Size the outer page from its actual pane bounds. Only native controls'
     // internal layout is driven by Auto Layout. In particular, a scroll view's
     // full document (wide tables/localized actions) cannot increase the
@@ -450,10 +562,27 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
         summaryHeight=MIN(34,MAX(18,ceil(measured.height)));
     }
     place(self.summary,summaryHeight,compact?6:8);
+    BOOL space=[self.page isEqual:SCPageSpace];
+    self.spaceTabs.hidden=!space;
+    if(space)place(self.spaceTabs,26,6);
+    BOOL settings=[self.page isEqual:SCPageSettings],migration=[self.page isEqual:SCPageMigration];
+    self.thresholdSettings.hidden=!settings||self.embedded;self.migrationSteps.hidden=!migration;
+    self.protectionType.hidden=!settings;self.protectionInput.hidden=!settings;self.protectionBrowse.hidden=!settings;
+    self.protectionFeedback.hidden=!settings;self.add.hidden=!settings;
+    if(settings){
+        if(!self.embedded)place(self.thresholdSettings,compact?88:132,6);
+        top-=32;CGFloat typeWidth=MIN(150,width*0.22),buttonWidth=110,browseWidth=85;
+        self.protectionType.frame=NSMakeRect(15,top,typeWidth,26);
+        self.protectionInput.frame=NSMakeRect(21+typeWidth,top,MAX(40,width-typeWidth-buttonWidth-browseWidth-18),24);
+        self.protectionBrowse.frame=NSMakeRect(15+width-buttonWidth-browseWidth,top,browseWidth,26);
+        self.add.frame=NSMakeRect(15+width-buttonWidth,top,buttonWidth,26);
+        place(self.protectionFeedback,18,2);
+    }
+    if(migration)place(self.migrationSteps,55,6);
     CGFloat volumeHeight=self.volumeUsageHeight;
     if(compact&&volumeHeight>120)volumeHeight=120;
     place(self.volumeUsage,volumeHeight,self.volumeUsageGap);
-    CGFloat observed=self.observedHeight;
+    CGFloat observed=space?0:self.observedHeight;
     if(compact&&observed>120)observed=120;
     place(self.observedUsage,observed,self.observedGap);
     NSUInteger rows=0;
@@ -473,6 +602,88 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
     CGFloat listTop=top-8,listBottom=14+detailHeight+8;
     self.tableScroll.frame=NSMakeRect(15,listBottom,width,MAX(0,listTop-listBottom));
     self.detailScroll.frame=NSMakeRect(15,14,width,detailHeight);
+    BOOL editRule=[self.page isEqual:SCPageCustomRules]&&self.editingRule&&!self.customResults;
+    self.ruleEditor.hidden=!editRule;
+    if(editRule){CGFloat editorWidth=MIN(270,MAX(0,width*0.42));
+        self.tableScroll.frame=NSMakeRect(15,listBottom,MAX(0,width-editorWidth-12),MAX(0,listTop-listBottom));
+        self.ruleEditor.frame=NSMakeRect(15+width-editorWidth,14,editorWidth,MAX(0,listTop-14));
+        self.detailScroll.frame=NSMakeRect(15,14,MAX(0,width-editorWidth-12),detailHeight);
+    }
+    BOOL map=space&&self.spaceTabs.selectedSegment==1;
+    BOOL growth=space&&self.spaceTabs.selectedSegment==2;
+    self.tableScroll.hidden=map||growth;self.detailScroll.hidden=map||growth;
+    self.search.hidden=map||growth;
+    self.growthPane.hidden=!growth;
+    if(space)self.observedUsage.hidden=!map||self.spaceBranch==nil;
+    if(map){self.observedUsage.frame=NSMakeRect(15,14,width,MAX(0,top-22));}
+    if(growth){
+        self.growthPane.frame=NSMakeRect(15,14,width,MAX(0,top-22));
+        CGFloat h=self.growthPane.bounds.size.height;
+        CGFloat pickerWidth=MAX(100,MIN(280,width-240));
+        self.growthBaseline.frame=NSMakeRect(0,MAX(0,h-28),pickerWidth,26);
+        self.growthPercent.frame=NSMakeRect(pickerWidth+8,MAX(0,h-28),90,24);
+        self.growthMinimum.frame=NSMakeRect(pickerWidth+106,MAX(0,h-28),110,24);
+        CGFloat split=floor(width*0.64),body=MAX(0,h-40);
+        self.growthScroll.frame=NSMakeRect(0,0,MAX(0,split-8),body);
+        self.growthSummary.frame=NSMakeRect(split,MAX(0,body-70),MAX(0,width-split),68);
+        self.growthGraph.frame=NSMakeRect(split,0,MAX(0,width-split),MAX(0,body-76));
+    }
+}
+- (void)spaceTabChanged:(id)sender {
+    (void)sender;
+    if(self.spaceTabs.selectedSegment==2)[self populateGrowthBaselines];
+    [self layoutRightPane];
+}
+- (void)populateGrowthBaselines {
+    NSUInteger generation=++self.growthGeneration;NSDictionary *snapshot=self.spaceSnapshot;
+    [self.growthBaseline removeAllItems];
+    if(!snapshot){self.growthList.string=SCL(@"space.compare.no_baseline");[self.growthGraph removeFromSuperview];self.growthGraph=nil;self.growthSummary.stringValue=@"";return;}
+    self.growthList.string=SCL(@"ui.reading.in.the.background.cancel.at.any");
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
+        NSString *error=nil;NSArray *saved=SCLoadVolumeSnapshots(&error);
+        NSArray *eligible=SCVolumeEligibleBaselines(saved?:@[],snapshot);
+        NSDictionary *trend=SCVolumeTrend(saved?:@[],snapshot);
+        dispatch_async(dispatch_get_main_queue(),^{
+            if(self.growthGeneration!=generation||self.spaceSnapshot!=snapshot||![self.page isEqual:SCPageSpace]||self.spaceTabs.selectedSegment!=2)return;
+            [self displayGrowthBaselines:eligible trend:trend error:error];
+        });
+    });
+}
+- (void)displayGrowthBaselines:(NSArray *)eligible trend:(NSDictionary *)trend error:(NSString *)error {
+    NSArray *labels=@[SCL(@"space.compare.prior"),SCL(@"space.compare.days7"),SCL(@"space.compare.days30")];
+    NSArray *days=@[@0,@7,@30];
+    for(NSUInteger i=0;i<days.count;i++){
+        NSDictionary *choice=SCVolumeChooseBaseline(eligible,self.spaceSnapshot,[days[i] unsignedIntegerValue]);
+        if(!choice)continue;
+        [self.growthBaseline addItemWithTitle:labels[i]];self.growthBaseline.lastItem.representedObject=choice[@"baseline"];self.growthBaseline.lastItem.tag=(NSInteger)i+1;
+    }
+    for(NSDictionary *snapshot in eligible){
+        [self.growthBaseline addItemWithTitle:[NSString stringWithFormat:SCL(@"space.compare.custom"),SCVolumeSnapshotDateLabel(snapshot[@"timestamp"])]];
+        self.growthBaseline.lastItem.representedObject=snapshot;
+    }
+    [self.growthGraph removeFromSuperview];self.growthGraph=nil;
+    if([trend[@"available"] boolValue]){
+        self.growthGraph=[[SCVolumeTrendView alloc]initWithFrame:NSZeroRect trend:trend];[self.growthPane addSubview:self.growthGraph];
+        self.growthSummary.stringValue=[NSString stringWithFormat:SCL(@"space.trend.summary"),(unsigned long)[trend[@"points"] count],
+            [trend[@"spanSeconds"] doubleValue]/86400.0,SignedSize(trend[@"deltaBytes"]),SignedSize(trend[@"averageBytesPerDay"])];
+    }else self.growthSummary.stringValue=error?:SCL(@"space.compare.no_baseline");
+    [self growthControlsChanged:nil];
+ }
+- (void)growthControlsChanged:(id)sender {
+    (void)sender;NSDictionary *baseline=self.growthBaseline.selectedItem.representedObject;
+    if(!baseline||!self.spaceSnapshot){self.growthList.string=SCL(@"space.compare.no_baseline");return;}
+    NSDictionary *comparison=SCCompareVolumeSnapshots(baseline,self.spaceSnapshot);
+    if(![comparison[@"comparable"] boolValue]){self.growthList.string=comparison[@"reason"]?:SCL(@"space.compare.no_baseline");return;}
+    double percent=MAX(0,self.growthPercent.doubleValue),minimum=MAX(0,self.growthMinimum.doubleValue)*1024.0*1024.0;
+    NSMutableArray *lines=[NSMutableArray array];
+    NSArray *growthRows=[(comparison[@"rows"]?:@[]) arrayByAddingObjectsFromArray:(comparison[@"deepRows"]?:@[])];
+    for(NSDictionary *row in growthRows){
+        long long delta=[row[@"deltaBytes"] longLongValue];double old=[row[@"oldBytes"] doubleValue];
+        if(delta<=0||(double)delta<minimum||(old>0&&(double)delta*100.0/old<percent))continue;
+        [lines addObject:[NSString stringWithFormat:@"%@  ·  %@",row[@"name"]?:@"",SignedSize(row[@"deltaBytes"])]];
+    }
+    self.growthList.string=lines.count?[lines componentsJoinedByString:@"\n"]:SCBilingual(@"没有达到阈值的增长项",@"No growth meets the thresholds");
+    [self layoutRightPane];
 }
 - (void)refreshNavigation {
     NSArray<NSString *> *pages=Pages();
@@ -489,7 +700,7 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
 }
 - (BOOL)openPageIdentifier:(NSString *)identifier {
     NSUInteger idx=[Pages() indexOfObject:identifier];
-    if(idx==NSNotFound||self.busy||self.window.attachedSheet)return NO;
+    if(idx==NSNotFound||self.busy||[self presentationWindow].attachedSheet)return NO;
     return [self selectPageAtIndex:idx];
 }
 - (void)navigationClicked:(SCNavigationButton *)sender {
@@ -504,12 +715,42 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
     cell.placeholderAttributedString=[[NSAttributedString alloc]initWithString:prompt
         attributes:@{NSForegroundColorAttributeName:NSColor.placeholderTextColor,NSFontAttributeName:self.search.font?:[NSFont systemFontOfSize:13]}];
 }
+- (NSDictionary *)storageResultAtRow:(NSInteger)row {
+    if(row<0||row>=self.table.numberOfRows)return nil;
+    id item=[self.table itemAtRow:row];
+    return [item isKindOfClass:NSDictionary.class]?item:nil;
+}
+- (NSArray *)storageChildren:(NSDictionary *)row {
+    if(![self.page isEqual:SCPageSpace]||![row[@"category"] isEqual:SCCategoryDirectory])return @[];
+    NSArray *parts=row[@"relativeComponents"];
+    if(![parts isKindOfClass:NSArray.class])return @[];
+    NSDictionary *branch=SCMetadataSpaceBranch(self.broadSummary,parts);
+    return [branch[@"rows"] isKindOfClass:NSArray.class]?branch[@"rows"]:@[];
+}
+- (NSInteger)outlineView:(NSOutlineView *)outline numberOfChildrenOfItem:(id)item {
+    (void)outline;return (NSInteger)(item?[self storageChildren:item].count:self.visible.count);
+}
+- (id)outlineView:(NSOutlineView *)outline child:(NSInteger)index ofItem:(id)item {
+    (void)outline;NSArray *items=item?[self storageChildren:item]:self.visible;
+    return index>=0&&(NSUInteger)index<items.count?items[(NSUInteger)index]:nil;
+}
+- (BOOL)outlineView:(NSOutlineView *)outline isItemExpandable:(id)item {
+    (void)outline;return [self storageChildren:item].count>0;
+}
+- (NSView *)outlineView:(NSOutlineView *)outline viewForTableColumn:(NSTableColumn *)column item:(id)item {
+    return [self tableView:outline viewForTableColumn:column row:[outline rowForItem:item]];
+}
+- (NSTableRowView *)outlineView:(NSOutlineView *)outline rowViewForItem:(id)item {
+    SCOutlineRowView *view=[SCOutlineRowView new];
+    view.hierarchyLevel=[outline levelForItem:item];view.hierarchyIndent=outline.indentationPerLevel;
+    view.hierarchyOrigin=NSMinX([outline rectOfColumn:[outline columnWithIdentifier:@"name"]]);return view;
+}
 - (NSInteger)numberOfRowsInTableView:(NSTableView *)tv{
     return tv==self.table?(NSInteger)self.visible.count:0;
 }
 - (id)tableView:(NSTableView *)tv objectValueForTableColumn:(NSTableColumn *)col row:(NSInteger)row{
-    if(tv!=self.table||row<0||row>=(NSInteger)self.visible.count)return nil;
-    NSDictionary *r=self.visible[row];NSString *k=col.identifier;
+    if(tv!=self.table||row<0||row>=(NSInteger)self.table.numberOfRows)return nil;
+    NSDictionary *r=[self storageResultAtRow:row];NSString *k=col.identifier;
     if([k isEqual:@"pick"])return @([self.selection containsObject:r[@"id"]?:@""]);
     if([k isEqual:@"bytes"]||[k isEqual:@"allocated"])return SizeText(r[k]);
     if([k isEqual:@"modified"])return DateText(r[k]);
@@ -524,17 +765,45 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
     if([self.page isEqual:SCPageDeveloper]&&!self.developerCacheMode)return NO;
     return YES;
 }
+- (NSView *)tableView:(NSTableView *)tv viewForTableColumn:(NSTableColumn *)column row:(NSInteger)row {
+    if(tv!=self.table||!column||row<0||row>=self.table.numberOfRows)return nil;
+    NSString *identifier=[@"storage." stringByAppendingString:column.identifier];
+    NSTableCellView *view=[tv makeViewWithIdentifier:identifier owner:self];
+    BOOL pick=[column.identifier isEqual:@"pick"];
+    BOOL badge=[column.identifier isEqual:@"risk"]||[column.identifier isEqual:@"status"];
+    if(!view){
+        view=[[NSTableCellView alloc]initWithFrame:NSMakeRect(0,0,column.width,tv.rowHeight)];view.identifier=identifier;
+        if(pick){NSButton *button=[NSButton checkboxWithTitle:@"" target:self action:@selector(storageCheckboxChanged:)];button.frame=NSMakeRect(8,2,24,tv.rowHeight-4);[view addSubview:button];}
+        else {
+            if(badge){NSBox *box=[[NSBox alloc]initWithFrame:NSInsetRect(view.bounds,2,4)];box.boxType=NSBoxCustom;box.borderType=NSNoBorder;box.cornerRadius=8;box.autoresizingMask=NSViewWidthSizable|NSViewHeightSizable;[view addSubview:box];}
+            NSTextField *label=[NSTextField labelWithString:@""];label.frame=NSInsetRect(view.bounds,badge?8:4,4);label.autoresizingMask=NSViewWidthSizable|NSViewHeightSizable;label.lineBreakMode=NSLineBreakByTruncatingTail;[view addSubview:label];view.textField=label;
+        }
+    }
+    id value=[self tableView:tv objectValueForTableColumn:column row:row];
+    if(pick){NSButton *button=(NSButton *)view.subviews.firstObject;button.state=[value boolValue]?NSControlStateValueOn:NSControlStateValueOff;button.enabled=[self canSelectRow:[self storageResultAtRow:row]];}
+    else {view.textField.stringValue=[value isKindOfClass:NSString.class]?value:([value description]?:@"");
+        if(badge){NSBox *box=(NSBox *)view.subviews.firstObject;NSString *text=view.textField.stringValue.lowercaseString;
+            NSColor *color=([text containsString:@"high"]||[text containsString:SCBilingual(@"高",@"high")])?NSColor.systemRedColor:
+                (([text containsString:@"review"]||[text containsString:SCBilingual(@"核对",@"review")])?NSColor.systemOrangeColor:NSColor.systemBlueColor);
+            box.fillColor=[color colorWithAlphaComponent:0.14];view.textField.textColor=color;}
+    }
+    return view;
+}
+- (void)storageCheckboxChanged:(NSButton *)sender {
+    NSInteger row=[self.table rowForView:sender];
+    [self tableView:self.table setObjectValue:@(sender.state==NSControlStateValueOn) forTableColumn:[self.table tableColumnWithIdentifier:@"pick"] row:row];
+}
 - (void)tableView:(NSTableView *)tv willDisplayCell:(id)cell forTableColumn:(NSTableColumn *)col row:(NSInteger)row{
-    if(tv==self.table&&[col.identifier isEqual:@"pick"]&&row>=0&&row<(NSInteger)self.visible.count)
-        [cell setEnabled:[self canSelectRow:self.visible[row]]];
+    if(tv==self.table&&[col.identifier isEqual:@"pick"]&&row>=0&&row<(NSInteger)self.table.numberOfRows)
+        [cell setEnabled:[self canSelectRow:[self storageResultAtRow:row]]];
 }
 - (BOOL)tableView:(NSTableView *)tv shouldEditTableColumn:(NSTableColumn *)col row:(NSInteger)row{
-    return tv==self.table&&[col.identifier isEqual:@"pick"]&&row>=0&&row<(NSInteger)self.visible.count&&
-        [self canSelectRow:self.visible[row]];
+    return tv==self.table&&[col.identifier isEqual:@"pick"]&&row>=0&&row<(NSInteger)self.table.numberOfRows&&
+        [self canSelectRow:[self storageResultAtRow:row]];
 }
 - (void)tableView:(NSTableView *)tv setObjectValue:(id)value forTableColumn:(NSTableColumn *)col row:(NSInteger)row{
     if(![self tableView:tv shouldEditTableColumn:col row:row])return;
-    NSString *i=self.visible[row][@"id"];if(!i)return;
+    NSString *i=[self storageResultAtRow:row][@"id"];if(!i)return;
     if([value boolValue]&&self.selection.count>=300&&![self.selection containsObject:i]){
         [self alert:SCL(@"parity.review_trash") info:SCL(@"parity.selection_limit")];[self.table reloadData];return;
     }
@@ -547,7 +816,19 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
 - (void)tableView:(NSTableView *)tv sortDescriptorsDidChange:(NSArray<NSSortDescriptor *> *)old{
     (void)old;if(tv==self.table)[self filter:nil];
 }
-- (void)controlTextDidChange:(NSNotification *)n{if(n.object==self.search)[self filter:nil];}
+- (void)outlineViewSelectionDidChange:(NSNotification *)n {
+    if(n.object==self.table)[self updateDetails];
+}
+- (void)outlineView:(NSOutlineView *)outline sortDescriptorsDidChange:(NSArray<NSSortDescriptor *> *)old {
+    (void)old;if(outline==self.table)[self filter:nil];
+}
+- (void)controlTextDidChange:(NSNotification *)n{
+    if(n.object!=self.search)return;
+    NSUInteger request=++self.searchGeneration;NSUInteger page=self.pageLoadGeneration;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(0.15*NSEC_PER_SEC)),dispatch_get_main_queue(),^{
+        if(self.searchGeneration==request&&self.pageLoadGeneration==page)[self filter:nil];
+    });
+}
 - (void)filter:(id)sender{
     (void)sender; NSString *term=self.search.stringValue;
     if([self.page isEqual:SCPageHistory]){
@@ -583,23 +864,23 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
     BOOL developer=[self.page isEqual:SCPageDeveloper];
     BOOL customList=custom&&!self.customResults,review=ReviewPage(self.page)&&!customList&&(!dup||self.verifiedScan)&&(!developer||self.developerCacheMode);
     BOOL app=[self.page isEqual:SCPageApplications],startup=[self.page isEqual:SCPageStartup],system=[self.page isEqual:SCPageSystem];
-    BOOL selected=self.table.selectedRow>=0&&self.table.selectedRow<(NSInteger)self.visible.count;
+    BOOL selected=self.table.selectedRow>=0&&self.table.selectedRow<(NSInteger)self.table.numberOfRows;
     self.scan.hidden=settings||history||(custom&&self.customResults);
     self.scan.title=developer?SCL(@"cache.expanded.inventory"):(overview?SCL(@"ui.refresh"):(customList?SCL(@"parity.custom_preview"):SCL(@"ui.scan")));
     self.developerCacheScan.hidden=!developer;self.developerCacheScan.enabled=!self.busy;
     self.scan.enabled=!self.busy&&(!broad||self.broadRoot!=nil)&&
         (!migration||(self.migrationSource&&self.migrationDestination))&&
-        (!customList||(self.customValid&&selected&&[self.visible[self.table.selectedRow][@"rule"][@"enabled"] boolValue]));
+        (!customList||(self.customValid&&selected&&[[self storageResultAtRow:self.table.selectedRow][@"rule"][@"enabled"] boolValue]));
     self.cancel.hidden=!self.busy;self.cancel.enabled=self.busy;
     self.locate.hidden=settings||overview||history||migration||customList||[self.page isEqual:SCPageDeveloper];
     self.locate.enabled=!self.busy&&selected;
     self.preview.hidden=!review;self.preview.title=SCL(@"parity.review_trash");
     self.preview.enabled=!self.busy&&!self.partial&&self.selection.count>0;self.trash.hidden=YES;
-    self.add.hidden=!settings;self.remove.hidden=!settings;self.options.hidden=!settings;
-    self.add.enabled=!self.busy;self.remove.enabled=!self.busy&&selected&&self.visible[self.table.selectedRow][@"protection"]!=nil;self.options.enabled=!self.busy;
+    self.add.hidden=!settings;self.remove.hidden=!settings;self.options.hidden=YES;
+    self.add.enabled=!self.busy;self.remove.enabled=!self.busy&&selected&&[self storageResultAtRow:self.table.selectedRow][@"protection"]!=nil;self.options.enabled=!self.busy;
     self.preferencesOperations.hidden=!settings;self.preferencesOperations.enabled=!self.busy;
     self.protectSelectedPath.hidden=!(broad||review||app||startup);
-    self.protectSelectedPath.enabled=!self.busy&&selected&&[self.visible[self.table.selectedRow][@"path"] hasPrefix:@"/"];
+    self.protectSelectedPath.enabled=!self.busy&&selected&&[[self storageResultAtRow:self.table.selectedRow][@"path"] hasPrefix:@"/"];
     self.scopeButton.hidden=!(broad||cleanup);self.volumeButton.hidden=!broad;self.accessButton.hidden=!broad;
     self.scopeButton.title=cleanup?SCBilingual(@"选择文件或目录…",@"Choose File or Folder…"):SCL(@"ui.scope.choose");
     self.scopeButton.enabled=!self.busy;self.volumeButton.enabled=!self.busy;self.accessButton.enabled=!self.busy;
@@ -612,15 +893,15 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
     self.spaceNavigationToolbar.hidden=!space||self.spaceBranch==nil;
     self.spaceBreadcrumb.enabled=!self.busy&&self.spaceBranch!=nil;
     self.spaceUp.enabled=!self.busy&&self.spaceParts.count>0;
-    self.spaceOpen.enabled=!self.busy&&space&&self.spaceBranch&&selected&&[self.visible[self.table.selectedRow][@"category"] isEqual:SCCategoryDirectory];
+    self.spaceOpen.enabled=!self.busy&&space&&self.spaceBranch&&selected&&[[self storageResultAtRow:self.table.selectedRow][@"category"] isEqual:SCCategoryDirectory];
     self.migrationSourceButton.hidden=!migration;self.migrationDestinationButton.hidden=!migration;self.migrationGuideButton.hidden=!migration;
     self.migrationSourceButton.enabled=!self.busy;self.migrationDestinationButton.enabled=!self.busy;self.migrationGuideButton.enabled=!self.busy&&self.migrationGuide.count>0;
     self.migrationCopyButton.hidden=!migration;self.migrationCopyButton.enabled=!self.busy&&self.migrationSource!=nil&&self.migrationDestination!=nil;
-    BOOL resourceSelected=developer&&!self.developerCacheMode&&selected&&[self.visible[self.table.selectedRow][@"resourceKind"] length];
+    BOOL resourceSelected=developer&&!self.developerCacheMode&&selected&&[[self storageResultAtRow:self.table.selectedRow][@"resourceKind"] length];
     self.osGuideButton.hidden=!(app||startup||system||resourceSelected);self.osGuideButton.enabled=!self.busy;
-    self.osGuideButton.title=resourceSelected?(self.visible[self.table.selectedRow][@"actionLabel"]?:SCL(@"parity.manage_in_macos")):SCL(@"parity.manage_in_macos");
+    self.osGuideButton.title=resourceSelected?([self storageResultAtRow:self.table.selectedRow][@"actionLabel"]?:SCL(@"parity.manage_in_macos")):SCL(@"parity.manage_in_macos");
     self.extraDiagnosticsButton.hidden=!system;self.extraDiagnosticsButton.enabled=!self.busy;
-    self.languagePopup.hidden=!settings;self.languageLabel.hidden=!settings;self.languagePopup.enabled=!self.busy;
+    self.languagePopup.hidden=!settings||self.embedded;self.languageLabel.hidden=!settings||self.embedded;self.languagePopup.enabled=!self.busy;
     self.customAdd.hidden=!customList;self.customEdit.hidden=!customList;self.customRemove.hidden=!customList;
     self.customImport.hidden=!customList;self.customExport.hidden=!customList;self.customBack.hidden=!(custom&&self.customResults);
     self.customAdd.enabled=!self.busy&&self.customValid;self.customEdit.enabled=!self.busy&&self.customValid&&selected;
@@ -632,7 +913,7 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
     self.historyPrune.enabled=self.historyValid&&self.historyRecords.count>0;self.historyClear.enabled=self.historyValid&&self.historyRecords.count>0&&!unresolved;
     self.historyAcknowledge.hidden=!history;
     self.historyAcknowledge.enabled=!self.busy&&self.historyValid&&selected&&
-        SCTrashJournalNeedsReview(self.visible[self.table.selectedRow][@"journalRecord"]);
+        SCTrashJournalNeedsReview([self storageResultAtRow:self.table.selectedRow][@"journalRecord"]);
     self.scopeToolbar.hidden=!(broad||migration||settings||history);
     self.extraToolbar.hidden=!(space||customList||history||settings);
     for(SCToolbarScroll *clip in self.toolbarScrolls)[clip refreshRow];
@@ -645,8 +926,8 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
 }
 - (void)updateDetails{
     NSInteger idx=self.table.selectedRow;
-    if(idx>=0&&idx<(NSInteger)self.visible.count){
-        NSDictionary *r=self.visible[idx];self.details.string=[NSString stringWithFormat:@"%@\n%@\n%@\n%@",
+    if(idx>=0&&idx<(NSInteger)self.table.numberOfRows){
+        NSDictionary *r=[self storageResultAtRow:idx];self.details.string=[NSString stringWithFormat:@"%@\n%@\n%@\n%@",
          r[@"name"]?:@"",r[@"path"]?:@"",r[@"detail"]?:@"",r[@"status"]?:@""];
     }else {
         NSString *base=SCL(@"ui.read.only.tool.unknown.areas.are.not");
@@ -666,9 +947,10 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
     [self updateControls];
 }
 - (void)loadPage{
+    self.pageLoadGeneration++;
     SCTrashInvalidatePreview();[self.selection removeAllObjects];self.rows=@[];self.broadSummary=nil;self.diagnostics=@[];self.issueCount=0;self.partial=NO;
     self.verifiedScan=NO;[self resetSpaceView];self.developerCacheMode=NO;self.customResults=NO;self.activeCustomRule=nil;self.activeCustomRoot=nil;
-    self.migrationGuide=nil;
+    self.migrationGuide=nil;self.editingRule=NO;self.previewedRule=nil;self.ruleRoot=nil;
     self.heading.stringValue=SCPageLabel(self.page);self.search.stringValue=@"";[self updateSearchPrompt];
     BOOL overview=[self.page isEqual:SCPageOverview];
     BOOL showUsage=overview||[self.page isEqual:SCPageLarge];
@@ -681,30 +963,15 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
     if(showUsage&&!overview)[self.volumeUsage refreshForScopePath:self.broadRoot.path];
 #endif
     self.summary.stringValue=SCL(@"ui.click.scan.to.inspect.the.permitted.scope");
-    if([self.page isEqual:SCPageSettings]){
-        NSArray *p=SCLoadSavedProtections();NSMutableArray *rows=[NSMutableArray array];
-        for(NSString *s in p){[rows addObject:@{@"name":s,@"path":[s hasPrefix:@"/"]?s:@"",
-            @"category":SCCategoryProtection,@"status":SCL(@"ui.protected"), @"detail":SCL(@"ui.protection.takes.precedence.protected.paths.and.intersecting"),@"protection":s}];}
-        for(NSString *s in SCSessionIgnoredPaths()){
-            [rows addObject:@{@"name":s,@"path":s,@"category":SCCategoryProtection,@"status":SCL(@"prefs.ignore_session"),@"detail":SCL(@"prefs.path_added")}];
-        }
-        if(!p)self.summary.stringValue=SCL(@"ui.protection.settings.are.damaged.scanning.stopped.restore");
-        else self.summary.stringValue=[NSString stringWithFormat:SCL(@"ui.user.protections.lu.large.files.lu.mib"),(unsigned long)p.count,(unsigned long)self.largeMB,(unsigned long)self.dupMB];
-        self.rows=rows;
-    }else if([self.page isEqual:SCPageHistory]){
-        NSString *error=nil;self.historyRecords=SCReadHistory(&error);self.historyValid=self.historyRecords!=nil&&!error;
-        self.filteredHistory=self.historyRecords?:@[];
-        NSUInteger unresolved=0;
-        for(NSDictionary *record in self.historyRecords)if(SCTrashJournalNeedsReview(record))unresolved++;
-        self.summary.stringValue=error?error:(unresolved?[NSString stringWithFormat:SCL(@"journal.overview_warning"),(unsigned long)unresolved]:
-            SCL(@"ui.ordinary.scans.save.only.a.summary.confirmed"));
+    if([self.page isEqual:SCPageSettings]||[self.page isEqual:SCPageHistory]){
+        self.historyValid=NO;[self loadSupplementaryPage:self.page generation:self.pageLoadGeneration];
     }else if([self.page isEqual:SCPageDeveloper]){
         self.summary.stringValue=SCL(@"parity.developer_note");
     }else if([self.page isEqual:SCPageMigration]){
         self.summary.stringValue=[NSString stringWithFormat:SCL(@"parity.migration_setup"),
             self.migrationSource.path?:SCL(@"parity.unknown_value"),self.migrationDestination.path?:SCL(@"parity.unknown_value")];
     }else if([self.page isEqual:SCPageCustomRules]){
-        [self loadCustomRuleRows];
+        self.customValid=NO;self.customRules=nil;[self loadSupplementaryPage:self.page generation:self.pageLoadGeneration];
     }else if(BroadPage(self.page)){
         self.summary.stringValue=self.broadRoot.path.length?[NSString stringWithFormat:SCL(@"ui.scope.selected"),self.broadRoot.path]:SCL(@"ui.scope.none");
     }else if([self.page isEqual:SCPageOverview]){
@@ -713,19 +980,47 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
     }
     [self filter:nil];[self updateControls];
 }
+- (void)loadSupplementaryPage:(NSString *)page generation:(NSUInteger)generation {
+    self.summary.stringValue=SCL(@"ui.reading.in.the.background.cancel.at.any");
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
+        NSString *error=nil;NSArray *data=nil;NSArray *session=nil;
+        if([page isEqual:SCPageSettings]){data=SCLoadSavedProtections();session=SCSessionIgnoredPaths();}
+        else if([page isEqual:SCPageHistory])data=SCReadHistory(&error);
+        else if([page isEqual:SCPageCustomRules])data=SCLoadCustomRules(&error);
+        dispatch_async(dispatch_get_main_queue(),^{
+            if(self.pageLoadGeneration!=generation||![self.page isEqual:page])return;
+            if([page isEqual:SCPageSettings]){
+                NSMutableArray *rows=[NSMutableArray array];
+                for(NSString *value in data)[rows addObject:@{@"name":value,@"path":[value hasPrefix:@"/"]?value:@"",@"category":SCCategoryProtection,@"status":SCL(@"ui.protected"),@"detail":SCL(@"ui.protection.takes.precedence.protected.paths.and.intersecting"),@"protection":value}];
+                for(NSString *value in session)[rows addObject:@{@"name":value,@"path":value,@"category":SCCategoryProtection,@"status":SCL(@"prefs.ignore_session"),@"detail":SCL(@"prefs.path_added")}];
+                self.rows=rows;
+                self.summary.stringValue=data?[NSString stringWithFormat:SCL(@"ui.user.protections.lu.large.files.lu.mib"),(unsigned long)data.count,(unsigned long)self.largeMB,(unsigned long)self.dupMB]:SCL(@"ui.protection.settings.are.damaged.scanning.stopped.restore");
+            }else if([page isEqual:SCPageHistory]){
+                self.historyRecords=data;self.historyValid=data!=nil&&!error;self.filteredHistory=data?:@[];
+                NSUInteger unresolved=0;for(NSDictionary *record in data)if(SCTrashJournalNeedsReview(record))unresolved++;
+                self.summary.stringValue=error?error:(unresolved?[NSString stringWithFormat:SCL(@"journal.overview_warning"),(unsigned long)unresolved]:SCL(@"ui.ordinary.scans.save.only.a.summary.confirmed"));
+            }else{
+                self.customRules=data;self.customValid=data!=nil&&!error;
+                [self populateCustomRuleRowsWithError:error];
+            }
+            [self filter:nil];[self updateControls];
+        });
+    });
+}
 - (void)setOverviewRecords:(NSArray<NSDictionary *> *)records partial:(BOOL)partial{
     self.rows=SCVolumeOverviewRows(records);
     if(!self.rows.count)self.rows=@[@{@"name":SCL(@"volume.no_mounts"),@"status":SCL(@"ui.unknown"),@"detail":SCL(@"volume.no_capacity")}];
     self.summary.stringValue=partial?SCL(@"volume.overview.partial_note"):SCL(@"volume.overview.note");
 #ifndef SC_I18N_TESTING
-        // Read only the private history, not the source/Trash paths. Missing
-        // evidence must never be shown as a successful or safe prior move.
-        NSString *error=nil;NSArray *unresolved=SCTrashJournalUnresolved(&error);
-        if(error||!unresolved){
-            self.summary.stringValue=SCL(@"journal.overview_unknown");
-        }else if(unresolved.count){
-            self.summary.stringValue=[NSString stringWithFormat:SCL(@"journal.overview_warning"),(unsigned long)unresolved.count];
-        }
+        NSUInteger generation=self.pageLoadGeneration;
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
+            NSString *error=nil;NSArray *unresolved=SCTrashJournalUnresolved(&error);
+            dispatch_async(dispatch_get_main_queue(),^{
+                if(self.pageLoadGeneration!=generation||![self.page isEqual:SCPageOverview])return;
+                if(error||!unresolved)self.summary.stringValue=SCL(@"journal.overview_unknown");
+                else if(unresolved.count)self.summary.stringValue=[NSString stringWithFormat:SCL(@"journal.overview_warning"),(unsigned long)unresolved.count];
+            });
+        });
 #endif
     [self filter:nil];
 }
@@ -745,7 +1040,7 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
     panel.showsHiddenFiles=YES;panel.title=cleanup?SCBilingual(@"选择文件或目录",@"Choose File or Folder"):SCL(@"ui.scope.select_title");
     panel.prompt=SCL(@"ui.scope.select_prompt");panel.message=cleanup?SCBilingual(@"选择本地普通文件或目录，不依赖缓存规则。",@"Choose an ordinary local file or folder, without a cache rule."):SCL(@"ui.scope.select_message");
     panel.directoryURL=self.broadRoot?:[NSURL fileURLWithPath:@"/" isDirectory:YES];
-    [panel beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response){
+    [panel beginSheetModalForWindow:[self presentationWindow] completionHandler:^(NSModalResponse response){
         if(response!=NSModalResponseOK)return;
         NSURL *url=panel.URL;
         if(!url.isFileURL||!url.path.length){[self alert:SCL(@"ui.scope.invalid") info:SCL(@"ui.scope.invalid_message")];return;}
@@ -759,7 +1054,7 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
         [a addButtonWithTitle:SCBilingual(@"取消",@"Cancel")];
         [a addButtonWithTitle:SCBilingual(@"扫描单个文件",@"Scan individual files")];
         [a addButtonWithTitle:SCBilingual(@"复核整目录",@"Review whole folder")];
-        [a beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse answer){
+        [a beginSheetModalForWindow:[self presentationWindow] completionHandler:^(NSModalResponse answer){
             if(answer==NSAlertSecondButtonReturn)[self startScanWithVerifiedDuplicates:NO manualItem:url wholeItem:NO];
             if(answer==NSAlertThirdButtonReturn)[self startScanWithVerifiedDuplicates:NO manualItem:url wholeItem:YES];
         }];
@@ -770,7 +1065,7 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
     NSAlert *a=[NSAlert new];a.messageText=SCL(@"ui.scope.startup_title");
     a.informativeText=SCL(@"ui.scope.startup_message");
     [a addButtonWithTitle:SCL(@"ui.scope.select_prompt")];[a addButtonWithTitle:SCL(@"ui.cancel")];
-    [a beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response){
+    [a beginSheetModalForWindow:[self presentationWindow] completionHandler:^(NSModalResponse response){
         if(response==NSAlertFirstButtonReturn){self.broadRoot=[NSURL fileURLWithPath:@"/" isDirectory:YES];[self loadPage];}
     }];
 }
@@ -778,7 +1073,7 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
     (void)sender;if(self.busy)return;
     NSAlert *a=[NSAlert new];a.messageText=SCL(@"ui.scope.help_title");a.informativeText=SCL(@"ui.scope.help_message");
     [a addButtonWithTitle:SCL(@"ui.scope.open_settings")];[a addButtonWithTitle:SCL(@"ui.close")];
-    [a beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response){
+    [a beginSheetModalForWindow:[self presentationWindow] completionHandler:^(NSModalResponse response){
         if(response!=NSAlertFirstButtonReturn)return;
         NSURL *url=[NSURL URLWithString:@"x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"];
         if(!url||![[NSWorkspace sharedWorkspace] openURL:url])
@@ -799,7 +1094,7 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
     (void)sender;if(self.busy||![self.page isEqual:SCPageDuplicates]||!self.broadRoot)return;
     NSAlert *a=[NSAlert new];a.messageText=SCL(@"parity.verify_title");a.informativeText=SCL(@"parity.verify_message");
     [a addButtonWithTitle:SCL(@"parity.verify_action")];[a addButtonWithTitle:SCL(@"ui.cancel")];
-    [a beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response){
+    [a beginSheetModalForWindow:[self presentationWindow] completionHandler:^(NSModalResponse response){
         if(response==NSAlertFirstButtonReturn)[self startScanWithVerifiedDuplicates:YES];
     }];
 }
@@ -910,7 +1205,7 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
 - (void)cancel:(id)sender{(void)sender;SCTrashInvalidatePreview();[self.token cancel];self.summary.stringValue=SCL(@"ui.canceling.the.current.system.call.may.still");}
 - (void)reveal:(id)sender{
     (void)sender;if(self.busy)return;NSInteger row=self.table.selectedRow;
-    if(row<0||row>=(NSInteger)self.visible.count)return;NSDictionary *r=self.visible[row];
+    if(row<0||row>=(NSInteger)self.table.numberOfRows)return;NSDictionary *r=[self storageResultAtRow:row];
     NSString *path=r[@"path"];
     if(BroadPage(self.page)||([self.page isEqual:SCPageCustomRules]&&self.customResults)){
         if(!path.length||!SCBroadRowCanReveal(r)){
@@ -926,7 +1221,7 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
     [[NSWorkspace sharedWorkspace] activateFileViewerSelectingURLs:@[[NSURL fileURLWithPath:path]]];
 }
 - (void)alert:(NSString *)title info:(NSString *)info{
-    NSAlert *a=[NSAlert new];a.messageText=title;a.informativeText=info;[a addButtonWithTitle:SCL(@"ui.ok")];[a beginSheetModalForWindow:self.window completionHandler:nil];
+    NSAlert *a=[NSAlert new];a.messageText=title;a.informativeText=info;[a addButtonWithTitle:SCL(@"ui.ok")];[a beginSheetModalForWindow:[self presentationWindow] completionHandler:nil];
 }
 - (void)preview:(id)sender{
     (void)sender;if(self.busy||self.partial||!self.selection.count||!ReviewPage(self.page)||([self.page isEqual:SCPageDeveloper]&&!self.developerCacheMode))return;
@@ -973,7 +1268,7 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
     NSTextView *t=[[NSTextView alloc]initWithFrame:NSMakeRect(0,0,600,180)];t.editable=NO;t.string=[lines componentsJoinedByString:@"\n"];
     NSScrollView *s=Scroll(t,YES);s.frame=NSMakeRect(0,0,600,180);a.accessoryView=s;
     [a addButtonWithTitle:SCL(@"ui.close")];if(canMove)[a addButtonWithTitle:SCL(@"parity.move_button")];
-    [a beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response){
+    [a beginSheetModalForWindow:[self presentationWindow] completionHandler:^(NSModalResponse response){
         if(canMove&&response==NSAlertSecondButtonReturn)[self confirmPlan:plan];else SCTrashInvalidatePreview();
     }];
 }
@@ -1023,7 +1318,7 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
                 reportAlert.informativeText=summary;
                 NSTextView *text=[[NSTextView alloc]initWithFrame:NSMakeRect(0,0,560,220)];text.editable=NO;text.string=report;
                 NSScrollView *sc=Scroll(text,YES);sc.frame=NSMakeRect(0,0,560,220);reportAlert.accessoryView=sc;
-                [reportAlert addButtonWithTitle:SCL(@"ui.close")];[reportAlert beginSheetModalForWindow:self.window completionHandler:nil];
+                [reportAlert addButtonWithTitle:SCL(@"ui.close")];[reportAlert beginSheetModalForWindow:[self presentationWindow] completionHandler:nil];
             });
         }
     });
@@ -1075,7 +1370,9 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
     [self.observedUsage showSpaceBranch:branch];self.observedUsage.hidden=NO;
     self.observedHeight=150;self.observedGap=6;[self layoutRightPane];
     self.summary.stringValue=[self spaceBranchSummary:branch];
-    [self filter:nil];return YES;
+    [self filter:nil];
+    if(self.spaceTabs.selectedSegment==2)[self populateGrowthBaselines];
+    return YES;
 }
 - (void)drillSpaceFolder:(NSArray<NSString *> *)parts{
     if(self.busy||![self.page isEqual:SCPageSpace]||!self.spaceBranch)return;
@@ -1090,9 +1387,9 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
 }
 - (void)openSpaceFolder:(id)sender{
     (void)sender;NSInteger idx=self.table.selectedRow;
-    if(idx<0||idx>=(NSInteger)self.visible.count)return;
-    NSDictionary *row=self.visible[idx];
-    if([row[@"category"] isEqual:SCCategoryDirectory])[self drillSpaceFolder:row[@"relativeComponents"]];
+    if(idx<0||idx>=(NSInteger)self.table.numberOfRows)return;
+    NSDictionary *row=[self storageResultAtRow:idx];
+    if([row[@"category"] isEqual:SCCategoryDirectory])[self displaySpaceBranch:row[@"relativeComponents"]];
 }
 - (void)upSpaceFolder:(id)sender{
     (void)sender;if(self.busy||!self.spaceParts.count)return;
@@ -1107,8 +1404,8 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
 }
 - (void)tableDoubleClicked:(id)sender{
     NSInteger idx=self.table.selectedRow;
-    if([self.page isEqual:SCPageSpace]&&idx>=0&&idx<(NSInteger)self.visible.count&&
-       [self.visible[idx][@"category"] isEqual:SCCategoryDirectory]){[self openSpaceFolder:sender];return;}
+    if([self.page isEqual:SCPageSpace]&&idx>=0&&idx<(NSInteger)self.table.numberOfRows&&
+       [[self storageResultAtRow:idx][@"category"] isEqual:SCCategoryDirectory]){[self openSpaceFolder:sender];return;}
     [self reveal:sender];
 }
 - (void)showTextSheet:(NSString *)title info:(NSString *)info text:(NSString *)text{
@@ -1116,7 +1413,7 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
     NSTextView *content=[[NSTextView alloc]initWithFrame:NSMakeRect(0,0,560,240)];
     content.editable=NO;content.string=text?:@"";content.font=[NSFont systemFontOfSize:12];
     NSScrollView *sc=Scroll(content,YES);sc.frame=NSMakeRect(0,0,560,240);a.accessoryView=sc;
-    [a addButtonWithTitle:SCL(@"ui.close")];[a beginSheetModalForWindow:self.window completionHandler:nil];
+    [a addButtonWithTitle:SCL(@"ui.close")];[a beginSheetModalForWindow:[self presentationWindow] completionHandler:nil];
 }
 - (void)chooseDirectory:(NSString *)message initial:(NSURL *)initial completion:(void (^)(NSURL *))completion{
     if(self.busy)return;
@@ -1124,7 +1421,7 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
     panel.allowsMultipleSelection=NO;panel.canCreateDirectories=NO;panel.resolvesAliases=NO;
     panel.showsHiddenFiles=YES;panel.title=message;panel.message=message;
     panel.prompt=SCL(@"ui.scope.select_prompt");panel.directoryURL=initial;
-    [panel beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response){
+    [panel beginSheetModalForWindow:[self presentationWindow] completionHandler:^(NSModalResponse response){
         if(response==NSModalResponseOK&&panel.URL.isFileURL&&panel.URL.path.length)completion([panel.URL copy]);
     }];
 }
@@ -1142,34 +1439,34 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
 }
 - (void)showMigrationCopy:(id)sender{
     (void)sender;if(self.busy||![self.page isEqual:SCPageMigration]||!self.migrationSource||!self.migrationDestination)return;
-    SCShowMigrationCopyPanel(self.window,self.migrationSource,self.migrationDestination);
+    SCShowMigrationCopyPanel([self presentationWindow],self.migrationSource,self.migrationDestination);
 }
 - (void)showMigrationGuide:(id)sender{
     (void)sender;if(self.busy||![self.page isEqual:SCPageMigration]||!self.migrationGuide.count)return;
     [self showTextSheet:SCL(@"parity.migration_guide") info:[NSString stringWithFormat:SCL(@"parity.migration_setup"),self.migrationSource.path?:SCL(@"parity.unknown_value"),self.migrationDestination.path?:SCL(@"parity.unknown_value")] text:[self.migrationGuide componentsJoinedByString:@"\n\n"]];
 }
 - (void)showExtraDiagnostics:(id)sender{
-    (void)sender;if(!self.busy&&[self.page isEqual:SCPageSystem])SCShowExtraDiagnostics(self.window);
+    (void)sender;if(!self.busy&&[self.page isEqual:SCPageSystem])SCShowExtraDiagnostics([self presentationWindow]);
 }
 - (void)showOSGuidance:(id)sender{
     (void)sender;if(self.busy)return;
-    if(self.table.selectedRow>=0&&self.table.selectedRow<(NSInteger)self.visible.count){
-        NSDictionary *selected=self.visible[self.table.selectedRow];NSString *page=[self.page copy];
-        if([page isEqual:SCPageDeveloper]&&SCDeveloperResourceManage(self.window,selected,^{if(!self.busy&&[self.page isEqual:page])[self startScanWithVerifiedDuplicates:NO];}))return;
-        if(SCShowUserAppAction(self.window,selected,page,^BOOL{
-            NSInteger i=self.table.selectedRow;return !self.busy&&[self.page isEqual:page]&&i>=0&&i<(NSInteger)self.visible.count&&self.visible[i]==selected;
+    if(self.table.selectedRow>=0&&self.table.selectedRow<(NSInteger)self.table.numberOfRows){
+        NSDictionary *selected=[self storageResultAtRow:self.table.selectedRow];NSString *page=[self.page copy];
+        if([page isEqual:SCPageDeveloper]&&SCDeveloperResourceManage([self presentationWindow],selected,^{if(!self.busy&&[self.page isEqual:page])[self startScanWithVerifiedDuplicates:NO];}))return;
+        if(SCShowUserAppAction([self presentationWindow],selected,page,^BOOL{
+            NSInteger i=self.table.selectedRow;return !self.busy&&[self.page isEqual:page]&&i>=0&&i<(NSInteger)self.table.numberOfRows&&[self storageResultAtRow:i]==selected;
         },^{if(!self.busy&&[self.page isEqual:page])[self loadPage];}))return;
     }
     NSString *key=[self.page isEqual:SCPageApplications]?@"parity.apps_guidance":
        ([self.page isEqual:SCPageStartup]?@"parity.startup_guidance":@"parity.system_guidance");
-    if([self.page isEqual:SCPageApplications]&&self.table.selectedRow>=0&&self.table.selectedRow<(NSInteger)self.visible.count){
-        NSDictionary *row=self.visible[self.table.selectedRow];NSArray *protections=SCLoadProtections();
+    if([self.page isEqual:SCPageApplications]&&self.table.selectedRow>=0&&self.table.selectedRow<(NSInteger)self.table.numberOfRows){
+        NSDictionary *row=[self storageResultAtRow:self.table.selectedRow];NSArray *protections=SCLoadProtections();
         if(protections&&SCInspectionRowCanGuideUninstall(row,protections)){
             NSAlert *a=[NSAlert new];a.messageText=SCL(@"inspection.parity.uninstall_guide");a.informativeText=SCL(@"inspection.parity.uninstall_detail");
             [a addButtonWithTitle:SCL(@"ui.reveal.in.finder")];[a addButtonWithTitle:SCL(@"ui.close")];
-            [a beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response){
+            [a beginSheetModalForWindow:[self presentationWindow] completionHandler:^(NSModalResponse response){
                 if(response==NSAlertFirstButtonReturn){NSArray *fresh=SCLoadProtections();
-                    if(fresh&&SCInspectionRowCanGuideUninstall(row,fresh)&&self.table.selectedRow>=0&&self.visible[self.table.selectedRow]==row)[self reveal:nil];}
+                    if(fresh&&SCInspectionRowCanGuideUninstall(row,fresh)&&self.table.selectedRow>=0&&[self storageResultAtRow:self.table.selectedRow]==row)[self reveal:nil];}
             }];return;
         }
     }
@@ -1180,78 +1477,15 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
     NSDictionary *snapshot=self.spaceSnapshot;
     NSAlert *a=[NSAlert new];a.messageText=SCL(@"parity.save_snapshot_title");a.informativeText=SCL(@"parity.save_snapshot_message");
     [a addButtonWithTitle:SCL(@"ui.save")];[a addButtonWithTitle:SCL(@"ui.cancel")];
-    [a beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response){
+    [a beginSheetModalForWindow:[self presentationWindow] completionHandler:^(NSModalResponse response){
         if(response!=NSAlertFirstButtonReturn||self.spaceSnapshot!=snapshot)return;
         NSString *error=nil;BOOL saved=SCSaveVolumeSnapshot(snapshot,&error);
         [self alert:SCL(@"parity.save_snapshot") info:saved?SCL(@"parity.save_snapshot_done"):(error?:SCL(@"parity.operation_failed"))];
     }];
 }
-- (void)presentSpaceComparison:(NSDictionary *)baseline current:(NSDictionary *)current selection:(NSDictionary *)selection{
-    NSDictionary *result=SCCompareVolumeSnapshots(baseline,current);
-    NSMutableArray *lines=[NSMutableArray array];
-    NSString *info=result[@"reason"]?:SCL(@"parity.compare_message");
-    if([result[@"comparable"] boolValue]){
-        NSString *span=[NSString stringWithFormat:SCL(@"space.compare.dates"),SCVolumeSnapshotDateLabel(baseline[@"timestamp"]),
-            SCVolumeSnapshotDateLabel(current[@"timestamp"])];
-        if(selection){
-            span=[span stringByAppendingFormat:@"\n%@",[NSString stringWithFormat:SCL(@"space.compare.span"),
-                [selection[@"actualSpanSeconds"] doubleValue]/86400.0,[selection[@"targetOffsetSeconds"] doubleValue]/86400.0]];
-        }
-        info=[NSString stringWithFormat:@"%@\n%@",info,span];
-        [lines addObject:[NSString stringWithFormat:SCL(@"parity.compare_line"),SCL(@"parity.total_logical"),SignedSize(result[@"deltaBytes"])]];
-    }
-    for(NSDictionary *row in result[@"rows"]){
-        NSString *line=[NSString stringWithFormat:SCL(@"parity.compare_line"),row[@"name"]?:@"",SignedSize(row[@"deltaBytes"])];
-        if([row[@"hotspot"] boolValue])line=[line stringByAppendingFormat:@" · %@",SCL(@"space.compare.hotspot")];
-        [lines addObject:line];
-    }
-    if([result[@"comparable"] boolValue]){
-        [lines addObjectsFromArray:@[@"",SCL(@"space.deep.heading")]];
-        if(![result[@"deepBothRecorded"] boolValue])[lines addObject:SCL(@"space.deep.legacy")];
-        else{
-            [lines addObject:[NSString stringWithFormat:SCL(@"space.deep.coverage"),result[@"deepComparedBranches"],result[@"deepUnmatchedBranches"],result[@"deepOmittedBefore"],result[@"deepOmittedAfter"]]];
-            [lines addObject:SCL(@"space.deep.note")];
-            if([result[@"deepOmittedChanges"] unsignedIntegerValue])[lines addObject:[NSString stringWithFormat:SCL(@"space.deep.omitted"),result[@"deepOmittedChanges"]]];
-            for(NSDictionary *row in result[@"deepRows"]){
-                NSString *line=[NSString stringWithFormat:SCL(@"parity.compare_line"),row[@"name"],SignedSize(row[@"deltaBytes"])];
-                if([row[@"hotspot"] boolValue])line=[line stringByAppendingFormat:@" · %@",SCL(@"space.compare.hotspot")];
-                [lines addObject:line];
-            }
-            if(![result[@"deepRows"] count])[lines addObject:SCL(@"space.deep.no_changes")];
-        }
-    }
-    [self showTextSheet:SCL(@"parity.compare_results") info:info text:[lines componentsJoinedByString:@"\n"]];
-}
-- (void)compareSpaceSnapshot:(id)sender{
-    (void)sender;if(self.busy||![self.page isEqual:SCPageSpace]||!self.spaceSnapshot)return;
-    NSDictionary *current=self.spaceSnapshot;NSString *error=nil;NSArray *saved=SCLoadVolumeSnapshots(&error);
-    NSArray *eligible=SCVolumeEligibleBaselines(saved?:@[],current);
-    if(!eligible.count){[self alert:SCL(@"parity.compare_title") info:error?:SCL(@"space.compare.no_baseline")];return;}
-    NSAlert *a=[NSAlert new];a.messageText=SCL(@"parity.compare_title");a.informativeText=SCL(@"space.compare.choose");
-    NSPopUpButton *picker=[[NSPopUpButton alloc]initWithFrame:NSMakeRect(0,0,540,30) pullsDown:NO];
-    NSArray *labels=@[SCL(@"space.compare.prior"),SCL(@"space.compare.days7"),SCL(@"space.compare.days30")];
-    NSArray *days=@[@0,@7,@30];
-    for(NSUInteger i=0;i<days.count;i++){
-        NSDictionary *selection=SCVolumeChooseBaseline(eligible,current,[days[i] unsignedIntegerValue]);
-        if(!selection)continue;
-        NSString *title=[NSString stringWithFormat:@"%@ · %@",labels[i],SCVolumeSnapshotDateLabel(selection[@"baseline"][@"timestamp"])];
-        NSMenuItem *item=[[NSMenuItem alloc]initWithTitle:title action:NULL keyEquivalent:@""];
-        item.representedObject=selection;[picker.menu addItem:item];
-    }
-    [picker.menu addItem:[NSMenuItem separatorItem]];
-    for(NSDictionary *snapshot in eligible){
-        NSString *title=[NSString stringWithFormat:SCL(@"space.compare.custom"),SCVolumeSnapshotDateLabel(snapshot[@"timestamp"])];
-        NSMenuItem *item=[[NSMenuItem alloc]initWithTitle:title action:NULL keyEquivalent:@""];
-        item.representedObject=@{@"baseline":snapshot};[picker.menu addItem:item];
-    }
-    [picker selectItemAtIndex:0];a.accessoryView=picker;
-    [a addButtonWithTitle:SCL(@"parity.compare_action")];[a addButtonWithTitle:SCL(@"ui.cancel")];
-    [a beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response){
-        if(response!=NSAlertFirstButtonReturn||self.spaceSnapshot!=current)return;
-        NSDictionary *selection=picker.selectedItem.representedObject;
-        if(selection[@"baseline"])[self presentSpaceComparison:selection[@"baseline"] current:current
-            selection:selection[@"actualSpanSeconds"]?selection:nil];
-    }];
+- (void)compareSpaceSnapshot:(id)sender {
+    (void)sender;if(self.busy||![self.page isEqual:SCPageSpace])return;
+    self.spaceTabs.selectedSegment=2;[self spaceTabChanged:nil];
 }
 - (void)showSpaceDetails:(id)sender{
     (void)sender;
@@ -1259,23 +1493,8 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
     [self showTextSheet:SCL(@"space.details.title") info:self.spaceBranch[@"path"] text:SCMetadataSpaceDetailsText(self.spaceBranch)];
 }
 - (void)showSpaceTrend:(id)sender{
-    (void)sender;if(self.busy||![self.page isEqual:SCPageSpace]||!self.spaceSnapshot)return;
-    NSString *error=nil;NSArray *saved=SCLoadVolumeSnapshots(&error);
-    NSDictionary *trend=SCVolumeTrend(saved?:@[],self.spaceSnapshot);NSArray *points=trend[@"points"];
-    if(![trend[@"available"] boolValue]){[self alert:SCL(@"space.trend.action") info:error?:SCL(@"space.compare.no_baseline")];return;}
-    NSAlert *a=[NSAlert new];a.messageText=SCL(@"space.trend.action");
-    a.informativeText=[NSString stringWithFormat:SCL(@"space.trend.summary"),(unsigned long)points.count,
-        [trend[@"spanSeconds"] doubleValue]/86400.0,SignedSize(trend[@"deltaBytes"]),SignedSize(trend[@"averageBytesPerDay"])];
-    NSView *container=[[NSView alloc]initWithFrame:NSMakeRect(0,0,580,340)];
-    SCVolumeTrendView *graph=[[SCVolumeTrendView alloc]initWithFrame:NSMakeRect(0,130,580,210) trend:trend];
-    [container addSubview:graph];
-    NSMutableArray *lines=[NSMutableArray array];
-    for(NSDictionary *point in points)[lines addObject:[NSString stringWithFormat:@"%@ · %@",SCVolumeSnapshotDateLabel(point[@"timestamp"]),SizeText(point[@"logicalBytes"])]];
-    NSTextView *list=[[NSTextView alloc]initWithFrame:NSMakeRect(0,0,560,110)];list.editable=NO;
-    list.string=[lines componentsJoinedByString:@"\n"];list.font=[NSFont systemFontOfSize:12];
-    NSScrollView *sc=Scroll(list,NO);sc.frame=NSMakeRect(0,0,580,120);[container addSubview:sc];
-    a.accessoryView=container;[a addButtonWithTitle:SCL(@"ui.close")];
-    [a beginSheetModalForWindow:self.window completionHandler:nil];
+    (void)sender;if(self.busy||![self.page isEqual:SCPageSpace])return;
+    self.spaceTabs.selectedSegment=2;[self spaceTabChanged:nil];
 }
 
 - (NSArray<NSDictionary *> *)historyDisplayRows:(NSArray<NSDictionary *> *)entries{
@@ -1305,8 +1524,8 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
 - (void)acknowledgeHistory:(id)sender{
     (void)sender;
     NSInteger selected=self.table.selectedRow;
-    if(self.busy||![self.page isEqual:SCPageHistory]||!self.historyValid||selected<0||selected>=(NSInteger)self.visible.count)return;
-    NSDictionary *record=self.visible[selected][@"journalRecord"];
+    if(self.busy||![self.page isEqual:SCPageHistory]||!self.historyValid||selected<0||selected>=(NSInteger)self.table.numberOfRows)return;
+    NSDictionary *record=[self storageResultAtRow:selected][@"journalRecord"];
     if(!SCTrashJournalNeedsReview(record))return;
     NSAlert *a=[NSAlert new];a.messageText=SCL(@"journal.review_action");
     NSString *reviewPath=record[@"path"]?:@"";
@@ -1314,7 +1533,7 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
         reviewPath=[reviewPath stringByAppendingFormat:@"\n%@",[NSString stringWithFormat:SCL(@"journal.restore_destination"),record[@"review"][@"destination"]]];
     a.informativeText=[NSString stringWithFormat:SCL(@"journal.review_confirm"),reviewPath];
     [a addButtonWithTitle:SCL(@"journal.acknowledge")];[a addButtonWithTitle:SCL(@"ui.cancel")];
-    [a beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response){
+    [a beginSheetModalForWindow:[self presentationWindow] completionHandler:^(NSModalResponse response){
         if(response!=NSAlertFirstButtonReturn)return;
         NSString *error=nil;
         BOOL ok=SCTrashJournalAcknowledge(record[@"journalID"],record[@"outcome"],&error);
@@ -1328,11 +1547,11 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
     NSButton *include=[NSButton checkboxWithTitle:SCL(@"parity.include_paths") target:nil action:NULL];
     include.state=NSControlStateValueOff;include.frame=NSMakeRect(0,0,400,26);a.accessoryView=include;
     [a addButtonWithTitle:SCL(@"parity.export")];[a addButtonWithTitle:SCL(@"ui.cancel")];
-    [a beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response){
+    [a beginSheetModalForWindow:[self presentationWindow] completionHandler:^(NSModalResponse response){
         if(response!=NSAlertFirstButtonReturn)return;
         BOOL includePaths=include.state==NSControlStateValueOn;
         NSSavePanel *panel=[NSSavePanel savePanel];panel.allowedFileTypes=@[@"csv"];panel.nameFieldStringValue=@"SysClean-History.csv";
-        [panel beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse saved){
+        [panel beginSheetModalForWindow:[self presentationWindow] completionHandler:^(NSModalResponse saved){
             if(saved!=NSModalResponseOK)return;
             NSString *error=nil;BOOL ok=SCExportHistoryCSV(entries,includePaths,panel.URL,&error);
             [self alert:SCL(@"parity.export_history") info:ok?SCL(@"parity.export_done"):(error?:SCL(@"parity.operation_failed"))];
@@ -1344,7 +1563,7 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
     NSAlert *a=[NSAlert new];a.messageText=clear?SCL(@"parity.clear_title"):SCL(@"parity.prune_title");
     a.informativeText=clear?SCL(@"parity.clear_message"):SCL(@"parity.prune_message");
     [a addButtonWithTitle:SCL(@"parity.delete_records")];[a addButtonWithTitle:SCL(@"ui.cancel")];
-    [a beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response){
+    [a beginSheetModalForWindow:[self presentationWindow] completionHandler:^(NSModalResponse response){
         if(response!=NSAlertFirstButtonReturn)return;
         NSString *error=nil;NSUInteger removed=0;
         BOOL ok=clear?SCClearHistory(&error):SCPruneHistory90Days([NSDate date],&removed,&error);
@@ -1358,6 +1577,9 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
 
 - (void)loadCustomRuleRows{
     NSString *error=nil;self.customRules=SCLoadCustomRules(&error);self.customValid=self.customRules!=nil&&!error;
+    [self populateCustomRuleRowsWithError:error];
+}
+- (void)populateCustomRuleRowsWithError:(NSString *)error {
     NSMutableArray *rows=[NSMutableArray array];
     for(NSUInteger i=0;i<self.customRules.count;i++){
         NSDictionary *rule=self.customRules[i];
@@ -1374,8 +1596,8 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
 - (NSDictionary *)selectedCustomRuleRow{
     if(self.busy||self.customResults||![self.page isEqual:SCPageCustomRules]||!self.customValid)return nil;
     NSInteger selected=self.table.selectedRow;
-    if(selected<0||selected>=(NSInteger)self.visible.count)return nil;
-    NSDictionary *row=self.visible[selected];
+    if(selected<0||selected>=(NSInteger)self.table.numberOfRows)return nil;
+    NSDictionary *row=[self storageResultAtRow:selected];
     return [row[@"rule"] isKindOfClass:NSDictionary.class]?row:nil;
 }
 - (BOOL)persistCustomRules:(NSArray<NSDictionary *> *)rules{
@@ -1402,60 +1624,101 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
         number=number*10+digit;
     }return @(number);
 }
-- (void)editCustomRuleAtIndex:(NSNumber *)index existing:(NSDictionary *)old root:(NSURL *)root{
-    NSAlert *a=[NSAlert new];a.messageText=index?SCL(@"parity.custom_edit"):SCL(@"parity.custom_add");
-    a.informativeText=[NSString stringWithFormat:@"%@\n%@",root.path,SCL(@"parity.custom_form")];
-    NSArray *labels=@[SCL(@"parity.custom_name"),SCL(@"parity.custom_includes"),SCL(@"parity.custom_excludes"),
-        SCL(@"parity.custom_ext"),SCL(@"parity.custom_days"),SCL(@"parity.custom_bytes")];
-    NSArray *values=@[old[@"name"]?:@"",old? [old[@"include"] componentsJoinedByString:@", "]:@"*",
-        old? [old[@"exclude"] componentsJoinedByString:@", "]:@"",old? [old[@"extensions"] componentsJoinedByString:@", "]:@"",
+- (void)startRuleEditor:(NSNumber *)index existing:(NSDictionary *)old {
+    self.editingRule=YES;self.ruleEditIndex=index;self.ruleRoot=old[@"root"]?[NSURL fileURLWithPath:old[@"root"] isDirectory:YES]:nil;self.ruleRootInitial=self.ruleRoot;self.previewedRule=nil;self.rulePreviewDetails.string=@"";
+    self.editorOriginalRules=[self.customRules copy];self.ruleSave.enabled=NO;
+    NSArray *values=@[old[@"name"]?:@"",old?[old[@"include"] componentsJoinedByString:@", "]:@"*",
+        old?[old[@"exclude"] componentsJoinedByString:@", "]:@"",old?[old[@"extensions"] componentsJoinedByString:@", "]:@"",
         old?[old[@"days"] stringValue]:@"30",old?[old[@"minBytes"] stringValue]:@"0"];
-    NSView *form=[[NSView alloc]initWithFrame:NSMakeRect(0,0,520,220)];NSMutableArray<NSTextField *> *fields=[NSMutableArray array];
-    for(NSUInteger i=0;i<labels.count;i++){
-        CGFloat y=185-i*27;NSTextField *label=Label(labels[i],12,NO);label.frame=NSMakeRect(0,y,160,22);
-        NSTextField *field=[[NSTextField alloc]initWithFrame:NSMakeRect(160,y,355,23)];field.stringValue=values[i];
-        field.accessibilityLabel=labels[i];[form addSubview:label];[form addSubview:field];[fields addObject:field];
-    }
-    NSButton *recursive=[NSButton checkboxWithTitle:SCL(@"parity.custom_recursive") target:nil action:NULL];
-    recursive.frame=NSMakeRect(0,0,250,26);recursive.state=!old||[old[@"recursive"] boolValue]?NSControlStateValueOn:NSControlStateValueOff;
-    NSButton *enabled=[NSButton checkboxWithTitle:SCL(@"parity.custom_enabled") target:nil action:NULL];
-    enabled.frame=NSMakeRect(260,0,250,26);enabled.state=!old||[old[@"enabled"] boolValue]?NSControlStateValueOn:NSControlStateValueOff;
-    [form addSubview:recursive];[form addSubview:enabled];a.accessoryView=form;
-    [a addButtonWithTitle:SCL(@"ui.save")];[a addButtonWithTitle:SCL(@"ui.cancel")];
-    [a beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response){
-        if(response!=NSAlertFirstButtonReturn)return;
-        NSNumber *days=[self unsignedValue:fields[4].stringValue],*bytes=[self unsignedValue:fields[5].stringValue];
-        if(!days||!bytes){[self alert:a.messageText info:SCL(@"parity.custom_form")];return;}
-        NSDictionary *input=@{@"name":fields[0].stringValue,@"root":root.path,
-            @"include":[self commaValues:fields[1].stringValue],@"exclude":[self commaValues:fields[2].stringValue],
-            @"extensions":[self commaValues:fields[3].stringValue],@"days":days,@"minBytes":bytes,
-            @"recursive":@(recursive.state==NSControlStateValueOn),@"enabled":@(enabled.state==NSControlStateValueOn)};
-        NSString *error=nil;NSDictionary *rule=SCNormalizeCustomRule(input,&error);
-        if(!rule){[self alert:a.messageText info:error?:SCL(@"parity.operation_failed")];return;}
-        NSArray *current=SCLoadCustomRules(&error);
-        if(!current||![current isEqual:self.customRules]){[self alert:a.messageText info:error?:SCL(@"parity.operation_failed")];[self loadPage];return;}
-        NSMutableArray *changed=[current mutableCopy];
-        if(index){NSUInteger i=index.unsignedIntegerValue;if(i>=changed.count)return;changed[i]=rule;}
-        else [changed addObject:rule];
-        [self persistCustomRules:changed];
+    for(NSUInteger i=0;i<values.count;i++)self.ruleFields[i].stringValue=values[i];
+    self.ruleRootLabel.stringValue=old[@"root"]?:SCL(@"parity.custom_choose");
+    self.ruleRecursive.state=!old||[old[@"recursive"] boolValue]?NSControlStateValueOn:NSControlStateValueOff;
+    self.ruleEnabled.state=!old||[old[@"enabled"] boolValue]?NSControlStateValueOn:NSControlStateValueOff;
+    self.ruleFeedback.stringValue=SCBilingual(@"请选择目录，然后预览匹配结果。",@"Choose a folder, then preview the matches.");
+    [self layoutRightPane];
+}
+- (void)addCustomRule:(id)sender {
+    (void)sender;if(self.busy||![self.page isEqual:SCPageCustomRules]||!self.customValid||self.customResults)return;
+    [self startRuleEditor:nil existing:nil];
+}
+- (void)editCustomRule:(id)sender {
+    (void)sender;NSDictionary *row=[self selectedCustomRuleRow];if(!row)return;
+    [self startRuleEditor:row[@"ruleIndex"] existing:row[@"rule"]];
+}
+- (void)chooseRuleRoot:(id)sender {
+    (void)sender;if(self.busy||!self.editingRule)return;
+    [self chooseDirectory:SCL(@"parity.custom_choose") initial:self.ruleRoot?:self.ruleRootInitial completion:^(NSURL *root){
+        self.ruleRoot=root;self.ruleRootLabel.stringValue=root.path;self.previewedRule=nil;self.ruleSave.enabled=NO;
     }];
 }
-- (void)addCustomRule:(id)sender{
-    (void)sender;if(self.busy||![self.page isEqual:SCPageCustomRules]||!self.customValid||self.customResults)return;
-    [self chooseDirectory:SCL(@"parity.custom_choose") initial:nil completion:^(NSURL *root){[self editCustomRuleAtIndex:nil existing:nil root:root];}];
+- (NSDictionary *)ruleEditorValue {
+    if(!self.ruleRoot)return nil;
+    NSNumber *days=[self unsignedValue:self.ruleFields[4].stringValue],*bytes=[self unsignedValue:self.ruleFields[5].stringValue];
+    if(!days||!bytes)return nil;
+    NSDictionary *input=@{@"name":self.ruleFields[0].stringValue,@"root":self.ruleRoot.path,
+        @"include":[self commaValues:self.ruleFields[1].stringValue],@"exclude":[self commaValues:self.ruleFields[2].stringValue],
+        @"extensions":[self commaValues:self.ruleFields[3].stringValue],@"days":days,@"minBytes":bytes,
+        @"recursive":@(self.ruleRecursive.state==NSControlStateValueOn),@"enabled":@(self.ruleEnabled.state==NSControlStateValueOn)};
+    return SCNormalizeCustomRule(input,NULL);
 }
-- (void)editCustomRule:(id)sender{
-    (void)sender;NSDictionary *row=[self selectedCustomRuleRow];if(!row)return;
-    NSDictionary *rule=row[@"rule"];NSNumber *index=row[@"ruleIndex"];
-    [self chooseDirectory:SCL(@"parity.custom_choose") initial:[NSURL fileURLWithPath:rule[@"root"] isDirectory:YES]
-        completion:^(NSURL *root){[self editCustomRuleAtIndex:index existing:rule root:root];}];
+- (void)previewRuleEditor:(id)sender {
+    (void)sender;if(self.busy||!self.editingRule)return;
+    self.previewedRule=nil;self.rulePreviewMatched=nil;self.rulePreviewReviewable=nil;self.rulePreviewRows=nil;self.ruleSave.enabled=NO;self.rulePreviewDetails.string=@"";
+    NSDictionary *rule=[self ruleEditorValue];NSArray *protections=SCLoadProtections();
+    if(!rule||!protections||![SCLoadCustomRules(NULL) isEqual:self.editorOriginalRules]){
+        self.ruleFeedback.stringValue=SCL(@"parity.custom_form");return;
+    }
+    NSMutableDictionary *previewInput=[rule mutableCopy];previewInput[@"enabled"]=@YES;
+    NSURL *root=self.ruleRoot;self.busy=YES;self.token=[SCCancellationToken new];SCCancellationToken *token=self.token;
+    NSString *taskID=NSUUID.UUID.UUIDString;self.taskID=taskID;[self.spinner startAnimation:nil];[self updateControls];
+    self.ruleFeedback.stringValue=SCL(@"ui.reading.in.the.background.cancel.at.any");
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
+        __block BOOL incomplete=NO;NSDictionary *result=nil;
+        @try {result=SCPreviewCustomRule(previewInput,root,token,protections,^(NSString *issue){if(SCIsIncompleteIssue(issue))incomplete=YES;});}
+        @catch(NSException *exception){(void)exception;incomplete=YES;}
+        dispatch_async(dispatch_get_main_queue(),^{
+            if(![self.taskID isEqual:taskID])return;
+            self.busy=NO;self.token=nil;[self.spinner stopAnimation:nil];
+            BOOL valid=result&&!incomplete&&!token.isCancelled&&![result[@"partial"] boolValue]&&![result[@"cancelled"] boolValue]&&!result[@"error"]&&
+                [(self.editingRule?[self ruleEditorValue]:nil) isEqual:rule]&&[SCLoadProtections() isEqual:protections]&&[SCLoadCustomRules(NULL) isEqual:self.editorOriginalRules];
+            if(valid){self.previewedRule=rule;self.previewedProtections=protections;self.ruleSave.enabled=YES;
+                self.rulePreviewRows=result[@"rows"];[self updateRulePreviewDetails];
+                self.rulePreviewMatched=result[@"matched"]?:@0;self.rulePreviewReviewable=@([result[@"rows"] count]);
+                self.ruleFeedback.stringValue=[NSString stringWithFormat:SCBilingual(@"匹配 %@ 项，可复核 %@ 项。核对后保存。",@"%@ matches, %@ reviewable. Review before saving."),self.rulePreviewMatched,self.rulePreviewReviewable];
+            }else self.ruleFeedback.stringValue=result[@"error"]?:SCL(@"parity.partial_readonly");
+            [self updateControls];
+        });
+    });
+}
+- (void)updateRulePreviewDetails {
+    NSMutableArray *lines=[NSMutableArray array];
+    for(NSDictionary *row in self.rulePreviewRows){
+        if(lines.count>=100)break;
+        NSString *status=row[@"status"]?:([row[@"preview"] boolValue]?SCBilingual(@"可复核",@"Reviewable"):SCBilingual(@"只读",@"Read-only"));
+        [lines addObject:[NSString stringWithFormat:@"%@  ·  %@  ·  %@",row[@"path"]?:row[@"name"]?:@"",SizeText(row[@"bytes"]),status]];
+    }
+    self.rulePreviewDetails.string=[lines componentsJoinedByString:@"\n"];
+}
+- (void)saveRuleEditor:(id)sender {
+    (void)sender;if(self.busy||!self.editingRule||!self.previewedRule)return;
+    NSArray *current=SCLoadCustomRules(NULL);NSDictionary *rule=[self ruleEditorValue];
+    if(![rule isEqual:self.previewedRule]||![current isEqual:self.editorOriginalRules]||![SCLoadProtections() isEqual:self.previewedProtections]){
+        self.previewedRule=nil;self.ruleSave.enabled=NO;self.ruleFeedback.stringValue=SCL(@"parity.custom_form");return;
+    }
+    NSMutableArray *changed=[current mutableCopy];
+    if(self.ruleEditIndex){NSUInteger index=self.ruleEditIndex.unsignedIntegerValue;if(index>=changed.count)return;changed[index]=rule;}
+    else [changed addObject:rule];
+    self.previewedRule=nil;self.ruleSave.enabled=NO;[self persistCustomRules:changed];
+}
+- (void)cancelRuleEditor:(id)sender {
+    (void)sender;if(self.busy)return;self.editingRule=NO;self.previewedRule=nil;[self layoutRightPane];
 }
 - (void)removeCustomRule:(id)sender{
     (void)sender;NSDictionary *row=[self selectedCustomRuleRow];if(!row)return;
     NSArray *original=[self.customRules copy];NSUInteger index=[row[@"ruleIndex"] unsignedIntegerValue];
     NSAlert *a=[NSAlert new];a.messageText=SCL(@"parity.custom_remove_title");a.informativeText=SCL(@"parity.custom_remove_message");
     [a addButtonWithTitle:SCL(@"parity.remove_rule")];[a addButtonWithTitle:SCL(@"ui.cancel")];
-    [a beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response){
+    [a beginSheetModalForWindow:[self presentationWindow] completionHandler:^(NSModalResponse response){
         if(response!=NSAlertFirstButtonReturn)return;
         NSArray *current=SCLoadCustomRules(NULL);if(![current isEqual:original]||index>=current.count){[self loadPage];return;}
         NSMutableArray *changed=[current mutableCopy];[changed removeObjectAtIndex:index];[self persistCustomRules:changed];
@@ -1476,7 +1739,7 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
     (void)sender;if(self.busy||![self.page isEqual:SCPageCustomRules]||self.customResults||!self.customValid)return;
     NSOpenPanel *panel=[NSOpenPanel openPanel];panel.canChooseFiles=YES;panel.canChooseDirectories=NO;
     panel.allowedFileTypes=@[@"json"];panel.allowsMultipleSelection=NO;panel.resolvesAliases=NO;
-    [panel beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response){
+    [panel beginSheetModalForWindow:[self presentationWindow] completionHandler:^(NSModalResponse response){
         if(response!=NSModalResponseOK||!panel.URL.isFileURL)return;
         NSString *error=nil;NSData *data=nil;
         // Explicitly chosen import only. Reject nonregular, symlink, remote
@@ -1505,7 +1768,7 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
         NSAlert *a=[NSAlert new];a.messageText=SCL(@"parity.custom_import_title");
         a.informativeText=[NSString stringWithFormat:SCL(@"parity.custom_import_message"),(unsigned long)rules.count];
         [a addButtonWithTitle:SCL(@"ui.save")];[a addButtonWithTitle:SCL(@"ui.cancel")];
-        [a beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse confirmed){
+        [a beginSheetModalForWindow:[self presentationWindow] completionHandler:^(NSModalResponse confirmed){
             if(confirmed!=NSAlertFirstButtonReturn||![SCLoadCustomRules(NULL) isEqual:original])return;
             if([self persistCustomRules:rules])[self alert:SCL(@"parity.custom_import_title") info:SCL(@"parity.custom_import_done")];
         }];
@@ -1516,44 +1779,46 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
     NSString *error=nil;NSData *data=SCCustomRulesExportJSON(self.customRules,&error);
     if(!data){[self alert:SCL(@"parity.custom_export") info:error?:SCL(@"parity.operation_failed")];return;}
     NSSavePanel *panel=[NSSavePanel savePanel];panel.allowedFileTypes=@[@"json"];panel.nameFieldStringValue=@"SysClean-Rules.json";panel.message=SCL(@"parity.custom_export_warning");
-    [panel beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response){
+    [panel beginSheetModalForWindow:[self presentationWindow] completionHandler:^(NSModalResponse response){
         if(response!=NSModalResponseOK||!panel.URL.isFileURL)return;
         BOOL ok=[data writeToURL:panel.URL options:NSDataWritingWithoutOverwriting error:NULL];
         [self alert:SCL(@"parity.custom_export") info:ok?SCL(@"parity.custom_export_done"):SCL(@"parity.operation_failed")];
     }];
 }
 - (void)showPreferencesOperations:(id)sender{
-    (void)sender;if(!self.busy&&[self.page isEqual:SCPageSettings])SCShowPreferencesOperations(self.window, ^{[self loadPage];});
+    (void)sender;if(!self.busy&&[self.page isEqual:SCPageSettings])SCShowPreferencesOperations([self presentationWindow], ^{[self loadPage];});
 }
 - (void)protectSelectedPath:(id)sender{
     (void)sender;if(self.busy)return;NSInteger i=self.table.selectedRow;
-    if(i<0||i>=(NSInteger)self.visible.count)return;
-    NSString *path=self.visible[i][@"path"];
-    if([path hasPrefix:@"/"])SCShowPathProtectionOperations(self.window,path,^{[self loadPage];});
+    if(i<0||i>=(NSInteger)self.table.numberOfRows)return;
+    NSString *path=[self storageResultAtRow:i][@"path"];
+    if([path hasPrefix:@"/"])SCShowPathProtectionOperations([self presentationWindow],path,^{[self loadPage];});
 }
-- (void)addProtection:(id)sender{
-    (void)sender;NSArray *current=SCLoadSavedProtections();if(!current){[self alert:SCL(@"ui.protection.list.unreadable") info:SCL(@"ui.damaged.protection.settings.cannot.be.overwritten")];return;}
-    NSAlert *a=[NSAlert new];a.messageText=SCL(@"ui.add.protection");
-    a.informativeText=[NSString stringWithFormat:@"%@\n%@",SCL(@"ui.enter.an.absolute.file.or.directory.path"),SCL(@"history.parity.protection.ext_help")];
-    NSTextField *input=[[NSTextField alloc]initWithFrame:NSMakeRect(0,0,470,26)];input.placeholderString=SCL(@"history.parity.protection.ext_example");a.accessoryView=input;
-    [a addButtonWithTitle:SCL(@"ui.add")];[a addButtonWithTitle:SCL(@"ui.cancel")];
-    [a beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response){
-        if(response!=NSAlertFirstButtonReturn)return;
-        NSString *s=[input.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-        if([s hasPrefix:@"/"])s=s.stringByStandardizingPath;
-        if(!SCValidProtection(s)||current.count>=256){[self alert:SCL(@"ui.invalid.protection.entry") info:SCL(@"ui.enter.a.valid.absolute.path.or.bundle")];return;}
-        if(![current isEqual:SCLoadSavedProtections()]||(![current containsObject:s]&&!SCSaveProtections([current arrayByAddingObject:s]))){
-            [self alert:SCL(@"ui.invalid.protection.entry") info:SCL(@"prefs.invalid")];return;
-        }
-        [self loadPage];
+- (void)browseProtection:(id)sender {
+    (void)sender;if(self.busy)return;
+    NSOpenPanel *panel=[NSOpenPanel openPanel];panel.canChooseFiles=YES;panel.canChooseDirectories=YES;panel.allowsMultipleSelection=NO;
+    [panel beginSheetModalForWindow:[self presentationWindow] completionHandler:^(NSModalResponse response){
+        if(response==NSModalResponseOK&&panel.URL.isFileURL){self.protectionInput.stringValue=panel.URL.path;[self.protectionType selectItemAtIndex:0];}
     }];
 }
+- (void)addProtection:(id)sender{
+    (void)sender;if(self.busy||![self.page isEqual:SCPageSettings])return;
+    NSArray *current=SCLoadSavedProtections();
+    if(!current){self.protectionFeedback.stringValue=SCL(@"ui.damaged.protection.settings.cannot.be.overwritten");return;}
+    NSString *value=[self.protectionInput.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if(self.protectionType.indexOfSelectedItem==0&&[value hasPrefix:@"/"])value=value.stringByStandardizingPath;
+    else if(self.protectionType.indexOfSelectedItem==1&&![value hasPrefix:@"bundle:"])value=[@"bundle:" stringByAppendingString:value];
+    else if(self.protectionType.indexOfSelectedItem==2&&![value containsString:@":"])value=[@"ext:" stringByAppendingString:value.lowercaseString];
+    if(!SCValidProtection(value)||current.count>=256){self.protectionFeedback.stringValue=SCL(@"ui.enter.a.valid.absolute.path.or.bundle");return;}
+    if(![current isEqual:SCLoadSavedProtections()]||(![current containsObject:value]&&!SCSaveProtections([current arrayByAddingObject:value]))){self.protectionFeedback.stringValue=SCL(@"prefs.invalid");return;}
+    self.protectionInput.stringValue=@"";self.protectionFeedback.stringValue=SCL(@"prefs.path_added");[self loadPage];
+}
 - (void)removeProtection:(id)sender{
-    (void)sender;NSInteger idx=self.table.selectedRow;if(idx<0||idx>=(NSInteger)self.visible.count)return;
-    NSString *value=self.visible[idx][@"protection"];NSArray *all=SCLoadSavedProtections();if(!value||!all)return;
+    (void)sender;NSInteger idx=self.table.selectedRow;if(idx<0||idx>=(NSInteger)self.table.numberOfRows)return;
+    NSString *value=[self storageResultAtRow:idx][@"protection"];NSArray *all=SCLoadSavedProtections();if(!value||!all)return;
     NSAlert *a=[NSAlert new];a.messageText=SCL(@"ui.remove.protection");a.informativeText=SCL(@"prefs.remove_warning");
     [a addButtonWithTitle:SCL(@"ui.remove.protection")];[a addButtonWithTitle:SCL(@"ui.cancel")];
-    [a beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response){
+    [a beginSheetModalForWindow:[self presentationWindow] completionHandler:^(NSModalResponse response){
         if(response!=NSAlertFirstButtonReturn)return;
         NSMutableArray *p=[all mutableCopy];[p removeObject:value];
         if(![all isEqual:SCLoadSavedProtections()]||!SCSaveProtections(p)){
@@ -1562,22 +1827,12 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
         [self loadPage];
     }];
 }
-- (void)options:(id)sender{
-    (void)sender;NSAlert *a=[NSAlert new];a.messageText=SCL(@"ui.analysis.parameters");
-    a.informativeText=SCL(@"ui.enter.two.integers.in.mib.each.between");
-    NSTextField *t=[[NSTextField alloc]initWithFrame:NSMakeRect(0,0,300,26)];t.stringValue=[NSString stringWithFormat:@"%lu,%lu",(unsigned long)self.largeMB,(unsigned long)self.dupMB];a.accessoryView=t;
-    [a addButtonWithTitle:SCL(@"ui.save")];[a addButtonWithTitle:SCL(@"ui.cancel")];
-    [a beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse r){
-        if(r!=NSAlertFirstButtonReturn)return;NSArray *parts=[t.stringValue componentsSeparatedByString:@","];
-        if(parts.count!=2){[self alert:SCL(@"ui.invalid.parameters") info:SCL(@"ui.two.integers.are.required")];return;}
-        NSInteger values[2];for(int i=0;i<2;i++){NSScanner *s=[NSScanner scannerWithString:parts[i]];
-            if(![s scanInteger:&values[i]]||!s.isAtEnd||values[i]<1||values[i]>102400){[self alert:SCL(@"ui.invalid.parameters") info:SCL(@"ui.enter.integers.between.1.and.102400")];return;}}
-        self.largeMB=values[0];self.dupMB=values[1];
-        NSUserDefaults *u=NSUserDefaults.standardUserDefaults;[u setInteger:values[0] forKey:@"SCLargeMB"];[u setInteger:values[1] forKey:@"SCDuplicateMB"];[self loadPage];
-    }];
+- (void)options:(id)sender {
+    (void)sender;[self.thresholdSettings setLargeMiB:(NSInteger)self.largeMB duplicateMiB:(NSInteger)self.dupMB];
+    [self layoutRightPane];
 }
 - (BOOL)canChangeLanguage {
-    return !self.busy && self.window.attachedSheet==nil;
+    return !self.busy && [self presentationWindow].attachedSheet==nil;
 }
 - (BOOL)changeLanguagePreference:(NSString *)preference {
     if(![self canChangeLanguage]||!SCLanguageCanChangeAcrossWindows()||![SCLanguageChoices() containsObject:preference])return NO;
@@ -1593,22 +1848,64 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
 - (void)refreshLanguage:(NSNotification *)notification {
     (void)notification;
     SCTrashInvalidatePreview();[self.selection removeAllObjects];
-    // Rebuild native labels, table headers, search, controls, and all settings/
-    // history display from stable machine IDs. Do not reuse old-locale scan
-    // snapshots or selection. No automatic new scan is triggered.
-    self.rows=@[];self.visible=@[];self.diagnostics=@[];self.broadSummary=nil;
-
-    for(NSView *v in [self.window.contentView.subviews copy])[v removeFromSuperview];
-    [self setupViews];
-    if(![Pages() containsObject:self.page])self.page=SCPageOverview;
-    [self refreshNavigation];
-    [self loadPage];
-    // Locale rebuild replaces the content tree; request redraw and layout
-    // for both isolated panes before the next native display.
-    self.rightPane.needsDisplay=YES;self.sidebar.needsDisplay=YES;
-    [self.window.contentView setNeedsLayout:YES];[self.window.contentView layoutSubtreeIfNeeded];
-    [self.window displayIfNeeded];
-    if(![self.page isEqual:SCPageHistory])self.details.string=SCL(@"language.results_reset");
+    self.heading.stringValue=SCPageLabel(self.page);
+    NSArray *pages=Pages();
+    for(SCNavigationButton *button in self.navigationButtons){
+        if(button.tag>=0&&(NSUInteger)button.tag<pages.count){button.title=SCPageLabel(pages[(NSUInteger)button.tag]);button.accessibilityLabel=button.title;[button refreshTitleStyle];}
+    }
+    NSDictionary *titles=@{@"pick":SCL(@"ui.select"),@"name":SCL(@"ui.name"),@"category":SCL(@"ui.type"),@"bytes":SCL(@"ui.logical.size"),@"allocated":SCL(@"ui.allocated.size"),@"modified":SCL(@"ui.modified"),@"risk":SCL(@"ui.risk"),@"status":SCL(@"ui.status"),@"path":SCL(@"ui.path")};
+    for(NSTableColumn *column in self.table.tableColumns)column.title=titles[column.identifier]?:column.title;
+    self.cancel.title=SCL(@"ui.cancel");self.locate.title=SCL(@"ui.reveal.in.finder");
+    self.add.title=SCL(@"ui.add.protection");self.remove.title=SCL(@"ui.remove.protection");self.options.title=SCL(@"ui.analysis.thresholds");
+    self.scopeButton.title=SCL(@"ui.scope.choose");self.volumeButton.title=SCL(@"ui.scope.startup");self.accessButton.title=SCL(@"ui.scope.access_help");
+    self.saveSnapshot.title=SCL(@"parity.save_snapshot");self.compareSnapshot.title=SCL(@"parity.compare_snapshot");self.spaceTrend.title=SCL(@"space.trend.action");
+    self.spaceDetails.title=SCL(@"space.details.action");self.spaceOpen.title=SCL(@"space.tree.open");self.spaceUp.title=SCL(@"space.tree.up");
+    self.migrationSourceButton.title=SCL(@"parity.choose_source");self.migrationDestinationButton.title=SCL(@"parity.choose_destination");
+    self.migrationGuideButton.title=SCL(@"parity.show_guide");self.migrationCopyButton.title=SCL(@"migration.copy.panel_start");
+    [self.thresholdSettings updateLanguage];
+    NSArray *ruleLabels=@[SCL(@"parity.custom_name"),SCL(@"parity.custom_includes"),SCL(@"parity.custom_excludes"),SCL(@"parity.custom_ext"),SCL(@"parity.custom_days"),SCL(@"parity.custom_bytes")];
+    for(NSUInteger i=0;i<self.ruleFields.count&&i<ruleLabels.count;i++){
+        self.ruleFields[i].placeholderString=ruleLabels[i];self.ruleFields[i].accessibilityLabel=ruleLabels[i];
+    }
+    self.ruleRecursive.title=SCL(@"parity.custom_recursive");self.ruleEnabled.title=SCL(@"parity.custom_enabled");
+    if(self.previewedRule&&self.rulePreviewMatched&&self.rulePreviewReviewable)
+        self.ruleFeedback.stringValue=[NSString stringWithFormat:SCBilingual(@"匹配 %@ 项，可复核 %@ 项。核对后保存。",@"%@ matches, %@ reviewable. Review before saving."),self.rulePreviewMatched,self.rulePreviewReviewable];
+    [self updateRulePreviewDetails];
+    NSArray<NSView *> *editorViews=self.ruleEditor.arrangedSubviews;
+    if(editorViews.count>12){
+        [(NSButton *)editorViews[1] setTitle:SCBilingual(@"选择目录…",@"Choose folder…")];
+        [(NSButton *)editorViews[10] setTitle:SCBilingual(@"先预览匹配结果",@"Preview matches")];
+        self.ruleSave.title=SCBilingual(@"核对后保存",@"Save after review");
+        [(NSButton *)editorViews[12] setTitle:SCL(@"ui.cancel")];
+    }
+    if(!self.ruleRoot)self.ruleRootLabel.stringValue=SCL(@"parity.custom_choose");
+    self.growthPercent.placeholderString=SCBilingual(@"增幅 %",@"Growth %");
+    self.growthMinimum.placeholderString=SCBilingual(@"最小增量 MiB",@"Minimum increase MiB");
+    self.growthPercent.toolTip=self.growthPercent.placeholderString;self.growthMinimum.toolTip=self.growthMinimum.placeholderString;
+    NSArray *baselineLabels=@[SCL(@"space.compare.prior"),SCL(@"space.compare.days7"),SCL(@"space.compare.days30")];
+    for(NSMenuItem *item in self.growthBaseline.itemArray){
+        if(item.tag>=1&&item.tag<=3)item.title=baselineLabels[(NSUInteger)item.tag-1];
+        else if([item.representedObject isKindOfClass:NSDictionary.class])item.title=[NSString stringWithFormat:SCL(@"space.compare.custom"),SCVolumeSnapshotDateLabel(item.representedObject[@"timestamp"])];
+    }
+    if([self.page isEqual:SCPageSpace]&&self.spaceBranch)self.summary.stringValue=[self spaceBranchSummary:self.spaceBranch];
+    if([self.page isEqual:SCPageSpace]&&self.spaceTabs.selectedSegment==2)[self growthControlsChanged:nil];
+    [self.protectionType itemAtIndex:0].title=SCBilingual(@"文件或目录",@"File or folder");
+    [self.protectionType itemAtIndex:2].title=SCBilingual(@"扩展名或规则",@"Extension or rule");
+    self.protectionBrowse.title=SCBilingual(@"浏览…",@"Browse…");
+    [self updateMigrationStepLabels];
+    [self.spaceTabs setLabel:SCBilingual(@"明细",@"Details") forSegment:0];
+    [self.spaceTabs setLabel:SCBilingual(@"矩形图",@"Treemap") forSegment:1];
+    [self.spaceTabs setLabel:SCBilingual(@"异常增长",@"Growth") forSegment:2];
+    self.verifyDuplicates.title=SCL(@"parity.verify_duplicates");self.preferencesOperations.title=SCL(@"prefs.title");
+    self.protectSelectedPath.title=SCL(@"prefs.protect_path");self.developerCacheScan.title=SCL(@"cache.expanded.scan");
+    self.customAdd.title=SCL(@"parity.custom_add");self.customEdit.title=SCL(@"parity.custom_edit");self.customRemove.title=SCL(@"parity.custom_remove");
+    self.customImport.title=SCL(@"parity.custom_import");self.customExport.title=SCL(@"parity.custom_export");self.customBack.title=SCL(@"parity.custom_back");
+    self.historyExport.title=SCL(@"parity.export_history");self.historyPrune.title=SCL(@"parity.prune_history");self.historyClear.title=SCL(@"parity.clear_history");self.historyAcknowledge.title=SCL(@"journal.review_action");
+    NSArray *periodTitles=@[SCL(@"parity.history_all"),SCL(@"parity.history_7"),SCL(@"parity.history_30"),SCL(@"parity.history_90")];
+    for(NSUInteger i=0;i<periodTitles.count&&i<(NSUInteger)self.historyPeriod.numberOfItems;i++)[self.historyPeriod itemAtIndex:(NSInteger)i].title=periodTitles[i];
+    self.languageLabel.stringValue=SCL(@"settings.language_label");
+    for(NSMenuItem *item in self.languagePopup.itemArray){item.title=SCLanguageLabel(item.representedObject);if([item.representedObject isEqual:SCLanguagePreference()])[self.languagePopup selectItem:item];}
+    [self updateSearchPrompt];[self.table reloadData];[self updateDetails];
 }
 - (void)languageChoice:(NSPopUpButton *)sender {
     NSString *choice=sender.selectedItem.representedObject;

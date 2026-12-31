@@ -9,7 +9,6 @@
 #import "SCAutomation.h"
 @interface SCAppDelegate : NSObject <NSApplicationDelegate>
 @property(nonatomic,copy) NSString *pending;
-@property(nonatomic,strong) SCStorageWindowController *storageWindow;
 @property(nonatomic,strong) SCMainWindowController *controller;
 @end
 @implementation SCAppDelegate
@@ -26,21 +25,20 @@
     NSApp.mainMenu=menu;
 }
 - (void)showStorage:(id)sender{
-    if(!self.storageWindow)self.storageWindow=[SCStorageWindowController new];
-    [self.storageWindow showWindow:sender];
-    [self.storageWindow.window makeKeyAndOrderFront:sender];
+    [self.controller showWindow:sender];
+    [self.controller.window makeKeyAndOrderFront:sender];
+    if(![self.controller openPageIdentifier:SCPageSpace])NSBeep();
 }
-- (void)showSpaceAnalysis:(id)sender{
-    [self showStorage:sender];
-    if(![self.storageWindow openPageIdentifier:SCPageSpace])NSBeep();
-}
+- (void)showSpaceAnalysis:(id)sender{[self showStorage:sender];}
 - (void)showStrictRules:(id)sender{
-    [self showStorage:sender];
-    if(![self.storageWindow openPageIdentifier:SCPageCustomRules])NSBeep();
+    [self.controller showWindow:sender];
+    [self.controller.window makeKeyAndOrderFront:sender];
+    if(![self.controller openPageIdentifier:SCPageCustomRules])NSBeep();
 }
 - (void)showVerifiedMigration:(id)sender{
-    [self showStorage:sender];
-    if(![self.storageWindow openPageIdentifier:SCPageMigration])NSBeep();
+    [self.controller showWindow:sender];
+    [self.controller.window makeKeyAndOrderFront:sender];
+    if(![self.controller openPageIdentifier:SCPageMigration])NSBeep();
 }
 - (void)clearIndex:(id)sender{[self.controller clearIndex:sender];}
 - (void)schedule:(id)sender{(void)sender;SCConfigureSchedule();}

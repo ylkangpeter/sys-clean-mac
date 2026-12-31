@@ -2,6 +2,7 @@
 #import "SCVolumeUsage.h"
 #import "SCVolumeSnapshots.h"
 #import "SCLocalization.h"
+#import "SCLanguage.h"
 #import <math.h>
 
 static NSTextField *Text(NSString *title,CGFloat size,BOOL bold){
@@ -59,6 +60,7 @@ static NSColor *UsageColor(NSUInteger index){
 @interface SCVolumeUsageView ()
 @property(nonatomic,copy) NSArray<NSDictionary *> *records;
 @property(nonatomic,copy,nullable) NSDictionary *selectedVolume;
+@property(nonatomic,strong) NSTextField *titleLabel;
 @property(nonatomic,strong) NSPopUpButton *volumes;
 @property(nonatomic,strong) NSButton *refreshButton;
 @property(nonatomic,strong) NSTextField *usageText;
@@ -67,12 +69,13 @@ static NSColor *UsageColor(NSUInteger index){
 @property(nonatomic,strong) NSArray<NSTextField *> *legend;
 @property(nonatomic,copy,nullable) NSString *lastScope;
 @property(nonatomic) BOOL partial;
+@property(nonatomic) NSUInteger refreshGeneration;
 @end
 @implementation SCVolumeUsageView
 - (instancetype)initWithFrame:(NSRect)frame{
     if((self=[super initWithFrame:frame])){
         _records=@[];
-        NSTextField *title=Text(SCL(@"volume.title"),14,YES);
+        NSTextField *title=Text(SCL(@"volume.title"),14,YES);_titleLabel=title;
         _volumes=[[NSPopUpButton alloc]initWithFrame:NSZeroRect pullsDown:NO];
         _volumes.target=self;_volumes.action=@selector(volumeChanged:);
         _volumes.accessibilityLabel=SCL(@"volume.choose");
@@ -116,7 +119,15 @@ static NSColor *UsageColor(NSUInteger index){
         NSLayoutConstraint *bottom=[_note.bottomAnchor constraintLessThanOrEqualToAnchor:self.bottomAnchor constant:-5];
         bottom.priority=NSLayoutPriorityDefaultHigh;bottom.active=YES;
         [self render];
+        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(languageChanged:) name:SCLanguageDidChangeNotification object:nil];
     }return self;
+}
+- (void)dealloc{[NSNotificationCenter.defaultCenter removeObserver:self];}
+- (void)languageChanged:(NSNotification *)notification{
+    (void)notification;
+    self.titleLabel.stringValue=SCL(@"volume.title");self.volumes.accessibilityLabel=SCL(@"volume.choose");
+    self.refreshButton.title=SCL(@"volume.refresh");
+    [self setVolumeRecords:self.records preferredPath:self.selectedVolume[@"mountPath"] partial:self.partial];
 }
 - (BOOL)isOpaque{return NO;}
 - (void)drawRect:(NSRect)dirtyRect{
@@ -145,11 +156,17 @@ static NSColor *UsageColor(NSUInteger index){
 }
 - (void)refreshForScopePath:(NSString *)scopePath{
     BOOL changed=![scopePath?:@"" isEqual:self.lastScope?:@""];
-    NSString *preference=changed?scopePath:(self.selectedVolume[@"mountPath"]?:scopePath);
-    self.lastScope=[scopePath copy];
-    BOOL partial=NO;NSArray *volumes=SCMountedLocalVolumeUsage(&partial);
-    [self setVolumeRecords:volumes preferredPath:preference partial:partial];
-    if(self.recordsRefreshed)self.recordsRefreshed(volumes,partial);
+    NSString *preference=[(changed?scopePath:(self.selectedVolume[@"mountPath"]?:scopePath)) copy];
+    self.lastScope=[scopePath copy];NSUInteger generation=++self.refreshGeneration;
+    __weak SCVolumeUsageView *weakSelf=self;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
+        BOOL partial=NO;NSArray *volumes=SCMountedLocalVolumeUsage(&partial);
+        dispatch_async(dispatch_get_main_queue(),^{
+            SCVolumeUsageView *owner=weakSelf;if(!owner||owner.refreshGeneration!=generation)return;
+            [owner setVolumeRecords:volumes preferredPath:preference partial:partial];
+            if(owner.recordsRefreshed)owner.recordsRefreshed(volumes,partial);
+        });
+    });
 }
 - (void)refreshClicked:(id)sender{(void)sender;[self refreshForScopePath:self.lastScope];}
 - (void)volumeChanged:(NSPopUpButton *)sender{
@@ -219,12 +236,18 @@ static NSColor *ObservedColor(NSUInteger index){
                 [tile[@"width"] doubleValue]*b.size.width,[tile[@"height"] doubleValue]*b.size.height);
             if(!NSContainsRect(NSInsetRect(b,-0.5,-0.5),r)||r.size.width<1||r.size.height<1)continue;
             r=NSInsetRect(r,MIN(1,r.size.width/4),MIN(1,r.size.height/4));
-            [ObservedColor(i) setFill];[[NSBezierPath bezierPathWithRoundedRect:r xRadius:3 yRadius:3] fill];
+            NSColor *tileColor=ObservedColor(i);
+            [tileColor setFill];[[NSBezierPath bezierPathWithRoundedRect:r xRadius:3 yRadius:3] fill];
             if(r.size.width>=66&&r.size.height>=23){
                 [NSGraphicsContext saveGraphicsState];NSRectClip(r);
                 NSMutableParagraphStyle *style=[NSMutableParagraphStyle new];style.lineBreakMode=NSLineBreakByTruncatingTail;
+                NSColor *rgb=[tileColor colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+                CGFloat red=rgb?rgb.redComponent:0,green=rgb?rgb.greenComponent:0,blue=rgb?rgb.blueComponent:0;
+                CGFloat (^linear)(CGFloat)=^CGFloat(CGFloat c){return c<=0.04045?c/12.92:pow((c+0.055)/1.055,2.4);};
+                CGFloat luminance=0.2126*linear(red)+0.7152*linear(green)+0.0722*linear(blue);
+                NSColor *textColor=luminance>0.179?NSColor.blackColor:NSColor.whiteColor;
                 NSDictionary *attr=@{NSFontAttributeName:[NSFont boldSystemFontOfSize:11],
-                    NSForegroundColorAttributeName:NSColor.whiteColor,NSParagraphStyleAttributeName:style};
+                    NSForegroundColorAttributeName:textColor,NSParagraphStyleAttributeName:style};
                 NSString *caption=[NSString stringWithFormat:@"%@ · %@",tile[@"name"]?:@"",SCFormatBytes(tile[@"logicalBytes"])];
                 [caption drawInRect:NSInsetRect(r,5,4) withAttributes:attr];
                 [NSGraphicsContext restoreGraphicsState];

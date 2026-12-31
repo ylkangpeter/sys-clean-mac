@@ -218,6 +218,8 @@ static void LogPane(NSView *pane,const char *label){
 }
 static BOOL Capture(SCStorageWindowController *c,NSUInteger index,NSArray *rows,NSString *name) {
     if(![c selectPageAtIndex:index])return NO;
+    // Keep pending account-backed page loads from replacing synthetic rows.
+    c.pageLoadGeneration++;
     if([@[SCPageOverview,SCPageLarge] containsObject:c.page]){
         NSMutableDictionary *startup=[SCVolumeUsageFromBlocks(1000000000,500,210,180) mutableCopy];
         startup[@"mountPath"]=@"/";startup[@"fileSystem"]=@"apfs";
@@ -263,12 +265,34 @@ static BOOL Capture(SCStorageWindowController *c,NSUInteger index,NSArray *rows,
             @"visited":@504,@"skipped":@0,@"omitted":@0,@"partial":@NO,@"cancelled":@NO,@"spaceTree":@{@[@"Pictures"]:child}};
         c.spaceSnapshot=SCVolumeSnapshotFromReport(c.broadSummary);
         if(!c.spaceSnapshot||![c displaySpaceBranch:@[]]||c.spaceBreadcrumb.numberOfItems!=1)return NO;
+        if(![c.table isKindOfClass:NSOutlineView.class]||c.table.indentationPerLevel<18)return NO;
+        id pictures=nil;
+        for(NSInteger row=0;row<c.table.numberOfRows;row++){
+            NSDictionary *item=[c storageResultAtRow:row];
+            if([item[@"relativeComponents"] isEqual:@[@"Pictures"]]){pictures=[c.table itemAtRow:row];break;}
+        }
+        if(!pictures||![c.table isExpandable:pictures])return NO;
+        [c.table expandItem:pictures];
+        NSInteger parentRow=[c.table rowForItem:pictures];
+        if(parentRow<0||parentRow+1>=c.table.numberOfRows||[c.table levelForRow:parentRow+1]<=0||
+           ![[c storageResultAtRow:parentRow+1][@"relativeComponents"] isEqual:@[@"Pictures",@"2024"]])return NO;
+        [c.table collapseItem:pictures];
         [c drillSpaceFolder:@[@"Pictures"]];
         if(![c.spaceParts isEqual:@[@"Pictures"]]||c.rows.count!=2||c.spaceBreadcrumb.numberOfItems!=2||!c.spaceUp.enabled)return NO;
         [c upSpaceFolder:nil];if(c.spaceParts.count||c.rows.count!=4)return NO;
         [c drillSpaceFolder:@[@"Pictures"]];
         [c.spaceBreadcrumb selectItemAtIndex:0];[c spaceBreadcrumbChanged:c.spaceBreadcrumb];
         if(c.spaceParts.count||c.rows.count!=4||!c.spaceTrend.enabled)return NO;
+        if(c.spaceTabs.segmentCount!=3)return NO;
+        c.spaceTabs.selectedSegment=0;[c spaceTabChanged:nil];
+        if(c.tableScroll.hidden||!c.observedUsage.hidden)return NO;
+        // Exercise the empty growth state without reading the account's saved snapshots.
+        NSDictionary *snapshot=c.spaceSnapshot;c.spaceSnapshot=nil;
+        c.spaceTabs.selectedSegment=2;[c spaceTabChanged:nil];
+        if(c.growthPane.hidden||!c.tableScroll.hidden)return NO;
+        c.spaceSnapshot=snapshot;
+        c.spaceTabs.selectedSegment=1;[c spaceTabChanged:nil];
+        if(c.observedUsage.hidden||!c.tableScroll.hidden||!c.growthPane.hidden)return NO;
         rows=c.rows;
     }
     c.rows=rows; c.diagnostics=@[]; c.summary.stringValue=DemoText(@"Synthetic sample data · UI preview",@"合成示例数据 · 界面预览");
@@ -333,6 +357,8 @@ static BOOL Capture(SCStorageWindowController *c,NSUInteger index,NSArray *rows,
             ![c.languagePopup.selectedItem.representedObject isEqual:SCLanguagePreference()]||
             ![c.languageLabel.stringValue isEqual:SCL(@"settings.language_label")])return NO;
     }
+    if([c.page isEqual:SCPageMigration]&&
+       (c.migrationSteps.hidden||c.migrationStepLabels.count!=4))return NO;
     (void)rect;
     NSBitmapImageRep *bitmap=CacheView(view);
     // Always save the actual capture before any pixel gate, even on failure.
