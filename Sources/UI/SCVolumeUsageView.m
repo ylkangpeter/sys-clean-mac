@@ -245,7 +245,7 @@ static NSColor *ObservedColor(NSUInteger index){
                 CGFloat red=rgb?rgb.redComponent:0,green=rgb?rgb.greenComponent:0,blue=rgb?rgb.blueComponent:0;
                 CGFloat (^linear)(CGFloat)=^CGFloat(CGFloat c){return c<=0.04045?c/12.92:pow((c+0.055)/1.055,2.4);};
                 CGFloat luminance=0.2126*linear(red)+0.7152*linear(green)+0.0722*linear(blue);
-                NSColor *textColor=luminance>0.179?NSColor.blackColor:NSColor.whiteColor;
+                NSColor *textColor=luminance>0.36?NSColor.blackColor:NSColor.whiteColor;
                 NSDictionary *attr=@{NSFontAttributeName:[NSFont boldSystemFontOfSize:11],
                     NSForegroundColorAttributeName:textColor,NSParagraphStyleAttributeName:style};
                 NSString *caption=[NSString stringWithFormat:@"%@ · %@",tile[@"name"]?:@"",SCFormatBytes(tile[@"logicalBytes"])];

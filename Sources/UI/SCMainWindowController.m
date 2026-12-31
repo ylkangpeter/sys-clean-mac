@@ -57,6 +57,7 @@ static BOOL InventoryPage(NSString *page){
 }
 static NSString *SizeText(NSNumber *num){
     if(![num isKindOfClass:NSNumber.class])return @"—";
+    if(num.unsignedLongLongValue==0)return @"0 B";
     return [NSByteCountFormatter stringFromByteCount:(long long)MIN(num.unsignedLongLongValue,(uint64_t)LLONG_MAX) countStyle:NSByteCountFormatterCountStyleFile];
 }
 static NSString *DisplayText(NSString *value){
@@ -668,10 +669,12 @@ foundIcon:
         }else if(badge){
             NSString *text=cell.textField.stringValue.lowercaseString;
             NSColor *color=NSColor.secondaryLabelColor;
-            if([text containsString:SCBilingual(@"高",@"high")]||[text containsString:SCBilingual(@"受保护",@"protected")])color=NSColor.systemRedColor;
+            if([text containsString:SCBilingual(@"高",@"high")]||[text containsString:SCBilingual(@"受保护",@"protected")]||[text containsString:SCBilingual(@"已保护",@"protected")])color=NSColor.systemRedColor;
             else if([text containsString:SCBilingual(@"中",@"medium")]||[text containsString:SCBilingual(@"核对",@"review")])color=NSColor.systemOrangeColor;
             else if([text containsString:SCBilingual(@"低",@"low")])color=NSColor.systemGreenColor;
-            NSBox *box=(NSBox *)cell.subviews.firstObject;box.fillColor=[color colorWithAlphaComponent:0.16];
+            NSBox *box=(NSBox *)cell.subviews.firstObject;box.hidden=!text.length||[text isEqual:@"—"];
+            box.fillColor=[color colorWithAlphaComponent:0.16];
+            cell.textField.textColor=box.hidden?NSColor.secondaryLabelColor:color;
         }
     }
     return cell;

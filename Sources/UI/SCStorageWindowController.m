@@ -426,14 +426,19 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
     [self.thresholdSettings setLargeMiB:(NSInteger)self.largeMB duplicateMiB:(NSInteger)self.dupMB];
     __weak SCStorageWindowController *settingsOwner=self;
     self.thresholdSettings.valuesSaved=^(NSInteger large,NSInteger duplicate){settingsOwner.largeMB=(NSUInteger)large;settingsOwner.dupMB=(NSUInteger)duplicate;};
-    NSMutableArray *stepLabels=[NSMutableArray array];
+    NSMutableArray *stepLabels=[NSMutableArray array];NSMutableArray *stepCards=[NSMutableArray array];
     for(NSUInteger i=0;i<4;i++){
         NSTextField *label=[NSTextField wrappingLabelWithString:@""];label.font=[NSFont systemFontOfSize:12 weight:NSFontWeightMedium];
-        label.wantsLayer=YES;label.layer.cornerRadius=7;label.layer.borderWidth=1;
-        label.layer.borderColor=NSColor.separatorColor.CGColor;label.layer.backgroundColor=NSColor.controlBackgroundColor.CGColor;
-        [stepLabels addObject:label];
+        NSBox *card=[NSBox new];card.boxType=NSBoxCustom;card.titlePosition=NSNoTitle;
+        card.borderWidth=1;card.borderColor=NSColor.separatorColor;card.fillColor=NSColor.controlBackgroundColor;card.cornerRadius=7;
+        card.contentViewMargins=NSMakeSize(8,4);label.translatesAutoresizingMaskIntoConstraints=NO;
+        [card.contentView addSubview:label];
+        [NSLayoutConstraint activateConstraints:@[[label.leadingAnchor constraintEqualToAnchor:card.contentView.leadingAnchor],
+            [label.trailingAnchor constraintEqualToAnchor:card.contentView.trailingAnchor],
+            [label.centerYAnchor constraintEqualToAnchor:card.contentView.centerYAnchor]]];
+        [stepLabels addObject:label];[stepCards addObject:card];
     }
-    self.migrationStepLabels=[stepLabels copy];self.migrationSteps=[NSStackView stackViewWithViews:stepLabels];
+    self.migrationStepLabels=[stepLabels copy];self.migrationSteps=[NSStackView stackViewWithViews:stepCards];
     self.migrationSteps.orientation=NSUserInterfaceLayoutOrientationHorizontal;self.migrationSteps.distribution=NSStackViewDistributionFillEqually;self.migrationSteps.spacing=8;
     [self updateMigrationStepLabels];
     self.spaceTabs=[[NSSegmentedControl alloc]initWithFrame:NSZeroRect];
@@ -578,7 +583,7 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
         self.add.frame=NSMakeRect(15+width-buttonWidth,top,buttonWidth,26);
         place(self.protectionFeedback,18,2);
     }
-    if(migration)place(self.migrationSteps,55,6);
+    if(migration)place(self.migrationSteps,compact?42:50,6);
     CGFloat volumeHeight=self.volumeUsageHeight;
     if(compact&&volumeHeight>120)volumeHeight=120;
     place(self.volumeUsage,volumeHeight,self.volumeUsageGap);
@@ -785,7 +790,8 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
         if(badge){NSBox *box=(NSBox *)view.subviews.firstObject;NSString *text=view.textField.stringValue.lowercaseString;
             NSColor *color=([text containsString:@"high"]||[text containsString:SCBilingual(@"高",@"high")])?NSColor.systemRedColor:
                 (([text containsString:@"review"]||[text containsString:SCBilingual(@"核对",@"review")])?NSColor.systemOrangeColor:NSColor.systemBlueColor);
-            box.fillColor=[color colorWithAlphaComponent:0.14];view.textField.textColor=color;}
+            box.hidden=!text.length||[text isEqual:@"—"];
+            box.fillColor=[color colorWithAlphaComponent:0.14];view.textField.textColor=box.hidden?NSColor.secondaryLabelColor:color;}
     }
     return view;
 }
@@ -1863,6 +1869,7 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
     self.migrationSourceButton.title=SCL(@"parity.choose_source");self.migrationDestinationButton.title=SCL(@"parity.choose_destination");
     self.migrationGuideButton.title=SCL(@"parity.show_guide");self.migrationCopyButton.title=SCL(@"migration.copy.panel_start");
     [self.thresholdSettings updateLanguage];
+    self.protectionInput.placeholderString=SCL(@"history.parity.protection.ext_example");
     NSArray *ruleLabels=@[SCL(@"parity.custom_name"),SCL(@"parity.custom_includes"),SCL(@"parity.custom_excludes"),SCL(@"parity.custom_ext"),SCL(@"parity.custom_days"),SCL(@"parity.custom_bytes")];
     for(NSUInteger i=0;i<self.ruleFields.count&&i<ruleLabels.count;i++){
         self.ruleFields[i].placeholderString=ruleLabels[i];self.ruleFields[i].accessibilityLabel=ruleLabels[i];

@@ -32,6 +32,7 @@
     NSClipView *clip = self.enclosingScrollView.contentView;
     self.scObservedClip = clip;
     if (clip) {
+        self.enclosingScrollView.scrollerStyle = NSScrollerStyleOverlay;
         clip.postsFrameChangedNotifications = YES;
         [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(sc_clipFrameChanged:)
                                                     name:NSViewFrameDidChangeNotification object:clip];
@@ -60,7 +61,7 @@
     NSUInteger visibleCount = 0;
     NSDictionary<NSString *, NSNumber *> *widths = @{
         @"pick": @44, @"category": @78, @"bytes": @84,
-        @"allocated": @84, @"modified": @104, @"risk": @62,
+        @"allocated": @76, @"modified": @96, @"risk": @62,
         @"status": @100
     };
     self.scSizingColumns = YES;
@@ -80,7 +81,7 @@
     // Respect minimum readable widths when the window is extremely narrow.
     // The scroll view then provides horizontal scrolling instead of clipping.
     CGFloat spacing = visibleCount > 1 ? (visibleCount - 1) * self.intercellSpacing.width : 0;
-    CGFloat remaining = MAX(0, available - fixed - spacing);
+    CGFloat remaining = MAX(0, floor(available) - fixed - spacing - 1);
     CGFloat weight = 0;
     for (NSTableColumn *column in flexible)
         weight += [column.identifier isEqualToString:@"path"] ? 1.35 : 1.0;
@@ -88,8 +89,10 @@
     for (NSUInteger index = 0; index < flexible.count; index++) {
         NSTableColumn *column = flexible[index];
         CGFloat share = [column.identifier isEqualToString:@"path"] ? 1.35 : 1.0;
-        column.minWidth = 45;
-        CGFloat width = index + 1 == flexible.count ? remaining - assigned : floor(remaining * share / weight);
+        column.minWidth = [column.identifier isEqualToString:@"name"] ? 110 : 45;
+        CGFloat reserve = 0;
+        for(NSUInteger j=index+1;j<flexible.count;j++)reserve += [flexible[j].identifier isEqualToString:@"name"] ? 110 : 45;
+        CGFloat width = index + 1 == flexible.count ? remaining - assigned : MIN(remaining-assigned-reserve, floor(remaining * share / weight));
         column.width = MAX(column.minWidth, width);
         assigned += column.width;
     }
