@@ -41,6 +41,8 @@ pairs=0
 used=set()
 for p in sorted((root/"Sources").rglob("*.m")):
     s=p.read_text(encoding="utf-8")
+    # Keep private implementation fragments under their owning module's legacy keys.
+    s=re.sub(r'^#include "([^"]+\.inc)"$',lambda m: p.with_name(m[1]).read_text(encoding="utf-8"),s,flags=re.M)
     used.update(re.findall(r'SCL\(@"([^"]+)"\)',s))
     # The one dynamic lookup enumerates only these exact permitted flags.
     keys=set(re.findall(r'@"((?:category|broad|management|inspection\.parity|volume|snapshot|developer|migration|parity|custom|history)\.[a-z0-9_.-]+)"',s))
