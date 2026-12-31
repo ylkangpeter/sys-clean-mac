@@ -775,7 +775,7 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
         view=[[NSTableCellView alloc]initWithFrame:NSMakeRect(0,0,column.width,tv.rowHeight)];view.identifier=identifier;
         if(pick){NSButton *button=[NSButton checkboxWithTitle:@"" target:self action:@selector(storageCheckboxChanged:)];button.frame=NSMakeRect(8,2,24,tv.rowHeight-4);[view addSubview:button];}
         else {
-            if(badge){NSBox *box=[[NSBox alloc]initWithFrame:NSInsetRect(view.bounds,2,4)];box.boxType=NSBoxCustom;box.borderType=NSNoBorder;box.cornerRadius=8;box.autoresizingMask=NSViewWidthSizable|NSViewHeightSizable;[view addSubview:box];}
+            if(badge){NSBox *box=[[NSBox alloc]initWithFrame:NSInsetRect(view.bounds,2,4)];box.boxType=NSBoxCustom;box.borderWidth=0;box.cornerRadius=8;box.autoresizingMask=NSViewWidthSizable|NSViewHeightSizable;[view addSubview:box];}
             NSTextField *label=[NSTextField labelWithString:@""];label.frame=NSInsetRect(view.bounds,badge?8:4,4);label.autoresizingMask=NSViewWidthSizable|NSViewHeightSizable;label.lineBreakMode=NSLineBreakByTruncatingTail;[view addSubview:label];view.textField=label;
         }
     }

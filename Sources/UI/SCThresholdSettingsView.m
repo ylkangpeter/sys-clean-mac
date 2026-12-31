@@ -1,5 +1,6 @@
 #import "SCThresholdSettingsView.h"
 #import "SCLocalization.h"
+#import "SCLanguage.h"
 
 @interface SCThresholdSettingsView ()
 @property(nonatomic, strong) NSTextField *largeLabel;

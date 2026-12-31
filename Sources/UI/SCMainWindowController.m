@@ -359,7 +359,7 @@ static NSScrollView *Scroll(NSView *doc,BOOL horizontal){
         label.font=[NSFont systemFontOfSize:13 weight:NSFontWeightMedium];
         label.textColor=NSColor.secondaryLabelColor;label.translatesAutoresizingMaskIntoConstraints=NO;
         NSBox *card=[[NSBox alloc]initWithFrame:NSZeroRect];card.boxType=NSBoxCustom;
-        card.titlePosition=NSNoTitle;card.borderType=NSLineBorder;card.borderColor=NSColor.separatorColor;
+        card.titlePosition=NSNoTitle;card.borderWidth=1;card.borderColor=NSColor.separatorColor;
         card.fillColor=NSColor.controlBackgroundColor;card.cornerRadius=8;
         [card addSubview:label];
         [NSLayoutConstraint activateConstraints:@[
@@ -622,7 +622,7 @@ foundIcon:
         }else{
             if(badge){
                 NSBox *box=[[NSBox alloc]initWithFrame:NSInsetRect(cell.bounds,2,4)];
-                box.identifier=@"badge";box.boxType=NSBoxCustom;box.borderType=NSNoBorder;box.cornerRadius=9;
+                box.identifier=@"badge";box.boxType=NSBoxCustom;box.borderWidth=0;box.cornerRadius=9;
                 box.autoresizingMask=NSViewWidthSizable|NSViewHeightSizable;[cell addSubview:box];
             }
             if(sidebar){
