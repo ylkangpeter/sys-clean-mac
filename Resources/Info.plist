@@ -7,6 +7,7 @@
 <key>CFBundleDisplayName</key><string>SysClean Mac</string>
 <key>CFBundleIdentifier</key><string>org.sysclean.mac</string>
 <key>CFBundleExecutable</key><string>SysCleanMac</string>
+<key>CFBundleIconFile</key><string>AppIcon.icns</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleVersion</key><string>22</string>
 <key>CFBundleShortVersionString</key><string>2.2</string>

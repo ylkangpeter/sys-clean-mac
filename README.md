@@ -17,6 +17,8 @@ bash build.sh
 open build/SysCleanMac.app
 ```
 
+应用图标沿用 Windows 版 SysClean 的原图。替换 `Resources/AppIcon.png` 后重新构建，即可生成包含标准和 Retina 尺寸的 `AppIcon.icns`。
+
 Universal 2 的部署目标为 Intel macOS 10.15+ 和 Apple Silicon macOS 11+。最低版本仍需真机验收。非标准家目录和外置启动盘可能限制扫描和清理，详见[兼容性与打包](docs/COMPATIBILITY.md)。
 
 ## 第一次使用

@@ -14,6 +14,15 @@ for language in en zh-Hans; do
   cp "Resources/$language.lproj/"*.strings "$app/Contents/Resources/$language.lproj/"
 done
 cp Resources/LegacyHistory.plist "$app/Contents/Resources/LegacyHistory.plist"
+# Generate the standard 1x and Retina representations before signing.
+iconset=build/AppIcon.iconset
+mkdir -p "$iconset"
+for size in 16 32 128 256 512; do
+  sips -z "$size" "$size" Resources/AppIcon.png --out "$iconset/icon_${size}x${size}.png" >/dev/null
+  pixels=$((size * 2))
+  sips -z "$pixels" "$pixels" Resources/AppIcon.png --out "$iconset/icon_${size}x${size}@2x.png" >/dev/null
+done
+iconutil -c icns "$iconset" -o "$app/Contents/Resources/AppIcon.icns"
 flags=(-fobjc-arc -fblocks -Werror=unguarded-availability-new -Wall -Wextra -Os
  -I Sources/Localization -I Sources/Core -I Sources/Safety -I Sources/FileSystem -I Sources/Analysis -I Sources/Inspection -I Sources/Storage -I Sources/UI -I Sources/Execution)
 sources=(Sources/{App,Analysis,Localization,Core,Execution,FileSystem,Inspection,Safety,Storage,UI}/*.m)

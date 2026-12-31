@@ -26,6 +26,8 @@ verify_app() {
   test -x "$b"
   codesign --verify --strict --all-architectures "$bundle"
   plutil -lint "$bundle/Contents/Info.plist"
+  plutil -extract CFBundleIconFile raw "$bundle/Contents/Info.plist" | grep -Fx 'AppIcon.icns'
+  cmp "$bundle/Contents/Resources/AppIcon.icns" "$app/Contents/Resources/AppIcon.icns"
   plutil -extract LSMinimumSystemVersion raw "$bundle/Contents/Info.plist" | grep -x '10.15'
   if [[ "$expected" == universal ]]; then
     lipo "$b" -verify_arch x86_64 arm64
@@ -48,6 +50,11 @@ verify_app() {
     "$b" --self-test --json | python3 -c 'import json,sys; x=json.load(sys.stdin); assert x["command"]=="self-test" and x["result"]["passed"] is True'
   fi
 }
+iconutil -c iconset "$app/Contents/Resources/AppIcon.icns" -o "$stage/AppIcon.iconset"
+for size in 16 32 128 256 512; do
+  test -s "$stage/AppIcon.iconset/icon_${size}x${size}.png"
+  test -s "$stage/AppIcon.iconset/icon_${size}x${size}@2x.png"
+done
 for spec in 'universal:' 'x86_64:-intel' 'arm64:-arm64'; do
   expected=${spec%%:*}; suffix=${spec#*:}
   mkdir "$stage/$expected"
